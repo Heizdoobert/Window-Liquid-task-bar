@@ -305,6 +305,15 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// The part of the dock's window that takes clicks, in the window's pixels: the dock and its
+    /// margin above it, so nothing over the reserved strip does. `room` is the window's part above
+    /// the dock; the rest of it only holds the faint tail of the shadow.
+    pub fn click_area(&self, room: f32) -> Rect {
+        let margin = (self.reserve - self.bar.h) / 2.0;
+        let top = (room - margin).max(0.0);
+        Rect::new(0.0, top, self.bar.w, room + self.bar.h - top)
+    }
+
     /// Where the dock's second window goes: under the whole reach while the dock is `up`, taking
     /// the clicks in its margin; else a thin strip along the screen's edge that brings it out.
     pub fn edge_window(&self, up: bool) -> Rect {
@@ -635,6 +644,19 @@ mod tests {
         assert_eq!(f.reserve, 90.0);
         let f = frame(screen, 1.0, Edge::Top, &Metrics::TOUCH.docked(), 0.0);
         assert_eq!((f.bar, f.window, f.reserve), (Rect::new(-1920.0, 100.0, 1920.0, 56.0), Rect::new(-1920.0, 100.0, 1920.0, 56.0), 56.0));
+    }
+
+    #[test]
+    fn nothing_above_the_reserved_strip_takes_clicks() {
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        for (m, scale) in [(Metrics::STANDARD, 1.0f32), (Metrics::STANDARD, 1.5), (Metrics::STANDARD.docked(), 1.0)] {
+            let room = (20.0 * scale).round();
+            let f = frame(screen, scale, Edge::Bottom, &m, room);
+            let a = f.click_area(room);
+            // The window's top is `room` above the dock.
+            assert_eq!(f.bar.y - room + a.y, screen.bottom() - f.reserve);
+            assert_eq!((a.x, a.w, a.bottom()), (0.0, f.bar.w, room + f.bar.h));
+        }
     }
 
     #[test]

@@ -187,7 +187,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Render bước 5.** Nối `liquid::picture` và phần bóng.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
 - **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all`.
-- **Vùng bóng nhận click.** Khoảng 14 DIP phía trên dải đã giữ chỗ vẫn nhận click, đè lên mép dưới của cửa sổ đang snap. Sửa bằng window region hoặc hit test giới hạn theo vùng click của layout.
 - **Live glass lỗi** chỉ được thử mở lại sau 60 giây (`host.rs`, `behind_tried`).
 - **`Taskband::install` lỗi** chỉ được ghi log, không thử lại: phiên đó không có badge và progress.
 - **Tray** vẫn chỉ tới icon bằng số thứ tự (`Spot::Tray(n)`, `PopupSpot::Tray(n)`): danh sách đổi giữa lúc vẽ và lúc click có thể trúng icon khác.
@@ -207,6 +206,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **`--qa` không còn đụng bàn phím hay luồng nhập**: `platform::focus` chỉ ghi log `action focus-tap` thay cho cú gõ Alt, và không `AttachThreadInput` (`logic::joins_input`, có test). Chưa kiểm trên Windows.
 - **C12** (`status::watch` đăng ký thêm `GUID_POWER_SAVING_STATUS`, nên bật tắt battery saver gửi `WM_POWERBROADCAST`): xong code, chưa kiểm trên Windows (mục 13 phần 8).
 - **Test roundtrip của `taskband` an toàn mặc định**: chỉ chạy khi có `LIQUID_TASKBAND_LIVE_TEST=1`, và tiến trình Explorer giả luôn bị kết thúc kể cả khi test hỏng (`Drop`).
+- **Vùng bóng không còn nhận click** (window region theo `layout::Frame::click_area`, đặt trong `host.rs` `limit_clicks`): chưa kiểm trên Windows (mục 22 phần 8). Region cũng cắt đuôi bóng (khoảng 3% alpha) phía trên lề 6 DIP.
 
 ### E. Sau khi chạy ổn
 

@@ -10,7 +10,7 @@ use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pa
 use crate::messages::*;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::HBRUSH;
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::*;
@@ -387,6 +387,7 @@ fn draw_all(app: &mut App) {
             let a = b.screen.area;
             b.x = at.x as i32;
             b.y = if app.qa { a.top + (a.bottom - a.top) * 3 / 5 } else { at.y as i32 };
+            limit_clicks(app, i);
             app.place_bar(i);
             app.bars[i].dirty = false;
         }
@@ -417,6 +418,22 @@ fn draw_all(app: &mut App) {
     // Not for hidden docks: one that comes up is drawn again, which starts this again.
     if app.animating && app.bars.iter().any(|b| b.shown > 0.0) {
         set_timer(app.main, T_ANIM, 15);
+    }
+}
+
+/// Cuts dock `i`'s window down to where it takes clicks (`Frame::click_area`), so the room above
+/// the dock leaves the windows under it alone. A window region, as `HTTRANSPARENT` does not pass
+/// a click on to another program's window. It clips what is drawn above it too.
+fn limit_clicks(app: &App, i: usize) {
+    let b = &app.bars[i];
+    let a = view::bar_frame(app, &b.screen).click_area(b.room as f32);
+    // SAFETY: a region for our own window, which owns it once set; deleted if it is not taken.
+    unsafe {
+        let region = CreateRectRgn(a.x as i32, a.y as i32, a.right() as i32, a.bottom() as i32);
+        if SetWindowRgn(b.hwnd, Some(region), false) == 0 {
+            let _ = DeleteObject(region.into());
+            log(&format!("dock {i} click region failed"));
+        }
     }
 }
 
