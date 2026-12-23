@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, gfx, glass, install, jumplist, liquid, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
 use crate::messages::*;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
@@ -383,12 +383,13 @@ fn draw_all(app: &mut App) {
         app.bars[i].dirty = false;
         let (w, h) = view::layout_bar(app, i);
         if (w, h) != (app.bars[i].w, app.bars[i].h) {
+            let at = view::bar_frame(app, &app.bars[i].screen).bar;
             let b = &mut app.bars[i];
             b.w = w;
             b.h = h;
             let a = b.screen.area;
-            b.x = a.left + (a.right - a.left - w) / 2;
-            b.y = if app.qa { a.top + (a.bottom - a.top) * 3 / 5 } else { a.bottom - (size::GAP * b.screen.scale) as i32 - h };
+            b.x = at.x as i32;
+            b.y = if app.qa { a.top + (a.bottom - a.top) * 3 / 5 } else { at.y as i32 };
             app.place_bar(i);
             app.bars[i].dirty = false;
         }
@@ -721,6 +722,10 @@ fn glass_ex(activate: bool) -> WINDOW_EX_STYLE {
 /// The docks: one per screen (or the main one only), with their app bar space and, for
 /// auto-hide, the strip along the bottom edge that brings them out.
 fn make_bars(app: &mut App) {
+    // The dock with the keyboard goes: it can't tell while the app is busy here.
+    if app.keys_from != 0 {
+        app.keys_gone();
+    }
     for b in app.bars.drain(..) {
         if b.appbar {
             appbar(b.hwnd, None);
@@ -743,7 +748,6 @@ fn make_bars(app: &mut App) {
         let hwnd = create(c.bar, glass_ex(false), w!("Glassbar"));
         // The dock draws its own glass (`liquid`): no system blur, no DWM corners or border.
         glass::plain(hwnd);
-        let reserve = ((size::BAR_H + 2.0 * size::GAP) * screen.scale) as i32;
         let room = (size::ROOM * screen.scale) as i32;
         let a = screen.area;
         // The strip that brings a hidden dock out (auto-hide, or stepped aside for a maximized
@@ -758,9 +762,6 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        if appbar_on {
-            appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
-        }
         app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
     }
     // The old docks' live glass went with them.
@@ -799,7 +800,7 @@ fn rescale_bar(app: &mut App, i: usize) {
     show_in_captures(app);
     let b = &app.bars[i];
     if b.appbar && !b.maxed {
-        reserve(b.hwnd, &b.screen, true);
+        reserve(app, i, true);
     }
 }
 
@@ -837,14 +838,11 @@ fn clock_tick(app: &mut App) {
 }
 
 /// Keeps a dock's strip free of maximized windows (`on`), or gives it to them.
-pub fn reserve(hwnd: HWND, screen: &glass::Screen, on: bool) {
-    if on {
-        let a = screen.area;
-        let reserve = ((size::BAR_H + 2.0 * size::GAP) * screen.scale) as i32;
-        appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
-    } else {
-        appbar(hwnd, None);
-    }
+pub fn reserve(app: &App, i: usize, on: bool) {
+    let b = &app.bars[i];
+    let a = b.screen.area;
+    let top = a.bottom - view::bar_frame(app, &b.screen).reserve as i32;
+    appbar(b.hwnd, on.then_some(RECT { left: a.left, top, right: a.right, bottom: a.bottom }));
 }
 
 /// Auto-hide: the pointer resting at the bottom edge under a hidden dock for 150 ms brings it out.
@@ -868,8 +866,7 @@ fn edge_poll(app: &mut App) {
     }
     let under = app.bars.iter().position(|b| {
         let a = b.screen.area;
-        let (x0, x1) = if b.w > 0 { (b.x, b.x + b.w) } else { (a.left + (a.right - a.left) / 3, a.right - (a.right - a.left) / 3) };
-        !b.out && b.shown <= 0.0 && p.y >= a.bottom - 1 && p.y < a.bottom && p.x >= x0 && p.x < x1
+        !b.out && b.shown <= 0.0 && p.y >= a.bottom - 1 && p.y < a.bottom && p.x >= a.left && p.x < a.right
     });
     let Some(i) = under else {
         EDGE_SINCE.set(-1.0);
@@ -967,6 +964,22 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             Role::Bar(i) => bar_message(app, i, hwnd, msg, w, l),
             Role::Launcher => launcher_message(app, msg, w, l),
             Role::Popup => popup_message(app, hwnd, msg, w, l),
+            // The dock is up: its margin, where the pointer means the dock just the same.
+            Role::Edge(i) if app.bar_wanted(i) => match msg {
+                WM_MOUSEWHEEL | WM_MOUSELEAVE | WM_MOUSEACTIVATE => bar_message(app, i, hwnd, msg, w, l),
+                WM_MOUSEFIRST..=WM_MOUSELAST => {
+                    let (x, y) = xy(l);
+                    let mut p = POINT { x, y };
+                    // SAFETY: converts a point for our own window.
+                    unsafe {
+                        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p);
+                    }
+                    let b = &app.bars[i];
+                    let (x, y) = layout::in_window((p.x, p.y), (b.x, b.y + b.slide_y), b.room);
+                    bar_message(app, i, hwnd, msg, w, LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as i32 as isize))
+                }
+                _ => None,
+            },
             Role::Edge(i) => {
                 if msg == WM_MOUSEMOVE {
                     // Not over a game or anything else full screen (looked at now: the edge may
@@ -1071,7 +1084,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         };
                         let inside = |x: i32, y: i32, w: i32, h: i32| p.x >= x && p.x < x + w && p.y >= y && p.y < y + h;
                         let on_panel = inside(app.popup.x, app.popup.y, app.popup.w, app.popup.h);
-                        let on_dock = app.bars.iter().any(|b| inside(b.x, b.y, b.w, b.h));
+                        let on_dock = (0..app.bars.len()).any(|i| app.on_dock(i, p));
                         if down && !PANEL_DOWN.get() && !on_panel && !on_dock {
                             app.hide_popup();
                         }
@@ -1267,15 +1280,30 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_WINNUM | WM_QA_WINNUM => {
-            let n = w.0.saturating_sub(1);
-            if n < app.items.len() {
+            use keys::NumberKey::*;
+            if let Some((n, what)) = keys::NumberKey::decode(w.0).map(|(n, k)| (n - 1, k))
+                && n < app.items.len()
+            {
                 app.hide_popup();
                 if app.launcher.open {
                     app.close_launcher();
                 }
-                app.activate_item(n);
+                match what {
+                    Activate => app.activate_item(n),
+                    NewWindow => app.open_new(n, false),
+                    LastWindow => app.activate_last(n),
+                    Menu => app.click(0, Spot::Item(n), tray::Press::Right, false, false, false),
+                    NewAsAdmin => app.open_new(n, true),
+                }
             }
             qa_state(app, msg);
+            Some(LRESULT(0))
+        }
+        WM_DOCKFOCUS => {
+            match w.0 {
+                winkey::FOCUS_TRAY => app.focus_tray(),
+                w => app.focus_apps(w == winkey::FOCUS_BUTTONS_BACK),
+            }
             Some(LRESULT(0))
         }
         WM_STATUS => {
@@ -1424,7 +1452,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             let spot = app.spot_at(i, x as f32, y as f32);
             // The pointer weighs on the glass wherever it is on the dock.
             let b = &mut app.bars[i];
-            b.pointer = (y >= b.room).then_some((x as f32, y as f32));
+            b.pointer = (y >= b.room).then_some((x.clamp(0, b.w) as f32, y.min(b.room + b.h) as f32));
             b.dirty = true;
             if let Some((pb, Spot::Item(n), px)) = app.press
                 && pb == i
@@ -1468,6 +1496,13 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             Some(LRESULT(0))
         }
         WM_MOUSELEAVE => {
+            // From the dock to its margin or back: the other window has the pointer now.
+            let mut p = POINT::default();
+            // SAFETY: reads the pointer position into a local, and which window is there.
+            let on = unsafe { GetCursorPos(&mut p).map(|()| WindowFromPoint(p)) };
+            if on.is_ok_and(|h| h != hwnd && (h == app.bars[i].hwnd || Some(h) == app.bars[i].edge)) {
+                return Some(LRESULT(0));
+            }
             app.bars[i].pointer = None;
             app.bars[i].dirty = true;
             if app.press.is_none() {
@@ -1533,7 +1568,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             let mut p = POINT { x, y };
             // SAFETY: converts a point for our own window.
             unsafe {
-                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(hwnd, &mut p);
+                let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.bars[i].hwnd, &mut p);
             }
             if let Some(spot) = app.spot_at(i, p.x as f32, p.y as f32) {
                 app.wheel(spot, ((w.0 >> 16) & 0xffff) as i16 as i32);
@@ -1542,11 +1577,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
         WM_APPBAR => {
             match w.0 as u32 {
-                ABN_POSCHANGED if !app.bars[i].maxed => {
-                    let a = app.bars[i].screen.area;
-                    let reserve = ((size::BAR_H + 2.0 * size::GAP) * s) as i32;
-                    appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
-                }
+                ABN_POSCHANGED if !app.bars[i].maxed => reserve(app, i, true),
                 ABN_FULLSCREENAPP => app.check_covered(),
                 _ => {}
             }
@@ -1554,6 +1585,20 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
         WM_DPI => {
             rescale_bar(app, i);
+            Some(LRESULT(0))
+        }
+        // The dock has the keyboard only after Win+T or Win+B (`App::focus_dock`).
+        WM_KEYDOWN | WM_SYSKEYDOWN => app.dock_key(w.0 as u16, keys_held().0, msg == WM_SYSKEYDOWN).then_some(LRESULT(0)),
+        WM_ACTIVATE => {
+            if (w.0 & 0xffff) as u32 == WA_INACTIVE {
+                app.keys_gone();
+            }
+            None
+        }
+        // Alt+F4 on the dock.
+        WM_CLOSE => Some(LRESULT(0)),
+        WM_UIA => {
+            app.element_asked(Some(i), w.0 as i32, l.0);
             Some(LRESULT(0))
         }
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
@@ -1626,7 +1671,7 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
     }
 }
 
-fn popup_message(app: &mut App, hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let (x, y) = xy(l);
     let spot_at = |app: &App| app.popup.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
     // Where a slider's pointer is, as a fraction of the slider's track.
@@ -1680,6 +1725,14 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, _w: WPARAM, l: LPARAM) -> 
                 Some(s @ ui::PopupSpot::Menu(_)) => app.popup_click(s, tray::Press::Left),
                 _ => {}
             }
+            Some(LRESULT(0))
+        }
+        WM_MOUSEWHEEL => {
+            view::scroll_popup(app, ((w.0 >> 16) & 0xffff) as i16 as i32);
+            Some(LRESULT(0))
+        }
+        WM_UIA => {
+            app.element_asked(None, w.0 as i32, l.0);
             Some(LRESULT(0))
         }
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
@@ -1748,6 +1801,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
             request_draw(app);
         });
         return LRESULT(0);
+    }
+    // Assistive programs: answered without the app, as they ask while it is busy too.
+    if msg == WM_GETOBJECT
+        && let Some(r) = uia::get_object(hwnd, w, l)
+    {
+        return r;
+    }
+    if msg == WM_DESTROY {
+        uia::gone(hwnd);
     }
     if let Some(r) = handle(hwnd, msg, w, l) {
         return r;
@@ -2133,7 +2195,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         // An older Glassbar was perhaps still ending when `data_dir` looked. Now none runs.
         store::bring_taskbar_file(&data);
     }
-    for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, false)] {
+    for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, true)] {
         register(class, Some(wndproc), dbl);
     }
     register(c.tray, Some(tray::host_proc), false);
@@ -2205,14 +2267,13 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         jumplists: jumplist::JumpLists::start(main.0 as isize, WM_JUMPLIST),
         quit: false,
         frames: 0,
-        mag: Vec::new(),
-        mag_at: 0.0,
         animating: false,
         media: media::Media::start(cache_for_media, main.0 as isize, !qa),
         playing: None,
         controls: Default::default(),
         mixer: Default::default(),
         pad: None,
+        keys_from: 0,
         mixer_at: std::time::Instant::now(),
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),

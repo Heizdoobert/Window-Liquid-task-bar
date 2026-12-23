@@ -57,7 +57,7 @@ messages! {
     WM_START_SHOWN = 42;
     /// Keyboard focus to the dock; wparam one of `winkey::FOCUS_*`.
     WM_DOCKFOCUS = 43;
-    /// Reserved for `lt/dock`: UI Automation asks for an element.
+    /// UI Automation asks for an element.
     WM_UIA = 44;
     /// To the keyboard hook's thread: set the hook again.
     WM_REARM = 45;

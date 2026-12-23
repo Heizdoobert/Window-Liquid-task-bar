@@ -119,6 +119,8 @@ pub struct Popup {
     pub scale: f32,
     pub hits: Vec<(PopupSpot, Rect)>,
     pub hover: Option<PopupSpot>,
+    /// The live previews, in pairs: a window's handle, then its thumbnail's (0: it could not be
+    /// made). Only `view::place_thumbnails` changes it.
     pub thumbs: Vec<isize>,
     pub dirty: bool,
     /// The slider being dragged.
@@ -131,6 +133,8 @@ pub enum MenuOn {
     Item(ButtonId),
     Bar,
     LauncherRow(usize),
+    /// The dock's menu of what did not fit: what each of its rows stands for.
+    More(Vec<crate::view::Pick>),
 }
 
 /// Menu command numbers.
@@ -244,7 +248,7 @@ impl App {
     }
 
     /// Shows a menu just above a dock spot.
-    fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
+    pub(super) fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
         let (x, top) = self.spot_screen(bar, spot);
         let top = self.bars.get(bar).map_or(top, |b| top.min(b.y + b.room));
         let s = self.scale(bar);
@@ -364,6 +368,11 @@ impl App {
                     open_location(&exe);
                 }
             }
+            (Some(MenuOn::More(picks)), n) if n >= crate::view::PICK => {
+                if let Some(p) = picks.get((n - crate::view::PICK) as usize) {
+                    self.run_pick(self.popup.bar, p);
+                }
+            }
             (_, cmd::TASK_MANAGER) => {
                 apps::launch(&Launch::Open("taskmgr.exe".into()), false);
             }
@@ -410,8 +419,8 @@ impl App {
             }
             (_, cmd::DOCK_SETTINGS) => {
                 let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
-                self.page_spot = Some(Spot::Control);
-                self.open_panel(bar, PopupKind::Dock, Spot::Control);
+                self.page_spot = Some(Spot::Clock);
+                self.open_panel(bar, PopupKind::Dock, Spot::Clock);
             }
             (_, cmd::QUIT) => {
                 self.quit = true;
@@ -466,6 +475,11 @@ impl App {
             Spot::TaskView => self.show_label(bar, spot, "Task view".into()),
             Spot::Sofa => self.show_label(bar, spot, "Sofa".into()),
             Spot::Control => self.show_label(bar, spot, "Quick settings".into()),
+            Spot::Search => self.show_label(bar, spot, "Search".into()),
+            Spot::More => self.show_label(bar, spot, "More".into()),
+            Spot::Input => self.show_label(bar, spot, "Input language".into()),
+            Spot::Notifications => self.show_label(bar, spot, "Notifications".into()),
+            Spot::ShowDesktop => self.show_label(bar, spot, "Show desktop".into()),
             Spot::Chevron => self.show_label(bar, spot, "Show hidden icons".into()),
             Spot::Tray(n) => {
                 let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
@@ -672,8 +686,11 @@ impl App {
         }
     }
 
-    /// The control center's page a dock button opens.
+    /// The control center's page a dock button opens; None for Windows' own quick settings.
     pub(super) fn page_of(&self, spot: Spot) -> Option<PopupKind> {
+        if !self.store.flag("glassPanels") {
+            return None;
+        }
         match spot {
             Spot::Net => Some(PopupKind::Network),
             Spot::Volume => Some(PopupKind::Sound),
@@ -977,10 +994,8 @@ impl App {
         unsafe {
             let _ = GetCursorPos(&mut p);
         }
-        let inside = |x: i32, y: i32, w: i32, h: i32, m: i32| p.x >= x - m && p.x < x + w + m && p.y >= y - m && p.y < y + h + m;
-        let on_popup = inside(self.popup.x, self.popup.y, self.popup.w, self.popup.h + 14, 0);
-        let on_bar = self.bars.get(self.popup.bar).is_some_and(|b| inside(b.x, b.y, b.w, b.h, 0));
-        !on_popup && !on_bar
+        let on_popup = p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h + 14;
+        !on_popup && !self.on_dock(self.popup.bar, p)
     }
 
     pub fn launcher_menu(&mut self, r: usize, x: i32, y: i32) {

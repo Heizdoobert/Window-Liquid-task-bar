@@ -7,6 +7,7 @@ pub mod badges;
 pub mod config;
 pub mod draw;
 pub mod keys;
+pub mod layout;
 pub mod logic;
 pub mod messages;
 pub mod pins;
@@ -58,6 +59,8 @@ pub mod tasks;
 pub mod tray;
 #[cfg(windows)]
 pub mod ui;
+#[cfg(windows)]
+pub mod uia;
 #[cfg(windows)]
 pub mod view;
 #[cfg(windows)]

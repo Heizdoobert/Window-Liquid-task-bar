@@ -1,0 +1,733 @@
+//! Where everything on the dock goes, what a click or a key means there, and what each button is
+//! called: decisions only, no Windows types, so all of it is tested on any system. Measures named
+//! in `Metrics` are device-independent pixels; everything else is pixels, with the dock's top left
+//! corner at 0, 0.
+
+use crate::draw::Rect;
+use std::ops::Range;
+
+/// The dock's measures (device-independent pixels). A theme supplies them later.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub bar_h: f32,
+    pub button: f32,
+    pub icon: f32,
+    /// A notification area button's width (as tall as the others).
+    pub small: f32,
+    /// Between the dock and the screen's edges.
+    pub margin: f32,
+    pub radius: f32,
+    /// Between buttons, and between the dock's end and its first button.
+    pub gap: f32,
+    /// Between the apps and the notification area.
+    pub zone_gap: f32,
+    pub label_text: f32,
+    /// The widest a button's label gets.
+    pub label_max: f32,
+    /// The show-desktop strip at the far right.
+    pub strip: f32,
+}
+
+impl Metrics {
+    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0 };
+    pub const COMPACT: Metrics = Metrics { bar_h: 36.0, button: 32.0, icon: 16.0, small: 24.0, ..Metrics::STANDARD };
+    pub const TOUCH: Metrics = Metrics { bar_h: 56.0, button: 48.0, icon: 28.0, small: 40.0, ..Metrics::STANDARD };
+
+    /// The same sizes against the screen's edge instead of floating.
+    pub const fn docked(self) -> Metrics {
+        Metrics { margin: 0.0, radius: 0.0, ..self }
+    }
+}
+
+/// The screen edge the dock is on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Edge {
+    Bottom,
+    Top,
+}
+
+/// Everything that can be on the dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Target {
+    Start,
+    Search,
+    TaskView,
+    Sofa,
+    /// An app's button (its index in the dock's items).
+    Item(usize),
+    /// The menu of everything that did not fit.
+    More,
+    Media,
+    MediaPlay,
+    /// The menu of hidden notification icons.
+    Chevron,
+    /// A shown notification icon.
+    Tray(usize),
+    Input,
+    Net,
+    Volume,
+    Battery,
+    Control,
+    Clock,
+    Notifications,
+    ShowDesktop,
+}
+
+/// What gives way first on a screen too narrow for all of it (after the notification icons).
+/// What is dropped stays reachable through `More`.
+const DROP: [Target; 14] = [
+    Target::Sofa,
+    Target::Search,
+    Target::TaskView,
+    Target::Input,
+    Target::Control,
+    Target::Battery,
+    Target::Volume,
+    Target::Net,
+    Target::ShowDesktop,
+    Target::Notifications,
+    Target::Clock,
+    Target::Chevron,
+    Target::Start,
+    Target::More,
+];
+
+/// Notification icons give way before fewer apps than this are left on the dock.
+const KEEP_APPS: usize = 3;
+
+/// An app's button: its label's width in pixels (0: an icon only).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ItemIn {
+    pub label: f32,
+    pub active: bool,
+}
+
+pub struct Input<'a> {
+    /// The dock's size (pixels).
+    pub w: f32,
+    pub h: f32,
+    pub scale: f32,
+    pub edge: Edge,
+    pub metrics: Metrics,
+    /// Before the apps.
+    pub start: &'a [Target],
+    pub items: &'a [ItemIn],
+    /// Nice to have, with their widths: gone, not in the menu, as soon as space is short.
+    pub extras: &'a [(Target, f32)],
+    /// Shown notification icons, and whether there are hidden ones too.
+    pub tray: usize,
+    pub tray_hidden: bool,
+    /// After the notification icons, with their widths.
+    pub end: &'a [(Target, f32)],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub target: Target,
+    /// Where it is drawn: always inside the dock.
+    pub rect: Rect,
+    /// Where a click means it: reaches the screen's edge, past the dock's end when it floats.
+    pub hit: Rect,
+    /// An app's button drawn with its label.
+    pub label: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    /// Left to right.
+    pub places: Vec<Place>,
+    /// What did not fit, for the `More` menu.
+    pub hidden: Vec<Target>,
+    /// Notification icons still on the dock; the rest are behind the chevron.
+    pub tray: usize,
+}
+
+fn inside(r: &Rect, x: f32, y: f32) -> bool {
+    x >= r.x && x < r.right() && y >= r.y && y < r.bottom()
+}
+
+impl Layout {
+    /// What a click at a point (dock pixels; outside the dock in its margin too) is on.
+        pub fn hit(&self, x: f32, y: f32) -> Option<Target> {
+        self.places.iter().find(|p| inside(&p.hit, x, y)).map(|p| p.target)
+    }
+}
+
+fn row(widths: &[(Target, f32)], gap: f32) -> f32 {
+    widths.iter().map(|(_, w)| w).sum::<f32>() + gap * widths.len().saturating_sub(1) as f32
+}
+
+/// The apps shown when `k` fit: the first ones, the last of them giving its place to the active
+/// app when that is further along.
+fn shown(items: &[ItemIn], k: usize) -> Vec<usize> {
+    let mut v: Vec<usize> = (0..k.min(items.len())).collect();
+    if let Some(a) = items.iter().position(|i| i.active)
+        && a >= k
+        && let Some(last) = v.last_mut()
+    {
+        *last = a;
+    }
+    v
+}
+
+/// Places everything. Nothing is ever outside the dock, whatever its size.
+pub fn layout(i: &Input) -> Layout {
+    let m = &i.metrics;
+    let px = |v: f32| (v * i.scale).round();
+    let (w, h) = (i.w.max(0.0), i.h.max(0.0));
+    let (button, small, gap, zone) = (px(m.button), px(m.small), px(m.gap), px(m.zone_gap));
+    let all = i.items.len();
+    let least = usize::from(i.items.iter().any(|x| x.active));
+
+    let mut start = i.start.to_vec();
+    let mut extras = i.extras.to_vec();
+    let mut end = i.end.to_vec();
+    let mut tray = i.tray;
+    let mut chevron = i.tray_hidden;
+    let mut dropped: Vec<Target> = Vec::new();
+
+    let right_of = |extras: &[(Target, f32)], chevron: bool, tray: usize, end: &[(Target, f32)]| -> Vec<(Target, f32)> {
+        let mut v = extras.to_vec();
+        if chevron {
+            v.push((Target::Chevron, small));
+        }
+        v.extend((0..tray).map(|n| (Target::Tray(n), small)));
+        v.extend_from_slice(end);
+        v
+    };
+    // The width left for the start buttons and the apps.
+    let room_for = |right: &[(Target, f32)]| w - 2.0 * gap - if right.is_empty() { 0.0 } else { row(right, gap) + zone };
+    let each = button + gap;
+    // Every app fits (a row of n buttons is n * each - gap).
+    let everyone = |room: f32, start: usize, more: bool| (start + all + usize::from(more)) as f32 * each - gap <= room;
+    // How many apps fit beside the menu's button; none and no menu: None.
+    let some = |room: f32, start: usize| -> Option<usize> {
+        let left = room + gap - (start + 1) as f32 * each;
+        (left >= 0.0).then(|| ((left / each) as usize).min(all))
+    };
+
+    let mut right = right_of(&extras, chevron, tray, &end);
+    let labelled: Vec<f32> = i.items.iter().map(|x| if x.label > 0.0 { button + x.label.min(px(m.label_max)).ceil() + gap } else { button }).collect();
+    let with_labels = start.len() as f32 * each + labelled.iter().map(|w| w + gap).sum::<f32>() - gap;
+    let labels = i.items.iter().any(|x| x.label > 0.0) && with_labels <= room_for(&right);
+    let mut k = all;
+    if !labels && !everyone(room_for(&right), start.len(), false) {
+        extras.clear();
+        right = right_of(&extras, chevron, tray, &end);
+        if !everyone(room_for(&right), start.len(), false) {
+            // `None`: not even the menu fits yet.
+            let mut fit = some(room_for(&right), start.len());
+            while fit.is_none_or(|k| k < all.min(KEEP_APPS)) && tray > 0 {
+                tray -= 1;
+                chevron = true;
+                right = right_of(&extras, chevron, tray, &end);
+                fit = some(room_for(&right), start.len());
+            }
+            for t in DROP {
+                if fit.is_some_and(|k| k >= least) {
+                    break;
+                }
+                let before = start.len() + end.len() + usize::from(chevron);
+                start.retain(|x| *x != t);
+                end.retain(|(x, _)| *x != t);
+                chevron &= t != Target::Chevron;
+                if start.len() + end.len() + usize::from(chevron) < before {
+                    dropped.push(t);
+                }
+                right = right_of(&extras, chevron, tray, &end);
+                fit = some(room_for(&right), start.len());
+            }
+            k = fit.unwrap_or(0);
+            // Giving way may have made room for every app after all.
+            if dropped.is_empty() && everyone(room_for(&right), start.len(), false) {
+                k = all;
+            }
+        }
+    }
+
+    let on = shown(i.items, k);
+    let mut hidden: Vec<Target> = (0..all).filter(|n| !on.contains(n)).map(Target::Item).collect();
+    hidden.extend(&dropped);
+    let mut centre: Vec<(Target, f32)> = start.iter().map(|t| (*t, button)).collect();
+    centre.extend(on.iter().map(|&n| (Target::Item(n), if labels { labelled[n] } else { button })));
+    if !hidden.is_empty() {
+        // On a dock narrower than one button the menu takes all of it.
+        centre.push((Target::More, button.min(w)));
+    }
+
+    let cw = row(&centre, gap);
+    let rw = row(&right, gap);
+    let stop = if right.is_empty() { w - gap } else { w - gap - rw - zone };
+    let left = gap.min(((w - cw) / 2.0).max(0.0));
+    // Centred, moved over for the notification area; when full, from the dock's very start.
+    let from = if hidden.is_empty() { ((w - cw) / 2.0).floor().min(stop - cw).max(left) } else { left };
+
+    let bh = button.min(h);
+    let top = ((h - bh) / 2.0).floor();
+    let margin = px(m.margin);
+    let (hit_y, hit_h) = match i.edge {
+        Edge::Bottom => (0.0, h + margin),
+        Edge::Top => (-margin, h + margin),
+    };
+    let mut places: Vec<Place> = Vec::new();
+    for (zone, x0) in [(&centre, from), (&right, w - gap - rw)] {
+        let mut x = x0;
+        for &(target, width) in zone {
+            let hit = Rect::new(x - gap / 2.0, hit_y, width + gap, hit_h);
+            places.push(Place { target, rect: Rect::new(x, top, width, bh), hit, label: labels && width > button && matches!(target, Target::Item(_)) });
+            x += width + gap;
+        }
+    }
+    // At the dock's ends the click area goes on to the screen's edge and corner.
+    if let Some(p) = places.first_mut().filter(|p| p.rect.x <= gap) {
+        p.hit.w += p.hit.x + margin;
+        p.hit.x = -margin;
+    }
+    if let Some(p) = places.last_mut().filter(|p| p.rect.right() >= w - gap) {
+        p.hit.w = w + margin - p.hit.x;
+    }
+    Layout { places, hidden, tray }
+}
+
+/// Where a dock and its window go on a screen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub edge: Edge,
+    /// The dock (screen pixels).
+    pub bar: Rect,
+    /// The window it needs: with the margin around it, so clicks at the screen's edge reach it,
+    /// and `room` on its inner side for the glass to swell into.
+    pub window: Rect,
+    /// Where the pointer is on the dock: the dock and its margin, to the screen's edge and corners.
+    pub reach: Rect,
+    /// How much of the screen maximized windows leave free.
+    pub reserve: f32,
+}
+
+impl Frame {
+    /// Where the dock's second window goes: under the whole reach while the dock is `up`, taking
+    /// the clicks in its margin; else a thin strip along the screen's edge that brings it out.
+    pub fn edge_window(&self, up: bool) -> Rect {
+        const THIN: f32 = 2.0;
+        let r = self.reach;
+        match up {
+            true => r,
+            false if self.edge == Edge::Top => Rect::new(r.x, r.y, r.w, THIN),
+            false => Rect::new(r.x, r.bottom() - THIN, r.w, THIN),
+        }
+    }
+}
+
+/// A point on the screen, in the pixels of the dock's window: `bar` is the dock's top left corner
+/// on the screen, `room` the window's part above it.
+pub fn in_window(at: (i32, i32), bar: (i32, i32), room: i32) -> (i32, i32) {
+    (at.0 - bar.0, at.1 - bar.1 + room)
+}
+
+pub fn frame(screen: Rect, scale: f32, edge: Edge, m: &Metrics, room: f32) -> Frame {
+    let margin = (m.margin * scale).round();
+    let h = (m.bar_h * scale).round().min(screen.h);
+    let w = (screen.w - 2.0 * margin).max(1.0);
+    let y = match edge {
+        Edge::Bottom => screen.bottom() - margin - h,
+        Edge::Top => screen.y + margin,
+    };
+    let window_h = h + margin + room;
+    let wy = match edge {
+        Edge::Bottom => screen.bottom() - window_h,
+        Edge::Top => screen.y,
+    };
+    let ry = match edge {
+        Edge::Bottom => y,
+        Edge::Top => screen.y,
+    };
+    Frame { edge, bar: Rect::new(screen.x + margin, y, w, h), window: Rect::new(screen.x, wy, screen.w, window_h), reach: Rect::new(screen.x, ry, screen.w, h + margin), reserve: h + 2.0 * margin }
+}
+
+// ---------- Pop-ups ----------
+
+/// Most windows shown as pictures side by side; more are listed by title.
+const STRIP_MAX: usize = 6;
+
+/// Whether `n` window previews go side by side in `room` (else they are a list).
+pub fn as_strip(n: usize, card: (f32, f32), pad: f32, room: (f32, f32)) -> bool {
+    n <= STRIP_MAX && n as f32 * card.0 + pad <= room.0 && card.1 <= room.1
+}
+
+/// The rows of a list in view: from `first` on, as many whole ones as fit in `room` (at least
+/// one), moved so that `want` is among them and no room is left empty at the end.
+pub fn rows_in_view(heights: &[f32], first: usize, want: Option<usize>, room: f32) -> Range<usize> {
+    let n = heights.len();
+    if n == 0 {
+        return 0..0;
+    }
+    // (A hundredth of a pixel over is rounding, not a row too many.)
+    let end_from = |first: usize| {
+        let mut left = room + 0.01;
+        first + heights[first..].iter().take_while(|h| { left -= **h; left >= 0.0 }).count().max(1)
+    };
+    let mut first = first.min(n - 1);
+    while first > 0 && end_from(first - 1) == n {
+        first -= 1;
+    }
+    if let Some(want) = want.filter(|w| *w < n) {
+        first = first.min(want);
+        while end_from(first) <= want {
+            first += 1;
+        }
+    }
+    first..end_from(first)
+}
+
+// ---------- Keyboard ----------
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    Left,
+    Right,
+    Home,
+    End,
+    Enter,
+    /// Shift+F10 or the menu key.
+    Menu,
+    Escape,
+}
+
+/// What a key does on the dock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    Focus(Target),
+    Invoke(Target),
+    Menu(Target),
+    /// Give the keyboard back to the window it came from.
+    Leave,
+    Nothing,
+}
+
+/// A key pressed on the dock while the keyboard is on `focus`; `order` is the dock's targets left
+/// to right. A focus that is gone counts as none.
+pub fn key(order: &[Target], focus: Option<Target>, key: Key) -> Act {
+    let n = order.len();
+    let at = focus.and_then(|f| order.iter().position(|t| *t == f));
+    let go = |to: Option<usize>| to.and_then(|to| order.get(to)).map_or(Act::Nothing, |t| Act::Focus(*t));
+    match key {
+        Key::Escape => Act::Leave,
+        Key::Right => go(Some(at.map_or(0, |a| (a + 1) % n))),
+        Key::Left => go(at.map_or(n.checked_sub(1), |a| Some((a + n - 1) % n))),
+        Key::Home => go(Some(0)),
+        Key::End => go(n.checked_sub(1)),
+        Key::Enter => at.map_or(Act::Nothing, |a| Act::Invoke(order[a])),
+        Key::Menu => at.map_or(Act::Nothing, |a| Act::Menu(order[a])),
+    }
+}
+
+/// Win+T (`back`: with Shift): the next app's button, round and round. The menu of those that did
+/// not fit is one of them.
+pub fn next_app(order: &[Target], focus: Option<Target>, back: bool) -> Option<Target> {
+    let apps: Vec<Target> = order.iter().copied().filter(|t| matches!(t, Target::Item(_) | Target::More)).collect();
+    match key(&apps, focus, if back { Key::Left } else { Key::Right }) {
+        Act::Focus(t) => Some(t),
+        _ => None,
+    }
+}
+
+/// Win+B: the first button of the notification area.
+pub fn first_of_tray(order: &[Target]) -> Option<Target> {
+    use Target::*;
+    order.iter().copied().find(|t| matches!(t, Chevron | Tray(_) | Input | Net | Volume | Battery | Control | Clock | Notifications))
+}
+
+// ---------- What a button shows ----------
+
+pub use crate::badges::{Badge, Progress};
+
+/// All an app's button shows about its app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ButtonState {
+    /// Open windows: 0 is a pinned app that is not running, more than 1 a group.
+    pub windows: usize,
+    pub active: bool,
+    pub attention: bool,
+    pub focused: bool,
+    pub progress: Progress,
+    pub badge: Badge,
+}
+
+impl ButtonState {
+    /// The state in words: "3 windows, active".
+    pub fn words(&self) -> String {
+        let percent = |f: f32| (f.clamp(0.0, 1.0) * 100.0).round() as u32;
+        let mut w = vec![match self.windows {
+            0 => "pinned".to_owned(),
+            1 => "1 window".to_owned(),
+            n => format!("{n} windows"),
+        }];
+        if self.active {
+            w.push("active".into());
+        }
+        if self.attention {
+            w.push("needs attention".into());
+        }
+        match self.progress {
+            Progress::None => {}
+            Progress::Busy => w.push("busy".into()),
+            Progress::Normal(f) => w.push(format!("{} percent", percent(f))),
+            Progress::Paused(f) => w.push(format!("paused at {} percent", percent(f))),
+            Progress::Error(f) => w.push(format!("error at {} percent", percent(f))),
+        }
+        if self.badge != Badge::None {
+            w.push("has a badge".into());
+        }
+        w.join(", ")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const START: [Target; 3] = [Target::Start, Target::Search, Target::TaskView];
+
+    struct Case {
+        width: f32,
+        scale: f32,
+        metrics: Metrics,
+        items: Vec<ItemIn>,
+        tray: usize,
+        media: bool,
+    }
+
+    impl Case {
+        fn new(width: f32, scale: f32, items: usize) -> Case {
+            Case { width, scale, metrics: Metrics::STANDARD, items: vec![ItemIn::default(); items], tray: 4, media: false }
+        }
+        fn frame(&self) -> Frame {
+            frame(Rect::new(0.0, 0.0, self.width, 1080.0), self.scale, Edge::Bottom, &self.metrics, 0.0)
+        }
+        fn run(&self) -> Layout {
+            let s = self.scale;
+            let small = self.metrics.small * s;
+            let end = [(Target::Input, small), (Target::Net, small), (Target::Volume, small), (Target::Battery, small), (Target::Clock, (71.3 * s).ceil()), (Target::Notifications, small), (Target::ShowDesktop, (self.metrics.strip * s).round())];
+            let media = [(Target::Media, 190.0 * s), (Target::MediaPlay, small)];
+            let bar = self.frame().bar;
+            layout(&Input { w: bar.w, h: bar.h, scale: s, edge: Edge::Bottom, metrics: self.metrics, start: &START, items: &self.items, extras: if self.media { &media } else { &[] }, tray: self.tray, tray_hidden: false, end: &end })
+        }
+    }
+
+    fn has(l: &Layout, t: Target) -> bool {
+        l.places.iter().any(|p| p.target == t)
+    }
+
+    #[test]
+    fn nothing_outside_nothing_lost_nothing_overlaps() {
+        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked()];
+        let mut seen = 0;
+        for metrics in metrics {
+            for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+                for width in [1.0, 20.0, 60.0, 100.0, 200.0, 320.0, 480.0, 640.0, 800.0, 1024.0, 1366.0, 1920.0, 2560.0, 3840.0, 7680.0] {
+                    for n in (0..=20usize).chain([37, 50, 99, 150, 200]) {
+                        for active in [None, Some(0), n.checked_sub(1)] {
+                            for (tray, media) in [(0, false), (4, true), (30, true)] {
+                                let mut c = Case { metrics, tray, media, ..Case::new(width, scale, n) };
+                                if let Some(i) = active.and_then(|a| c.items.get_mut(a)) {
+                                    i.active = true;
+                                }
+                                let (l, bar) = (c.run(), c.frame().bar);
+                                let why = || format!("{metrics:?} x{scale} {width}px {n} apps active {active:?} tray {tray}: {l:?}");
+                                for p in &l.places {
+                                    let r = p.rect;
+                                    assert!(r.x >= 0.0 && r.y >= 0.0 && r.right() <= bar.w && r.bottom() <= bar.h && r.w > 0.0 && r.h > 0.0, "outside: {:?} {}", p, why());
+                                    assert!(p.hit.x <= r.x && p.hit.right() >= r.right() && p.hit.y <= r.y && p.hit.bottom() >= r.bottom(), "hit smaller: {}", why());
+                                }
+                                for q in l.places.windows(2) {
+                                    assert!(q[0].rect.right() <= q[1].rect.x && q[0].hit.right() <= q[1].hit.x, "overlap: {}", why());
+                                }
+                                for t in (0..n).map(Target::Item).chain(START).chain([Target::Clock, Target::Net, Target::ShowDesktop]) {
+                                    assert!(has(&l, t) != l.hidden.contains(&t), "{t:?} lost or twice: {}", why());
+                                }
+                                assert_eq!(has(&l, Target::More), !l.hidden.is_empty(), "{}", why());
+                                if l.tray < tray {
+                                    assert!(has(&l, Target::Chevron) || l.hidden.contains(&Target::Chevron), "tray icons lost: {}", why());
+                                }
+                                // Room for the active app and the menu: both are there.
+                                if let Some(a) = active
+                                    && bar.w >= (2.0 * metrics.button + 3.0 * metrics.gap) * scale + 3.0
+                                    && n > 0
+                                {
+                                    assert!(has(&l, Target::Item(a)), "active app hidden: {}", why());
+                                }
+                                seen += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(seen > 10_000);
+    }
+
+    #[test]
+    fn apps_are_centred_and_the_strip_is_at_the_end() {
+        let l = Case::new(1920.0, 1.0, 5).run();
+        assert!(l.hidden.is_empty());
+        let (first, last) = (l.places[0], l.places[7]);
+        assert_eq!((first.target, last.target), (Target::Start, Target::Item(4)));
+        // The dock is 1908 wide.
+        assert!((first.rect.x - (1908.0 - last.rect.right())).abs() <= 1.0);
+        assert_eq!(last.rect.x - l.places[6].rect.x, 44.0);
+        assert_eq!(first.rect, Rect::new(first.rect.x, 4.0, 40.0, 40.0));
+        assert_eq!(l.places.last().map(|p| (p.target, p.rect.right())), Some((Target::ShowDesktop, 1904.0)));
+    }
+
+    #[test]
+    fn the_screen_corner_is_a_target() {
+        for (m, reach) in [(Metrics::STANDARD, 6.0), (Metrics::STANDARD.docked(), 0.0)] {
+            let c = Case { metrics: m, ..Case::new(1920.0, 1.0, 3) };
+            let (l, b) = (c.run(), c.frame().bar);
+            assert_eq!(l.hit(b.w + reach - 0.5, b.h + reach - 0.5), Some(Target::ShowDesktop));
+            let app = l.places.iter().find(|p| p.target == Target::Item(1)).map(|p| p.rect).unwrap_or_default();
+            assert_eq!(l.hit(app.x + 1.0, b.h + reach - 0.5), Some(Target::Item(1)));
+            // Between two buttons there is no dead gap; the empty part of the dock is nothing.
+            assert_eq!(l.hit(app.right() + 1.0, 20.0), Some(Target::Item(1)));
+            assert_eq!(l.hit(app.right() + 3.0, 20.0), Some(Target::Item(2)));
+            assert_eq!(l.hit(100.0, 20.0), None);
+        }
+        // Packed to the left end, the first button reaches the left corner.
+        let l = Case::new(1024.0, 1.0, 100).run();
+        assert_eq!(l.hit(-5.5, 53.5), Some(Target::Start));
+    }
+
+    #[test]
+    fn overflow_keeps_order_and_the_active_app() {
+        let mut c = Case::new(1024.0, 1.0, 60);
+        c.items[42].active = true;
+        let l = c.run();
+        let on: Vec<usize> = l.places.iter().filter_map(|p| if let Target::Item(n) = p.target { Some(n) } else { None }).collect();
+        assert_eq!(on.last(), Some(&42));
+        assert!(on.len() > 5 && on[..on.len() - 1].iter().enumerate().all(|(i, n)| i == *n));
+        assert_eq!(on.len() + l.hidden.len(), 60);
+        assert_eq!(l.tray, 4);
+    }
+
+    #[test]
+    fn labels_and_media_give_way_before_apps() {
+        let mut c = Case { media: true, ..Case::new(2560.0, 1.0, 6) };
+        for i in &mut c.items {
+            i.label = 500.0;
+        }
+        let l = c.run();
+        let label = l.places.iter().find(|p| p.target == Target::Item(0)).copied();
+        assert!(label.is_some_and(|p| p.label && p.rect.w == 40.0 + 160.0 + 4.0));
+        c.width = 1280.0;
+        let l = c.run();
+        assert!(l.places.iter().all(|p| !p.label) && has(&l, Target::Media) && l.hidden.is_empty());
+        c.width = 800.0;
+        let l = c.run();
+        assert!(!has(&l, Target::Media) && l.hidden.is_empty() && !has(&l, Target::More));
+    }
+
+    #[test]
+    fn frames() {
+        let screen = Rect::new(-1920.0, 100.0, 1920.0, 1080.0);
+        let f = frame(screen, 1.5, Edge::Bottom, &Metrics::STANDARD, 18.0);
+        assert_eq!(f.bar, Rect::new(-1911.0, 1099.0, 1902.0, 72.0));
+        assert_eq!(f.window, Rect::new(-1920.0, 1081.0, 1920.0, 99.0));
+        assert_eq!(f.reserve, 90.0);
+        let f = frame(screen, 1.0, Edge::Top, &Metrics::TOUCH.docked(), 0.0);
+        assert_eq!((f.bar, f.window, f.reserve), (Rect::new(-1920.0, 100.0, 1920.0, 56.0), Rect::new(-1920.0, 100.0, 1920.0, 56.0), 56.0));
+    }
+
+    #[test]
+    fn the_last_pixel_of_each_screen_is_the_dock() {
+        // A 4K screen at 150 %, and one at 100 % to its left and lower.
+        let screens = [(Rect::new(0.0, 0.0, 3840.0, 2160.0), 1.5, 9.0), (Rect::new(-1920.0, 700.0, 1920.0, 1080.0), 1.0, 6.0)];
+        for (screen, scale, margin) in screens {
+            let f = frame(screen, scale, Edge::Bottom, &Metrics::STANDARD, (20.0 * scale).round());
+            let h = 48.0 * scale;
+            assert_eq!((f.bar.x - screen.x, screen.bottom() - f.bar.bottom(), f.reserve), (margin, margin, h + 2.0 * margin));
+            // Up: the second window takes the margin and leaves the room above the dock alone.
+            assert_eq!(f.edge_window(true), Rect::new(screen.x, f.bar.y, screen.w, h + margin));
+            assert_eq!(f.edge_window(false), Rect::new(screen.x, screen.bottom() - 2.0, screen.w, 2.0));
+            let l = Case { width: screen.w, ..Case::new(0.0, scale, 100) }.run();
+            let at = |x: f32, y: f32| {
+                // The dock's window starts `room` above the dock, and its hits do not count that.
+                let room = (20.0 * scale) as i32;
+                let (x, y) = in_window((x as i32, y as i32), (f.bar.x as i32, f.bar.y as i32), room);
+                l.hit(x as f32, (y - room) as f32)
+            };
+            let (right, bottom) = (screen.right() - 1.0, screen.bottom() - 1.0);
+            assert_eq!(at(screen.x, bottom), Some(Target::Start));
+            assert_eq!(at(right, bottom), Some(Target::ShowDesktop));
+            let app = l.places.iter().find(|p| p.target == Target::Item(1)).map(|p| p.rect).unwrap_or_default();
+            assert_eq!(at(f.bar.x + app.x + app.w / 2.0, bottom), Some(Target::Item(1)));
+            // Beyond it is the next screen, not the dock.
+            assert_eq!((at(right + 1.0, bottom), at(right, bottom + 1.0), at(right, f.bar.y - 1.0)), (None, None, None));
+        }
+        let top = frame(Rect::new(0.0, 0.0, 1000.0, 800.0), 1.0, Edge::Top, &Metrics::STANDARD, 20.0);
+        assert_eq!((top.edge_window(true), top.edge_window(false)), (Rect::new(0.0, 0.0, 1000.0, 54.0), Rect::new(0.0, 0.0, 1000.0, 2.0)));
+    }
+
+    #[test]
+    fn previews_strip_or_list() {
+        let card = (236.0, 182.0);
+        assert!(as_strip(6, card, 8.0, (1904.0, 900.0)));
+        assert!(!as_strip(7, card, 8.0, (5000.0, 900.0)));
+        assert!(!as_strip(6, card, 8.0, (1350.0, 900.0)));
+        assert!(!as_strip(1, card, 8.0, (1350.0, 150.0)));
+    }
+
+    #[test]
+    fn every_row_can_be_scrolled_to() {
+        for n in [1, 5, 30, 200] {
+            let h: Vec<f32> = (0..n).map(|i| if i % 7 == 3 { 9.0 } else { 34.0 }).collect();
+            for room in [10.0, 100.0, 333.0, 100_000.0] {
+                for want in 0..n {
+                    for first in [0, want, n + 5] {
+                        let v = rows_in_view(&h, first, Some(want), room);
+                        assert!(v.contains(&want) && v.end <= n);
+                        assert!(v.len() == 1 || h[v].iter().sum::<f32>() <= room + 0.1);
+                    }
+                }
+                // Scrolled past the end: the last rows, filling the room.
+                let v = rows_in_view(&h, usize::MAX, None, room);
+                assert_eq!(v.end, n);
+                assert!(v.start == 0 || h[v.start - 1..].iter().sum::<f32>() > room);
+            }
+        }
+        assert_eq!(rows_in_view(&[], 3, Some(1), 50.0), 0..0);
+    }
+
+    #[test]
+    fn keys() {
+        use Target::*;
+        let order = [Start, Item(0), Item(1), More, Chevron, Clock];
+        assert_eq!(key(&order, None, Key::Right), Act::Focus(Start));
+        assert_eq!(key(&order, None, Key::Left), Act::Focus(Clock));
+        assert_eq!(key(&order, Some(Clock), Key::Right), Act::Focus(Start));
+        assert_eq!(key(&order, Some(Start), Key::Left), Act::Focus(Clock));
+        assert_eq!(key(&order, Some(Item(9)), Key::Right), Act::Focus(Start));
+        assert_eq!(key(&order, Some(Item(1)), Key::Enter), Act::Invoke(Item(1)));
+        assert_eq!(key(&order, Some(Item(1)), Key::Menu), Act::Menu(Item(1)));
+        assert_eq!(key(&order, Some(Item(9)), Key::Enter), Act::Nothing);
+        assert_eq!(key(&order, Some(Item(1)), Key::Escape), Act::Leave);
+        assert_eq!((key(&order, None, Key::Home), key(&order, None, Key::End)), (Act::Focus(Start), Act::Focus(Clock)));
+        for k in [Key::Left, Key::Right, Key::Home, Key::End, Key::Enter, Key::Menu] {
+            assert_eq!(key(&[], Some(Start), k), Act::Nothing);
+        }
+        assert_eq!(next_app(&order, None, false), Some(Item(0)));
+        assert_eq!(next_app(&order, Some(Item(1)), false), Some(More));
+        assert_eq!(next_app(&order, Some(More), false), Some(Item(0)));
+        assert_eq!(next_app(&order, None, true), Some(More));
+        assert_eq!(next_app(&[Start], None, false), None);
+        assert_eq!(first_of_tray(&order), Some(Chevron));
+    }
+
+    #[test]
+    fn states_in_words() {
+        let s = ButtonState { windows: 3, active: true, ..Default::default() };
+        assert_eq!(s.words(), "3 windows, active");
+        assert_eq!(ButtonState::default().words(), "pinned");
+        let s = ButtonState { windows: 1, attention: true, progress: Progress::Error(0.42), badge: Badge::Dot, ..Default::default() };
+        assert_eq!(s.words(), "1 window, needs attention, error at 42 percent, has a badge");
+    }
+}
