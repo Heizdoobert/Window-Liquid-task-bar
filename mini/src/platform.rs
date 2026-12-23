@@ -1,13 +1,68 @@
-//! What only Windows can answer: one running copy, the screen's free area, the default
-//! browser and an error box.
+//! What only Windows can answer: one running copy, the data folder, the web view, the
+//! screen's free area, the default browser and an error box. `platform_linux.rs` is the
+//! same for Linux.
+
+use std::borrow::Cow;
+use std::error::Error;
+use std::path::PathBuf;
 
 use liquid_mini::place::Rect;
+use liquid_mini::qa as test_page;
+use tao::window::Window;
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, POINT, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
+use wry::http::{Response, header};
+use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
+
+/// Where WebView2 serves the `qa` protocol.
+const QA_ORIGIN: &str = "http://qa.localhost/";
+/// wry's own default switches SmartScreen off; this leaves it on.
+const BROWSER_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI --autoplay-policy=no-user-gesture-required";
+
+/// Nothing to set up before the event loop.
+pub fn prepare() -> Result<(), Box<dyn Error>> {
+    Ok(())
+}
+
+pub fn data_dir(qa: bool) -> Result<PathBuf, Box<dyn Error>> {
+    if qa {
+        return Ok(std::env::temp_dir().join("liquid-mini-qa"));
+    }
+    let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
+    Ok(PathBuf::from(local).join("liquid-taskbar").join("mini"))
+}
+
+/// Serves the page of a QA run and its clip, and says where.
+pub fn qa_page(builder: WebViewBuilder<'_>) -> Result<(WebViewBuilder<'_>, String), Box<dyn Error>> {
+    let clip = test_page::silence(test_page::CLIP_SECONDS);
+    let builder = builder.with_custom_protocol("qa".into(), move |_, request| {
+        let (kind, body) = if request.uri().path() == "/clip.wav" {
+            ("audio/wav", clip.clone())
+        } else {
+            ("text/html", test_page::PAGE.as_bytes().to_vec())
+        };
+        let mut response = Response::new(Cow::Owned(body));
+        response.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static(kind));
+        response
+    });
+    Ok((builder, QA_ORIGIN.into()))
+}
+
+/// The web view in `window`. `route` says whether the window may load an address.
+pub fn build_web_view(
+    builder: WebViewBuilder<'_>,
+    window: &Window,
+    route: impl Fn(&str) -> bool + 'static,
+) -> wry::Result<WebView> {
+    builder
+        .with_additional_browser_args(BROWSER_ARGS)
+        .with_navigation_handler(move |address| route(&address))
+        .build(window)
+}
 
 /// What another start asks of the running copy.
 #[derive(Clone, Copy)]
