@@ -760,6 +760,9 @@ fn make_bars(app: &mut App) {
         };
         let appbar_on = !app.qa && !auto;
         app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
+        if appbar_on {
+            reserve(app, app.bars.len() - 1, true);
+        }
     }
     // The old docks' live glass went with them.
     show_in_captures(app);
