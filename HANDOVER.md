@@ -22,7 +22,7 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 ## 2. Trạng thái hiện tại
 
 - Đã gộp vào `integrate`: `lt/shell` (`42667ce`), `lt/config` (`59b3acf`), `lt/tasks` (`aad5750`), `lt/taskband` (`7d31e29`), kịch bản `app` của harness (`b617523`), `lt/render` kèm bản sửa lỗi (`7c19349`, `d17b3e4`), `lt/dock` (`1536054`).
-- Kiểm tra trên Linux tại `6cc7468`, target `x86_64-pc-windows-gnu`: release build, clippy và build test cho Windows đều exit 0; test chạy trên Linux: 82 (app) + 27 (`liquid-look`) + 6 (`taskband`) passed. Test phía Windows chỉ mới biên dịch, chưa chạy.
+- Kiểm tra trên Linux tại `6cc7468`, target `x86_64-pc-windows-gnu`: release build, clippy và build test cho Windows đều exit 0; test chạy trên Linux: 82 (app) + 27 (`liquid-look`) + 6 (`taskband`) passed. Test phía Windows chạy trên Wine 10: 105 passed, 0 failed, 1 ignored.
 - **Chưa có gì được chạy trên Windows.** "Xong" trong tài liệu này nghĩa là xong phía code.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
@@ -32,7 +32,7 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - Self-test của harness: exit 0.
 - Test của Glassbar gốc: 34 passed, 2 ignored. Test đơn vị của phần `lt/dock` trước khi gộp: 52 passed, 2 ignored.
 - **App thoát sớm trên Wine, đã rõ nguyên nhân:** Wine 10 chưa có `DCompositionCreateDevice` (trả `E_NOTIMPL`, gọi trong `gfx.rs`). Sau 21 lần thử, app trả taskbar rồi thoát. Vì vậy Wine không kiểm được dock, menu hay phần vẽ.
-- Kịch bản `app` trong `tools/harness/run.sh`, chạy tại `84c87a5` (trước khi gộp các phần còn lại): 0 failed, 4 skipped. Đạt: giấu taskbar và lưu thiết lập; trả lại taskbar và xóa file sau khi khởi động lỗi, sau khi giết tiến trình chính, sau khi giết cả app và guard rồi `--restore`. Bỏ qua: dock hiện, thoát bình thường, giá trị auto-hide (Wine bỏ qua `ABM_SETSTATE`).
+- Kịch bản `app` trong `tools/harness/run.sh`, chạy hai lần trên bản đã gộp `6cc7468`: cả hai lần 0 failed, 4 skipped. Đạt: giấu taskbar và lưu thiết lập; trả lại taskbar và xóa file sau khi khởi động lỗi, sau khi giết tiến trình chính, sau khi giết cả app và guard rồi `--restore`. Bỏ qua: dock hiện, thoát bình thường, giá trị auto-hide (Wine bỏ qua `ABM_SETSTATE`).
 
 Wine cũng không kiểm được: tray, shell hook, `TaskbarButtonCreated`, trạng thái app bar.
 

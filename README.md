@@ -40,7 +40,7 @@ All development so far was on Linux, building for Windows.
 | Logic that needs no Windows (layout, glass maths, search and others) | Unit tests pass on Linux. Tests that need Windows only compile |
 | Original Glassbar tests under Wine 10 | Passed, with some tests ignored |
 | Original Glassbar app under Wine 10 | Hid the test taskbar, showed no bar of its own, and ended early |
-| This app under Wine 10, before all parts were merged | Gave the test taskbar back after a failed start, a killed process and `--restore`. It cannot draw: Wine 10 lacks `DCompositionCreateDevice` |
+| This app under Wine 10, all parts merged | Gave the test taskbar back after a failed start, a killed process and `--restore`. It cannot draw: Wine 10 lacks `DCompositionCreateDevice` |
 
 Not tested:
 
