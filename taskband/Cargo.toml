@@ -1,0 +1,30 @@
+[package]
+name = "liquid-taskband"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "Receives taskbar badges and progress (ITaskbarList3) for a taskbar replacement"
+license = "MIT"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101.0"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Threading",
+  "Win32_UI_Accessibility",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+# Runs under Wine or Windows; does nothing elsewhere.
+[[test]]
+name = "roundtrip"
+harness = false
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
