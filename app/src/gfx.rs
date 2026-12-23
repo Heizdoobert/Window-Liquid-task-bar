@@ -479,6 +479,19 @@ fn strip_desc(r: Edges, misc: D3D11_RESOURCE_MISC_FLAG) -> D3D11_TEXTURE2D_DESC 
     }
 }
 
+/// Takes a keyed mutex. `AcquireSync` reports a timeout and an abandoned texture with codes that
+/// count as success, and then nothing was taken: here they are errors, after which both sides
+/// drop the texture and make a new one.
+fn acquire(mutex: &IDXGIKeyedMutex) -> Result<()> {
+    // SAFETY: the method called on its own live interface, as the generated wrapper does; that
+    // one drops the code.
+    match unsafe { (Interface::vtable(mutex).AcquireSync)(Interface::as_raw(mutex), 0, 1000) } {
+        S_OK => Ok(()),
+        e if e.is_err() => Err(Error::from(e)),
+        code => Err(Error::from(HRESULT::from_win32(code.0 as u32))),
+    }
+}
+
 /// Whether a screen shows HDR now.
 fn hdr(out: &IDXGIOutput) -> bool {
     // SAFETY: a plain query.
@@ -614,7 +627,7 @@ impl Duplication {
                 self.out = Some((want, tex.clone(), tex.cast()?));
             }
             let Some((_, tex, mutex)) = &self.out else { return Err(Error::from(E_FAIL)) };
-            mutex.AcquireSync(0, 1000)?;
+            acquire(mutex)?;
             self.context.CopySubresourceRegion(tex, 0, 0, 0, 0, frame, 0, Some(&texture_box(want)));
             mutex.ReleaseSync(0)?;
             let mut s = watch.state();
@@ -1093,7 +1106,7 @@ impl Gfx {
                 b.shared = Some((version, tex, mutex));
             }
             let Some((_, tex, mutex)) = &b.shared else { return Ok(false) };
-            mutex.AcquireSync(0, 1000)?;
+            acquire(mutex)?;
             self.d3d_context.CopyResource(&b.tex, tex);
             mutex.ReleaseSync(0)?;
         }
