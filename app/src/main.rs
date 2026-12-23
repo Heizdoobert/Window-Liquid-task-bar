@@ -15,6 +15,7 @@ mod glass;
 mod icons;
 mod controls;
 mod install;
+mod jumplist;
 mod liquid;
 mod media;
 mod mixer;
