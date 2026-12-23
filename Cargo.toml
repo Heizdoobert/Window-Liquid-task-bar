@@ -1,5 +1,5 @@
 [workspace]
-members = ["app", "taskband"]
+members = ["app", "look", "taskband"]
 resolver = "3"
 
 [profile.release]

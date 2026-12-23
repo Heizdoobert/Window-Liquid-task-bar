@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main, integrate]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust (GNU host)
+        run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy
+      - name: Set default toolchain
+        run: rustup default stable-x86_64-pc-windows-gnu
+      # MinGW-w64 comes with the runner image. app/build.rs only warns without windres, so fail here.
+      - name: Check windres
+        run: windres --version
+      - name: Check gcc
+        run: gcc --version
+      - name: Build
+        run: cargo build --locked --release
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked --workspace

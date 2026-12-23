@@ -6,12 +6,10 @@
 //! A QA run never touches the radios or the screens: it logs `action …` and shows made-up
 //! values.
 
+use crate::messages::WM_CONTROLS;
 use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-
-/// WM_APP + 31: the radios, the network name or the brightness changed.
-pub const WM_CONTROLS: u32 = 0x8000 + 31;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Controls {
@@ -427,10 +425,25 @@ fn wlan_list() -> Vec<Wlan> {
     out
 }
 
+/// A network's or adapter's name for the log: only a QA run's, which are made up. A real one can
+/// say where the user lives or works, and people attach logs to bug reports.
+fn private(name: &str) -> &str {
+    if crate::qa() { name } else { "(name left out)" }
+}
+
+/// A program in Windows' own folder, by its full path. By its bare name Windows would also look
+/// in other folders, and some are started as administrator.
+pub fn system_file(name: &str) -> Option<String> {
+    let mut buf = [0u16; 260];
+    // SAFETY: writes into a local buffer of the given size.
+    let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| format!("{}\\{name}", String::from_utf16_lossy(&buf[..n])))
+}
+
 /// Switches a wired adapter on or off. Windows asks for consent (it is an administrator's
 /// setting); the page shows the change at once and the real state once it is done.
 pub fn set_wired(name: &str, on: bool, hwnd: isize) {
-    crate::log(&format!("action wired {name} {}", if on { "on" } else { "off" }));
+    crate::log(&format!("action wired {} {}", private(name), if on { "on" } else { "off" }));
     let shown = name.to_owned();
     update(
         |c| {
@@ -450,8 +463,8 @@ pub fn set_wired(name: &str, on: bool, hwnd: isize) {
     spawn("wired", move || {
         // netsh takes the name in quotes; a name cannot hold a quote.
         let args = format!("interface set interface name=\"{}\" admin={}", name.replace('"', ""), if on { "enabled" } else { "disabled" });
-        let done = crate::platform::run_admin_hidden("netsh.exe", &args);
-        crate::log(&format!("wired {name}: netsh {}", if done { "done" } else { "refused or failed" }));
+        let done = system_file("netsh.exe").is_some_and(|exe| crate::platform::run_admin_hidden(&exe, &args));
+        crate::log(&format!("wired: netsh {}", if done { "done" } else { "refused or failed" }));
         if done && let Ok(mut off) = SWITCHED_OFF.lock() {
             off.retain(|n| *n != name);
             if !on {
@@ -471,7 +484,7 @@ pub fn set_wired(name: &str, on: bool, hwnd: isize) {
 /// this once (Windows keeps none).
 pub fn join_wlan(net: &Wlan, hwnd: isize) {
     use windows::Win32::NetworkManagement::WiFi::*;
-    crate::log(&format!("action wifi-join {}", net.ssid));
+    crate::log(&format!("action wifi-join {}", private(&net.ssid)));
     if crate::qa() {
         let ssid = net.ssid.clone();
         update(
@@ -495,7 +508,7 @@ pub fn join_wlan(net: &Wlan, hwnd: isize) {
             // SAFETY: the parameters and the profile text live until the call returns.
             unsafe { WlanConnect(h, &guid, &p, None) }
         });
-        crate::log(&format!("wifi-join {}: {r:?}", net.ssid));
+        crate::log(&format!("wifi-join: {r:?}"));
         for wait in [2u64, 3, 4] {
             std::thread::sleep(std::time::Duration::from_secs(wait));
             let wlans = wlan_list();
@@ -522,6 +535,12 @@ fn open_profile(ssid: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn system_programs_are_started_by_full_path() {
+        let p = super::system_file("netsh.exe").unwrap();
+        assert!(std::path::Path::new(&p).is_absolute() && p.to_lowercase().ends_with(r"\system32\netsh.exe"), "{p}");
+    }
+
     #[test]
     fn an_open_profile_escapes_the_name() {
         let p = super::open_profile("Cafe & <Bar>");

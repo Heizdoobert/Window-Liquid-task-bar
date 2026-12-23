@@ -3,10 +3,19 @@
 //! nor what it uses touches Windows. (All `pub`: other modules' helpers without a caller yet are
 //! no warning, as in a program.)
 
+pub mod badges;
+pub mod config;
 pub mod draw;
+pub mod keys;
+pub mod layout;
 pub mod logic;
+pub mod messages;
+pub mod pins;
+pub mod rescue;
 pub mod search;
 pub mod store;
+pub mod taskgroup;
+pub mod traydata;
 
 #[cfg(windows)]
 pub mod apps;
@@ -22,6 +31,8 @@ pub mod host;
 pub mod icons;
 #[cfg(windows)]
 pub mod install;
+#[cfg(windows)]
+pub mod jumplist;
 #[cfg(windows)]
 pub mod liquid;
 #[cfg(windows)]
@@ -48,6 +59,8 @@ pub mod tasks;
 pub mod tray;
 #[cfg(windows)]
 pub mod ui;
+#[cfg(windows)]
+pub mod uia;
 #[cfg(windows)]
 pub mod view;
 #[cfg(windows)]

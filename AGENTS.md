@@ -1,32 +1,30 @@
 # liquid-taskbar: instructions for coding agents
 
 You are continuing an unfinished project: a Rust replacement for the Windows 11 taskbar, forked
-from Glassbar. **`main` is still the original Glassbar code plus documents and test tools.** The new
-work is on the `lt/*` branches. Your job is to merge them, connect them, and test on real Windows.
+from Glassbar. **All the new work is merged on the `integrate` branch**; `main` has only part of it
+(PR #1). Your job is to test `integrate` on real Windows 11, fix what fails, finish the open items,
+then merge `integrate` into `main`.
 
 ## Before you change anything
 
 1. Read [HANDOVER.md](HANDOVER.md) in full. It is in Vietnamese and is the source of truth for
-   status, merge order, remaining work (section 6), known defects and the Windows checklist.
+   status, next steps, remaining work (section 6), known defects and the Windows checklist.
 2. Read [CLAUDE.md](CLAUDE.md) for the rules inherited from Glassbar. Where it disagrees with
    HANDOVER.md, HANDOVER.md wins. QA.md and PRODUCT.md describe the original Glassbar.
-3. Run `git fetch --all`, `git status` and `git log --oneline --all -20`. If an `integrate` branch
-   exists, continue it and do not start again.
+3. Run `git fetch --all`, `git status` and `git log --oneline --all -20`.
 4. Tell the user, in Vietnamese, where the work stands and which step you will do next.
 
 ## Start here
 
 ```powershell
 git config user.email "147192155+Heizdoobert@users.noreply.github.com"
-git switch -c integrate origin/lt/taskband   # contains lt/core
-git merge origin/main
-git merge origin/lt/shell
+git fetch --all
+git switch integrate
 ```
 
-Then follow the merge order in HANDOVER.md section 2: finish section 6A after `lt/shell`, and only
-then merge `lt/config`, `lt/tasks`, `lt/render` and `lt/dock`, one at a time.
+Then follow HANDOVER.md: the first run is section 5, the checks are section 8.
 
-After every merge or wiring step:
+After every fix or wiring step:
 
 ```powershell
 cargo build --locked --release
@@ -34,17 +32,19 @@ cargo clippy --locked --workspace --all-targets
 cargo test --locked --workspace
 ```
 
-Fix failures before the next merge. Commit each step on its own, and update HANDOVER.md in the same
-commit: what is merged, which items are done, and the real test output.
+Fix failures before the next step. Commit each step on its own, and update HANDOVER.md in the same
+commit: what was checked, which items are done, and the real test output.
 
 ## Safety rules
 
 - **Ask the user before you run the app without `--qa`, install it, uninstall it, sign out, or
-  restart Explorer.** A normal run hides their taskbar and hooks their keyboard. Never do it before
-  section 6A is finished.
+  restart Explorer.** A normal run hides their taskbar and hooks their keyboard. Do it only after
+  the first-run steps in HANDOVER.md section 5 and the user's yes.
 - Before the first normal run, go through HANDOVER.md section 5 with the user: a virtual machine or
   spare account, and how to get the taskbar back.
 - Never run `tools/harness` `fake-shell` on real Windows.
+- Never set `LIQUID_TASKBAND_LIVE_TEST` on a real desktop. It lets the `taskband` roundtrip test
+  take over a live taskbar; use it only on Wine or a disposable machine.
 - Never hide the taskbar unless its original setting is saved and the guard is running.
 - Leave `wallpaper` as the default glass mode until items C5 to C8 are fixed and checked.
 

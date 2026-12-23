@@ -2,6 +2,7 @@
 //! panels (control center, calendar, power) and the menus with their commands.
 
 use super::*;
+use crate::layout::Edge;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PopupSpot {
@@ -15,9 +16,12 @@ pub enum PopupSpot {
     Setting(u8),
     /// The dock page: a web search engine (`WEB`, then off).
     Engine(usize),
-    Window(usize),
-    Close(usize),
-    Tray(usize),
+    /// A preview, by its window: the list may change before the click.
+    Window(isize),
+    /// A preview's close button, by its window.
+    Close(isize),
+    /// A hidden notification icon: the list may change before the click.
+    Tray(tray::TrayId),
     /// A button of the control center or the calendar (`tile::…`).
     Tile(u8),
     /// A slider of the control center (`slider::…`).
@@ -75,7 +79,7 @@ pub mod slider {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PopupKind {
     Label(String),
-    Previews { item: usize, windows: Vec<(isize, String)> },
+    Previews { item: ButtonId, windows: Vec<(isize, String)> },
     Overflow,
     /// Wi-Fi, Bluetooth, sound, brightness, what is playing, power.
     Control,
@@ -99,7 +103,7 @@ impl PopupKind {
     pub fn sticky(&self) -> bool {
         matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
     }
-    /// A page of the control center (it keeps its bottom edge when it changes size).
+    /// A page of the control center (it keeps its edge by the dock when it changes size).
     pub fn page(&self) -> bool {
         matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
     }
@@ -117,6 +121,8 @@ pub struct Popup {
     pub scale: f32,
     pub hits: Vec<(PopupSpot, Rect)>,
     pub hover: Option<PopupSpot>,
+    /// The live previews, in pairs: a window's handle, then its thumbnail's (0: it could not be
+    /// made). Only `view::place_thumbnails` changes it.
     pub thumbs: Vec<isize>,
     pub dirty: bool,
     /// The slider being dragged.
@@ -126,9 +132,11 @@ pub struct Popup {
 /// What a menu was opened on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuOn {
-    Item(usize),
+    Item(ButtonId),
     Bar,
     LauncherRow(usize),
+    /// The dock's menu of what did not fit: what each of its rows stands for.
+    More(Vec<crate::view::Pick>),
 }
 
 /// Menu command numbers.
@@ -178,14 +186,37 @@ pub struct MenuLine {
 impl App {
     // ---------- Menus ----------
 
+    /// A button's menu. Its app's recent files join it when they have been read (`jumplist_ready`).
     pub(super) fn item_menu(&mut self, bar: usize, i: usize) {
-        let Some(it) = self.items.get(i).cloned() else { return };
+        let (Some(it), Some(id)) = (self.items.get(i), self.id_of(i)) else { return };
+        let windows = self.tracker.tasks.iter().filter(|t| it.windows.contains(&t.hwnd)).filter_map(|t| t.aumid.clone());
+        let entry = it.entry.and_then(|e| self.entries.get(e)).map(|e| e.app_id.clone());
+        let ids = windows.chain(it.aumid.clone()).chain(entry).collect();
+        self.jumplists.ask(id, ids, it.exe.clone());
+        self.recent_docs.clear();
+        self.show_item_menu(bar, i);
+    }
+
+    /// The recent files asked for came: the menu shows them if it is still that button's.
+    pub fn jumplist_ready(&mut self) {
+        let Some((id, files)) = self.jumplists.take() else { return };
+        if files.is_empty() || self.popup.kind != Some(PopupKind::Menu) || self.menu_on.as_ref() != Some(&MenuOn::Item(id.clone())) {
+            return;
+        }
+        let Some(i) = self.item(self.popup.bar, &id) else { return };
+        self.recent_docs = files;
+        // Drawn again in place: hiding it first (`open_menu`) would blink.
+        self.popup.kind = None;
+        self.show_item_menu(self.popup.bar, i);
+    }
+
+    fn show_item_menu(&mut self, bar: usize, i: usize) {
+        let (Some(it), Some(id)) = (self.items.get(i).cloned(), self.id_of(i)) else { return };
         let mut m = Vec::new();
-        self.recent_docs = recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
         if !self.recent_docs.is_empty() {
             m.push(line(0, "Recent"));
-            for (n, (name, _)) in self.recent_docs.iter().enumerate() {
-                m.push(with_icon(cmd::RECENT + n as u32, name, "file"));
+            for (n, file) in self.recent_docs.iter().enumerate() {
+                m.push(with_icon(cmd::RECENT + n as u32, &file.name, "file"));
             }
             m.push(sep());
         }
@@ -203,7 +234,7 @@ impl App {
             1 => m.extend([sep(), with_icon(cmd::CLOSE, "Close window", "close")]),
             _ => m.extend([sep(), with_icon(cmd::CLOSE, "Close all windows", "close")]),
         }
-        self.show_menu(bar, Spot::Item(i), m, MenuOn::Item(i));
+        self.show_menu(bar, Spot::Item(i), m, MenuOn::Item(id));
     }
 
     pub(super) fn bar_menu(&mut self, bar: usize, spot: Spot) {
@@ -218,19 +249,23 @@ impl App {
         self.show_menu(bar, spot, m, MenuOn::Bar);
     }
 
-    /// Shows a menu just above a dock spot.
-    fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
-        let (x, top) = self.spot_screen(bar, spot);
-        let top = self.bars.get(bar).map_or(top, |b| top.min(b.y + b.room));
+    /// Shows a menu just off a dock spot, on the dock's inner side.
+    pub(super) fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
+        let (x, mut y) = self.spot_screen(bar, spot);
+        let edge = crate::view::edge(self);
+        if edge == Edge::Bottom {
+            y = self.bars.get(bar).map_or(y, |b| y.min(b.y + b.room));
+        }
         let s = self.scale(bar);
         self.popup.bar = bar;
-        self.open_menu(x, top, true, s, m, on);
+        self.open_menu(x, y, Some(edge), s, m, on);
     }
 
-    /// Shows a menu: centred above (`above`) or hanging from the point (`x`, `y`) on the
-    /// screen, kept on that screen. It is glass like the panels, stays until a row is picked or
-    /// it is clicked off, and Start or a click on the dock puts it away.
-    pub fn open_menu(&mut self, x: i32, y: i32, above: bool, s: f32, m: Vec<MenuLine>, on: MenuOn) {
+    /// Shows a menu: centred off a dock on `dock`'s edge (`y`: the dock's inner side), or hanging
+    /// from the point (`x`, `y`) on the screen, kept on that screen. It is glass like the panels,
+    /// stays until a row is picked or it is clicked off, and Start or a click on the dock puts it
+    /// away.
+    pub fn open_menu(&mut self, x: i32, y: i32, dock: Option<Edge>, s: f32, m: Vec<MenuLine>, on: MenuOn) {
         self.hide_popup();
         self.menu = m;
         self.menu_on = Some(on);
@@ -240,8 +275,11 @@ impl App {
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let area = work_area_at(x, y);
         let gap = (8.0 * s) as i32;
-        let (mut px, mut py) = if above { (x - w / 2, y - h - gap) } else { (x + 2, y + 2) };
-        if !above && py + h > area.bottom - gap {
+        let (mut px, mut py) = match dock {
+            Some(edge) => edge.popup_at(Rect::new(x as f32, y as f32, 0.0, 0.0), x, (w, h), gap, gap, crate::view::area(&area)),
+            None => (x + 2, y + 2),
+        };
+        if dock.is_none() && py + h > area.bottom - gap {
             py = y - h - 2;
         }
         px = logic::fit(px, area.left + gap, area.right - gap - w);
@@ -304,18 +342,9 @@ impl App {
         self.menu.clear();
         crate::log(&format!("command {c} on {on:?}"));
         match (on, c) {
-            (Some(MenuOn::Item(i)), cmd::OPEN_NEW) => self.open_new(i, false),
-            (Some(MenuOn::Item(i)), cmd::ADMIN) => self.open_new(i, true),
-            (Some(MenuOn::Item(i)), cmd::PIN) => self.toggle_pin(i),
-            (Some(MenuOn::Item(i)), cmd::CLOSE) => self.close_item(i),
-            (Some(MenuOn::Item(i)), cmd::LOCATION) => {
-                if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
-                    open_location(&exe);
-                }
-            }
-            (Some(MenuOn::Item(_)), n) if n >= cmd::RECENT => {
-                if let Some((_, path)) = self.recent_docs.get((n - cmd::RECENT) as usize).cloned() {
-                    apps::launch(&Launch::Open(path), false);
+            (Some(MenuOn::Item(id)), cmd::OPEN_NEW | cmd::ADMIN | cmd::PIN | cmd::CLOSE | cmd::LOCATION | cmd::RECENT..) => {
+                if let Some(i) = self.item(self.popup.bar, &id) {
+                    self.item_command(&id, i, c);
                 }
             }
             (Some(MenuOn::LauncherRow(r)), cmd::PIN) => {
@@ -348,8 +377,15 @@ impl App {
                     open_location(&exe);
                 }
             }
+            (Some(MenuOn::More(picks)), n) if n >= crate::view::PICK => {
+                if let Some(p) = picks.get((n - crate::view::PICK) as usize) {
+                    self.run_pick(self.popup.bar, p);
+                }
+            }
             (_, cmd::TASK_MANAGER) => {
-                apps::launch(&Launch::Open("taskmgr.exe".into()), false);
+                if let Some(exe) = crate::controls::system_file("taskmgr.exe") {
+                    apps::launch(&Launch::Open(exe), false);
+                }
             }
             (_, cmd::TASKBAR_SETTINGS) => {
                 apps::launch(&Launch::Open("ms-settings:taskbar".into()), false);
@@ -358,7 +394,7 @@ impl App {
                 let on = !self.store.flag("autoHide");
                 self.store.set("autoHide", Value::Bool(on));
                 self.store.flush();
-                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+                crate::post(self.main.0 as isize, crate::messages::WM_SCREENS, 0);
             }
             (_, cmd::OVER_FULL_SCREEN) => {
                 let on = !self.store.flag("overFullScreen");
@@ -370,7 +406,7 @@ impl App {
                 let on = !self.store.flag("allDisplays");
                 self.store.set("allDisplays", Value::Bool(on));
                 self.store.flush();
-                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+                crate::post(self.main.0 as isize, crate::messages::WM_SCREENS, 0);
             }
             (_, cmd::AUTOSTART) => {
                 if !self.qa {
@@ -378,7 +414,7 @@ impl App {
                     std::thread::spawn(move || {
                         crate::install::set_autostart(!crate::install::autostart());
                         // The switch shows what is set now: draw it again.
-                        crate::post(main, crate::controls::WM_CONTROLS, 0);
+                        crate::post(main, crate::messages::WM_CONTROLS, 0);
                     });
                 }
             }
@@ -394,8 +430,8 @@ impl App {
             }
             (_, cmd::DOCK_SETTINGS) => {
                 let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
-                self.page_spot = Some(Spot::Control);
-                self.open_panel(bar, PopupKind::Dock, Spot::Control);
+                self.page_spot = Some(Spot::Clock);
+                self.open_panel(bar, PopupKind::Dock, Spot::Clock);
             }
             (_, cmd::QUIT) => {
                 self.quit = true;
@@ -403,6 +439,27 @@ impl App {
             _ => {}
         }
         self.dirty_bars();
+    }
+
+    /// A command of a button's own menu (`item_menu`).
+    fn item_command(&mut self, id: &ButtonId, i: usize, c: u32) {
+        match c {
+            cmd::OPEN_NEW => self.open_new(i, false),
+            cmd::ADMIN => self.open_new(i, true),
+            cmd::PIN => self.toggle_pin(i),
+            cmd::CLOSE => self.close_item(self.popup.bar, id),
+            cmd::LOCATION => {
+                if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
+                    open_location(&exe);
+                }
+            }
+            cmd::RECENT.. => {
+                if let Some(file) = self.recent_docs.get((c - cmd::RECENT) as usize) {
+                    crate::jumplist::open(file.path.clone());
+                }
+            }
+            _ => {}
+        }
     }
 
     // ---------- Pop-ups ----------
@@ -429,12 +486,16 @@ impl App {
             Spot::TaskView => self.show_label(bar, spot, "Task view".into()),
             Spot::Sofa => self.show_label(bar, spot, "Sofa".into()),
             Spot::Control => self.show_label(bar, spot, "Quick settings".into()),
+            Spot::Search => self.show_label(bar, spot, "Search".into()),
+            Spot::More => self.show_label(bar, spot, "More".into()),
+            Spot::Input => self.show_label(bar, spot, "Input language".into()),
+            Spot::Notifications => self.show_label(bar, spot, "Notifications".into()),
+            Spot::ShowDesktop => self.show_label(bar, spot, "Show desktop".into()),
             Spot::Chevron => self.show_label(bar, spot, "Show hidden icons".into()),
-            Spot::Tray(n) => {
-                let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
-                if let Some(icon) = icons.get(n) {
+            Spot::Tray(id) => {
+                if let Some(icon) = self.tray_icon(id).cloned() {
                     let (x, y) = self.spot_screen(bar, spot);
-                    tray::hover(icon, true, x, y);
+                    tray::hover(&icon, true, x, y);
                     if icon.show_tip && !icon.tip.is_empty() {
                         self.show_label(bar, spot, icon.tip.clone());
                     }
@@ -497,10 +558,11 @@ impl App {
     pub fn media_changed(&mut self) {
         let now = self.media.snapshot();
         if now != self.playing {
-            self.playing = now;
+            self.keep_focus(|app| app.playing = now);
             self.dirty_bars();
             self.popup.dirty = true;
             self.fit_panel();
+            self.fit_overflow();
         }
     }
 
@@ -515,8 +577,8 @@ impl App {
         }
     }
 
-    /// The control center grows or shrinks (brightness found, a track started), keeping its
-    /// bottom edge where it is.
+    /// The control center grows or shrinks (brightness found, a track started), keeping the
+    /// edge by the dock where it is.
     fn fit_panel(&mut self) {
         let Some(kind) = self.popup.kind.clone().filter(PopupKind::page) else { return };
         let (w, h) = crate::view::popup_size(self, &kind, self.popup.scale);
@@ -524,7 +586,9 @@ impl App {
         if (w, h) == (self.popup.w, self.popup.h) {
             return;
         }
-        self.popup.y += self.popup.h - h;
+        if crate::view::edge(self) == Edge::Bottom {
+            self.popup.y += self.popup.h - h;
+        }
         (self.popup.w, self.popup.h) = (w, h);
         // The new page drawn at its size first, then the window moved: no stretched frame.
         crate::draw_popup_now(self);
@@ -635,8 +699,11 @@ impl App {
         }
     }
 
-    /// The control center's page a dock button opens.
+    /// The control center's page a dock button opens; None for Windows' own quick settings.
     pub(super) fn page_of(&self, spot: Spot) -> Option<PopupKind> {
+        if !self.store.flag("glassPanels") {
+            return None;
+        }
         match spot {
             Spot::Net => Some(PopupKind::Network),
             Spot::Volume => Some(PopupKind::Sound),
@@ -646,7 +713,7 @@ impl App {
     }
 
     /// Turns the open control center to one of its pages, its data read first. The panel keeps
-    /// its bottom edge where it is.
+    /// its edge by the dock where it is.
     pub(super) fn go_page(&mut self, kind: PopupKind) {
         self.load_page(&kind);
         crate::log(&format!("panel {kind:?}"));
@@ -759,14 +826,14 @@ impl App {
     }
 
     pub fn show_previews(&mut self, i: usize) {
-        let Some(it) = self.items.get(i) else { return };
+        let (Some(it), Some(item)) = (self.items.get(i), self.id_of(i)) else { return };
         if it.windows.is_empty() {
             self.hide_popup();
             return;
         }
         let windows: Vec<(isize, String)> = it.windows.iter().map(|w| (*w, self.tracker.tasks.iter().find(|t| t.hwnd == *w).map(|t| t.title.clone()).unwrap_or_default())).collect();
         let bar = self.popup.bar;
-        self.set_popup(Some(PopupKind::Previews { item: i, windows }), Some(Spot::Item(i)));
+        self.set_popup(Some(PopupKind::Previews { item, windows }), Some(Spot::Item(i)));
         let _ = bar;
     }
 
@@ -776,9 +843,11 @@ impl App {
             return;
         }
         tray::refresh_promoted();
-        self.tray = tray::icons();
-        self.dirty_bars();
+        self.tray_changed();
         self.popup.bar = bar;
+        if crate::view::overflow_icons(self, bar).is_empty() {
+            return;
+        }
         self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
     }
 
@@ -791,6 +860,7 @@ impl App {
             return;
         };
         let (w, h) = crate::view::popup_size(self, &kind, s);
+        let edge = crate::view::edge(self);
         let (cx, top) = match spot {
             Some(sp) => {
                 let (x, y) = self.spot_screen(bar, sp);
@@ -802,8 +872,11 @@ impl App {
         let area = b.screen.area;
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let x = logic::fit(cx - w / 2, area.left + 8, area.right - 8 - w);
-        let top = if top == 0 { b.y } else { b.y.min(top) };
-        let y = top - h - (10.0 * s) as i32;
+        let gap = (10.0 * s) as i32;
+        let y = match edge {
+            Edge::Bottom => (if top == 0 { b.y } else { b.y.min(top) }) - h - gap,
+            Edge::Top => edge.popup_at(Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32), cx, (w, h), gap, 8, crate::view::area(&area)).1,
+        };
         let same = self.popup.kind.as_ref() == Some(&kind) && (self.popup.x, self.popup.y, self.popup.w, self.popup.h) == (x, y, w, h);
         self.popup.kind = Some(kind);
         self.popup.scale = s;
@@ -829,12 +902,11 @@ impl App {
         if self.popup.kind.is_none() {
             return;
         }
-        if let (Some((bar, Spot::Tray(n))), false) = (self.hover, self.qa) {
-            let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
-            if let Some(icon) = icons.get(n) {
-                let (x, y) = self.spot_screen(bar, Spot::Tray(n));
-                tray::hover(icon, false, x, y);
-            }
+        if let (Some((bar, spot @ Spot::Tray(id))), false) = (self.hover, self.qa)
+            && let Some(icon) = self.tray_icon(id).cloned()
+        {
+            let (x, y) = self.spot_screen(bar, spot);
+            tray::hover(&icon, false, x, y);
         }
         if self.popup.kind == Some(PopupKind::Menu) {
             self.menu.clear();
@@ -871,25 +943,24 @@ impl App {
                 self.store.set("webSearch", Value::from(url));
                 self.store.flush();
             }
-            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Window(n)) => {
-                if let Some((w, _)) = windows.get(n) {
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Window(w)) => {
+                if let Some(n) = windows.iter().position(|(h, _)| *h == w) {
                     crate::log(&format!("action activate-window {n}"));
-                    crate::tasks::activate(*w);
+                    crate::tasks::activate(w);
                     self.hide_popup();
                 }
             }
-            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Close(n)) => {
-                if let Some((w, _)) = windows.get(n) {
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Close(w)) => {
+                if let Some(n) = windows.iter().position(|(h, _)| *h == w) {
                     crate::log(&format!("action close-window {n}"));
-                    crate::tasks::close(*w);
+                    crate::tasks::close(w);
                 }
             }
-            (Some(PopupKind::Overflow), PopupSpot::Tray(n)) => {
-                let hidden: Vec<tray::Icon> = self.tray.iter().filter(|t| !t.promoted).cloned().collect();
-                if let Some(icon) = hidden.get(n) {
+            (Some(PopupKind::Overflow), PopupSpot::Tray(id)) => {
+                if let Some(icon) = self.tray_icon(id).cloned() {
                     let r = self.popup.hits.iter().find(|(s, _)| *s == spot).map_or(Rect::default(), |(_, r)| *r);
                     let (x, y) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + (r.y + r.h / 2.0) as i32);
-                    tray::click(icon, press, x, y);
+                    tray::click(&icon, press, x, y);
                     self.hide_popup();
                 }
             }
@@ -940,10 +1011,13 @@ impl App {
         unsafe {
             let _ = GetCursorPos(&mut p);
         }
-        let inside = |x: i32, y: i32, w: i32, h: i32, m: i32| p.x >= x - m && p.x < x + w + m && p.y >= y - m && p.y < y + h + m;
-        let on_popup = inside(self.popup.x, self.popup.y, self.popup.w, self.popup.h + 14, 0);
-        let on_bar = self.bars.get(self.popup.bar).is_some_and(|b| inside(b.x, b.y, b.w, b.h, 0));
-        !on_popup && !on_bar
+        // With the gap between the pop-up and the dock.
+        let (above, below) = match crate::view::edge(self) {
+            Edge::Bottom => (0, 14),
+            Edge::Top => (14, 0),
+        };
+        let on_popup = p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y - above && p.y < self.popup.y + self.popup.h + below;
+        !on_popup && !self.on_dock(self.popup.bar, p)
     }
 
     pub fn launcher_menu(&mut self, r: usize, x: i32, y: i32) {
@@ -957,7 +1031,7 @@ impl App {
             }
         }
         let s = self.launcher.scale;
-        self.open_menu(x, y, false, s, m, MenuOn::LauncherRow(r));
+        self.open_menu(x, y, None, s, m, MenuOn::LauncherRow(r));
     }
 
     /// The launcher's power button: the power panel just above it, its right edge on the
@@ -1016,40 +1090,6 @@ fn open_location(exe: &str) {
     if !crate::qa() {
         crate::platform::shell("explorer.exe", Some(&format!("/select,\"{exe}\"")), false);
     }
-}
-
-/// The files an app opened lately (its jump list's Recent), as (name, path).
-fn recent_documents(app_id: Option<&str>) -> Vec<(String, String)> {
-    use windows::Win32::System::Com::*;
-    use windows::Win32::UI::Shell::Common::IObjectArray;
-    use windows::Win32::UI::Shell::*;
-    let Some(id) = app_id else { return Vec::new() };
-    if crate::qa() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    // SAFETY: COM objects created and released here; strings copied before they are freed.
-    unsafe {
-        let Ok(lists) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { return out };
-        if lists.SetAppID(&windows::core::HSTRING::from(id)).is_err() {
-            return out;
-        }
-        let Ok(arr) = lists.GetList::<IObjectArray>(ADLT_RECENT, 8) else { return out };
-        let n = arr.GetCount().unwrap_or(0);
-        for i in 0..n {
-            let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
-            let text = |k: SIGDN| -> Option<String> {
-                let p = item.GetDisplayName(k).ok()?;
-                let s = p.to_string().ok();
-                CoTaskMemFree(Some(p.0 as _));
-                s
-            };
-            if let (Some(name), Some(path)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_DESKTOPABSOLUTEPARSING)) {
-                out.push((name, path));
-            }
-        }
-    }
-    out
 }
 
 /// The work area (the screen less app bars) of the screen a point is on.

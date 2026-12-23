@@ -1,0 +1,593 @@
+//! The settings file, `config.toml`, as data: what it may hold, checking it, and changing it
+//! without losing the user's comments. Free of files and Windows calls (`store` has those).
+//! Every error names the key it is about.
+
+use crate::pins::Pin;
+pub use liquid_look::mode::GlassMode;
+use serde_json::Value as Json;
+use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
+
+/// A setting that takes one of a few words; the first is the default.
+macro_rules! choice {
+    ($(#[$doc:meta])* $name:ident { $first:ident = $first_word:literal $(, $rest:ident = $word:literal)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+        pub enum $name { #[default] $first $(, $rest)* }
+        impl $name {
+            fn read(key: &str, item: &Item) -> Result<Self, String> {
+                match text(key, item)? {
+                    $first_word => Ok(Self::$first),
+                    $($word => Ok(Self::$rest),)*
+                    other => Err(format!("`{key}` is \"{other}\", but must be one of: {}", [$first_word $(, $word)*].join(", "))),
+                }
+            }
+        }
+    };
+}
+
+choice!(Edge { Bottom = "bottom", Top = "top" });
+choice!(Monitors { All = "all", Primary = "primary" });
+choice!(/// Which windows a monitor's bar lists.
+    WindowsOn { All = "all", SameMonitor = "same-monitor" });
+choice!(Combine { Always = "always", WhenFull = "when-full", Never = "never" });
+choice!(Size { Standard = "standard", Compact = "compact", Touch = "touch" });
+
+fn glass_mode(key: &str, item: &Item) -> Result<GlassMode, String> {
+    match text(key, item)? {
+        "live" => Ok(GlassMode::Live),
+        "wallpaper" => Ok(GlassMode::Wallpaper),
+        "solid" => Ok(GlassMode::Solid),
+        other => Err(format!("`{key}` is \"{other}\", but must be one of: live, wallpaper, solid")),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Config {
+    pub edge: Edge,
+    pub monitors: Monitors,
+    pub windows_on: WindowsOn,
+    pub autohide: bool,
+    pub over_full_screen: bool,
+    pub combine: Combine,
+    /// A name beside each app's icon.
+    pub taskbar_labels: bool,
+    /// The network, sound, battery and clock open this app's panels, not Windows' own.
+    pub glass_panels: bool,
+    pub own_launcher: bool,
+    /// A search address with `%s` for the words; empty: no web search.
+    pub web_search: String,
+    /// A Windows time picture ("HH:mm"); empty: the user's own from Windows' settings.
+    pub clock_format: String,
+    pub size: Size,
+    pub docked: bool,
+    /// A file name, never a path.
+    pub theme: String,
+    pub glass_mode: GlassMode,
+    pub glass_max_fps: u32,
+    pub glass_on_battery: GlassMode,
+    pub preview_delay_ms: u32,
+    pub tray_show_all: bool,
+    /// None until the file has a `pins` key: the taskbar's pins were not imported yet.
+    pub pins: Option<Vec<Pin>>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            edge: Edge::Bottom,
+            monitors: Monitors::All,
+            windows_on: WindowsOn::All,
+            autohide: false,
+            over_full_screen: false,
+            combine: Combine::Always,
+            taskbar_labels: false,
+            glass_panels: false,
+            own_launcher: false,
+            web_search: "https://www.bing.com/search?q=%s".into(),
+            clock_format: String::new(),
+            size: Size::Standard,
+            docked: false,
+            theme: "default".into(),
+            // Not `Live` until its known faults are fixed (HANDOVER.md, C5 to C8).
+            glass_mode: GlassMode::Wallpaper,
+            glass_max_fps: 30,
+            glass_on_battery: GlassMode::Wallpaper,
+            preview_delay_ms: 400,
+            tray_show_all: false,
+            pins: None,
+        }
+    }
+}
+
+/// The file written on the first start.
+pub const TEMPLATE: &str = r##"# liquid-taskbar settings. Saved changes apply at once; a mistake keeps the last good settings.
+
+edge = "bottom"             # "bottom" or "top"
+monitors = "all"            # "all" or "primary"
+windows_on = "all"          # each bar lists "all" windows, or those on the "same-monitor"
+autohide = false
+over_full_screen = false    # show over full-screen apps
+combine = "always"          # "always", "when-full" or "never"
+taskbar_labels = false      # app names beside the icons
+glass_panels = false        # network, sound and clock open this app's panels, not Windows' own
+own_launcher = false        # the Windows key opens this app's launcher, not Start
+web_search = "https://www.bing.com/search?q=%s" # "" turns web search off
+clock_format = ""           # such as "HH:mm" or "h:mm:ss tt"; "" follows Windows
+size = "standard"           # "standard", "compact" or "touch"
+docked = false              # true: attached to the screen edge, not floating
+theme = "default"           # a theme's file name, not a path
+
+[glass]
+mode = "wallpaper"          # "live", "wallpaper" or "solid"
+max_fps = 30                # 5 to 60
+on_battery = "wallpaper"    # the mode used on battery power
+
+[preview]
+delay_ms = 400              # 0 to 2000
+
+[tray]
+show_all = false            # true: no hidden icons
+"##;
+
+// ---------- Reading ----------
+
+fn document(text: &str) -> Result<DocumentMut, String> {
+    let text = text.trim_start_matches('\u{feff}');
+    text.parse::<DocumentMut>().map_err(|e| {
+        let line = e.span().map_or(1, |s| text.as_bytes()[..s.start.min(text.len())].iter().filter(|&&b| b == b'\n').count() + 1);
+        // A key given twice, or half a line: the line itself names the key.
+        let shown = text.lines().nth(line - 1).unwrap_or("").trim();
+        let shown: String = shown.chars().take(60).collect();
+        format!("line {line}: {} (`{shown}`)", e.message().trim())
+    })
+}
+
+/// Reads and checks a whole file.
+pub fn parse(text: &str) -> Result<Config, String> {
+    read(&document(text)?)
+}
+
+fn read(doc: &DocumentMut) -> Result<Config, String> {
+    let mut c = Config::default();
+    for (key, item) in doc.iter() {
+        match key {
+            "edge" => c.edge = Edge::read(key, item)?,
+            "monitors" => c.monitors = Monitors::read(key, item)?,
+            "windows_on" => c.windows_on = WindowsOn::read(key, item)?,
+            "autohide" => c.autohide = flag(key, item)?,
+            "over_full_screen" => c.over_full_screen = flag(key, item)?,
+            "combine" => c.combine = Combine::read(key, item)?,
+            "taskbar_labels" => c.taskbar_labels = flag(key, item)?,
+            "glass_panels" => c.glass_panels = flag(key, item)?,
+            "own_launcher" => c.own_launcher = flag(key, item)?,
+            "web_search" => c.web_search = checked(key, item, web_search)?,
+            "clock_format" => c.clock_format = checked(key, item, clock_format)?,
+            "size" => c.size = Size::read(key, item)?,
+            "docked" => c.docked = flag(key, item)?,
+            "theme" => c.theme = checked(key, item, file_name)?,
+            "glass" => {
+                for (k, item) in table(key, item)?.iter() {
+                    let key = &format!("glass.{k}");
+                    match k {
+                        "mode" => c.glass_mode = glass_mode(key, item)?,
+                        "max_fps" => c.glass_max_fps = number(key, item, 5, 60)?,
+                        "on_battery" => c.glass_on_battery = glass_mode(key, item)?,
+                        _ => return Err(unknown(key)),
+                    }
+                }
+            }
+            "preview" => {
+                for (k, item) in table(key, item)?.iter() {
+                    let key = &format!("preview.{k}");
+                    match k {
+                        "delay_ms" => c.preview_delay_ms = number(key, item, 0, 2000)?,
+                        _ => return Err(unknown(key)),
+                    }
+                }
+            }
+            "tray" => {
+                for (k, item) in table(key, item)?.iter() {
+                    let key = &format!("tray.{k}");
+                    match k {
+                        "show_all" => c.tray_show_all = flag(key, item)?,
+                        _ => return Err(unknown(key)),
+                    }
+                }
+            }
+            "pins" => c.pins = Some(pins(item)?),
+            _ => return Err(unknown(key)),
+        }
+    }
+    Ok(c)
+}
+
+fn unknown(key: &str) -> String {
+    format!("`{key}` is not a setting")
+}
+
+fn wrong(key: &str, item: &Item, want: &str) -> String {
+    format!("`{key}` must be {want}, not a {}", item.type_name())
+}
+
+fn text<'a>(key: &str, item: &'a Item) -> Result<&'a str, String> {
+    item.as_str().ok_or_else(|| wrong(key, item, "text in quotes"))
+}
+
+fn flag(key: &str, item: &Item) -> Result<bool, String> {
+    item.as_bool().ok_or_else(|| wrong(key, item, "true or false"))
+}
+
+fn number(key: &str, item: &Item, min: u32, max: u32) -> Result<u32, String> {
+    let n = item.as_integer().ok_or_else(|| wrong(key, item, "a whole number"))?;
+    u32::try_from(n).ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| format!("`{key}` is {n}, but must be from {min} to {max}"))
+}
+
+fn table<'a>(key: &str, item: &'a Item) -> Result<&'a dyn TableLike, String> {
+    item.as_table_like().ok_or_else(|| wrong(key, item, "a table"))
+}
+
+fn checked(key: &str, item: &Item, check: impl Fn(&str) -> Result<(), &'static str>) -> Result<String, String> {
+    let s = text(key, item)?;
+    check(s).map_err(|why| format!("`{key}` {why}"))?;
+    Ok(s.to_owned())
+}
+
+/// The address is handed to Windows to open: only a web address may pass.
+fn web_search(s: &str) -> Result<(), &'static str> {
+    let web = s.starts_with("https://") || s.starts_with("http://");
+    if s.is_empty() || (web && s.contains("%s") && !s.contains(|c: char| c.is_whitespace() || c.is_control())) { Ok(()) } else { Err("must be a web address with %s where the words go, or \"\"") }
+}
+
+fn file_name(s: &str) -> Result<(), &'static str> {
+    let stem = s.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || (stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    let bad = s.is_empty() || s.len() > 100 || s.starts_with('.') || s.ends_with(['.', ' ']) || s.contains(|c: char| c.is_control() || r#"/\:*?"<>|"#.contains(c));
+    if bad || device { Err("must be a plain file name, not a path") } else { Ok(()) }
+}
+
+/// A Windows time picture: h, H, m, s and t, separators, and text in single quotes.
+fn clock_format(s: &str) -> Result<(), &'static str> {
+    let mut quoted = false;
+    for c in s.chars() {
+        match c {
+            '\'' => quoted = !quoted,
+            c if c.is_control() || (!quoted && c.is_alphabetic() && !"hHmst".contains(c)) => return Err("may use only h, H, m, s and t, with other words in 'single quotes'"),
+            _ => {}
+        }
+    }
+    if quoted || s.chars().count() > 40 { Err("has an open quote or is over 40 characters") } else { Ok(()) }
+}
+
+/// Whether a time picture shows seconds, so the clock must be drawn every second.
+pub fn shows_seconds(format: &str) -> bool {
+    format.split('\'').step_by(2).any(|part| part.contains('s'))
+}
+
+fn pins(item: &Item) -> Result<Vec<Pin>, String> {
+    let list: Vec<&dyn TableLike> = match item {
+        Item::ArrayOfTables(a) => a.iter().map(|t| t as &dyn TableLike).collect(),
+        Item::Value(Value::Array(a)) => a.iter().enumerate().map(|(i, v)| v.as_inline_table().map(|t| t as &dyn TableLike).ok_or_else(|| format!("`pins[{}]` must be a table", i + 1))).collect::<Result<_, _>>()?,
+        _ => return Err(wrong("pins", item, "a list of tables")),
+    };
+    list.iter().enumerate().map(|(i, t)| pin(&format!("pins[{}]", i + 1), *t)).collect()
+}
+
+fn pin(at: &str, t: &dyn TableLike) -> Result<Pin, String> {
+    let (mut name, mut app_id, mut exe, mut link) = (None, None, None, None);
+    for (k, item) in t.iter() {
+        let key = &format!("{at}.{k}");
+        let to = match k {
+            "name" => &mut name,
+            "app_id" => &mut app_id,
+            "exe" => &mut exe,
+            "link" => &mut link,
+            _ => return Err(unknown(key)),
+        };
+        *to = Some(text(key, item)?.to_owned());
+    }
+    Pin::new(name, app_id, exe, link).ok_or_else(|| format!("`{at}` needs a `name`, and an `app_id`, `exe` or `link` to start"))
+}
+
+// ---------- Changing ----------
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Edit {
+    /// A setting by its key (`autohide`, `glass.mode`).
+    Set(String, Json),
+    Pins(Vec<Pin>),
+}
+
+/// Applies a change to a file's text, keeping its comments, order and line ends. The result is
+/// a valid file, or an error and no change.
+pub fn edit(text: &str, change: &Edit) -> Result<(String, Config), String> {
+    let mut doc = document(text)?;
+    match change {
+        Edit::Set(key, v) => set(&mut doc, key, v)?,
+        Edit::Pins(p) => set_pins(&mut doc, p),
+    }
+    let config = read(&doc)?;
+    let mut out = doc.to_string();
+    if text.contains("\r\n") {
+        out = out.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
+    Ok((out, config))
+}
+
+fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
+    let mut new: Value = match v {
+        Json::Bool(b) => (*b).into(),
+        Json::String(s) => s.as_str().into(),
+        Json::Number(n) if n.is_i64() => n.as_i64().unwrap_or(0).into(),
+        _ => return Err(format!("`{key}` can't be set to {v}")),
+    };
+    let (table, leaf) = match key.split_once('.') {
+        Some((t, leaf)) => (doc.entry(t).or_insert(Item::Table(Table::new())).as_table_like_mut().ok_or_else(|| unknown(key))?, leaf),
+        None => (doc.as_table_mut() as &mut dyn TableLike, key),
+    };
+    match table.get_mut(leaf) {
+        // The comment after a value belongs to the value.
+        Some(Item::Value(old)) => {
+            *new.decor_mut() = old.decor().clone();
+            *old = new;
+        }
+        _ => {
+            table.insert(leaf, Item::Value(new));
+        }
+    }
+    Ok(())
+}
+
+/// Takes the first of `old` that is this pin.
+fn take<T>(old: &mut Vec<T>, p: &Pin, read: impl Fn(&T) -> Option<Pin>) -> Option<T> {
+    let i = old.iter().position(|t| read(t).as_ref() == Some(p))?;
+    Some(old.remove(i))
+}
+
+fn fields(p: &Pin) -> impl Iterator<Item = (&'static str, &str)> {
+    [("name", Some(p.name.as_str())), ("app_id", p.app_id.as_deref()), ("exe", p.exe.as_deref()), ("link", p.link.as_deref())].into_iter().filter_map(|(k, v)| Some((k, v?)))
+}
+
+/// The comments in front of entries that go away, to keep in front of what comes next.
+fn comments<'a>(decor: impl Iterator<Item = &'a toml_edit::Decor>) -> String {
+    decor.filter_map(|d| d.prefix()?.as_str()).filter(|s| s.contains('#')).collect()
+}
+
+/// Makes the file's pins these. A pin that stays keeps its entry, comments included; a comment
+/// above a pin that goes stays in the file.
+fn set_pins(doc: &mut DocumentMut, pins: &[Pin]) {
+    // Pins written as `pins = [{ … }]` stay so.
+    if let Some(Item::Value(Value::Array(a))) = doc.get_mut("pins")
+        && !a.is_empty()
+    {
+        let mut old: Vec<Value> = a.iter().cloned().collect();
+        let new: Vec<Value> = pins.iter().map(|p| take(&mut old, p, |v| pin("", v.as_inline_table()?).ok()).unwrap_or_else(|| {
+            let mut v = Value::InlineTable(fields(p).map(|(k, v)| (k, Value::from(v))).collect::<InlineTable>());
+            v.decor_mut().set_prefix("\n  ");
+            v
+        })).collect();
+        let lost = comments(old.iter().map(Value::decor));
+        let end = a.trailing().as_str().unwrap_or("").to_owned();
+        a.clear();
+        for v in new {
+            a.push_formatted(v);
+        }
+        a.set_trailing(lost + &end);
+        return;
+    }
+    let mut old: Vec<Table> = doc.get("pins").and_then(Item::as_array_of_tables).map(|a| a.iter().cloned().collect()).unwrap_or_default();
+    // Comments around an empty `pins = []`.
+    let mut lead = String::new();
+    if let Some((key, Item::Value(v))) = doc.get_key_value("pins") {
+        lead = comments(std::iter::once(key.leaf_decor()));
+        if let Some(after) = v.decor().suffix().and_then(|s| s.as_str()).filter(|s| s.contains('#')) {
+            lead = format!("{lead}{}\n", after.trim());
+        }
+    }
+    let mut new: Vec<Table> = pins.iter().map(|p| take(&mut old, p, |t| pin("", t).ok()).unwrap_or_else(|| {
+        let mut t: Table = fields(p).map(|(k, v)| (k, value(v))).collect();
+        t.decor_mut().set_prefix("\n");
+        t
+    })).collect();
+    lead += &comments(old.iter().map(Table::decor));
+    if let Some(first) = new.first_mut() {
+        let own = first.decor().prefix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+        first.decor_mut().set_prefix(lead + &own);
+        let mut list = ArrayOfTables::new();
+        for mut t in new {
+            // In the list's order, not where each stood in the file.
+            t.set_position(None);
+            list.push(t);
+        }
+        doc.insert("pins", Item::ArrayOfTables(list));
+        if let Some(mut k) = doc.key_mut("pins") {
+            k.leaf_decor_mut().clear();
+        }
+    } else {
+        // Written out even when empty: a file without the key gets the taskbar's pins.
+        doc.insert("pins", value(Array::new()));
+        if let Some(mut k) = doc.key_mut("pins")
+            && !lead.is_empty()
+        {
+            k.leaf_decor_mut().set_prefix(lead);
+        }
+    }
+}
+
+// ---------- Glassbar's settings ----------
+
+/// Glassbar's name for a setting and its value, as this file has them. Other names pass as they
+/// are.
+pub fn from_glassbar(key: &str, v: Json) -> (String, Json) {
+    let key = match key {
+        "autoHide" => "autohide",
+        "allDisplays" => return ("monitors".into(), if v == Json::Bool(false) { "primary" } else { "all" }.into()),
+        "overFullScreen" => "over_full_screen",
+        "webSearch" => "web_search",
+        "taskbarLabels" => "taskbar_labels",
+        "glassPanels" => "glass_panels",
+        k => k,
+    };
+    (key.into(), v)
+}
+
+/// A first `config.toml` from `glassbar.json`: its settings and pins, and the apps opened from
+/// the launcher (kept elsewhere). A setting that would not be valid keeps its default.
+pub fn import(json: &str) -> Result<(String, Config, Vec<String>), String> {
+    let old: Json = serde_json::from_str(json.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+    let mut text = TEMPLATE.to_owned();
+    let mut config = parse(&text)?;
+    let mut apply = |change: Edit| {
+        if let Ok(done) = edit(&text, &change) {
+            (text, config) = done;
+        }
+    };
+    for (k, v) in old.get("settings").and_then(Json::as_object).into_iter().flatten() {
+        if matches!(k.as_str(), "autoHide" | "allDisplays" | "overFullScreen" | "webSearch") {
+            let (k, v) = from_glassbar(k, v.clone());
+            apply(Edit::Set(k, v));
+        }
+    }
+    let pins: Vec<Pin> = old.get("pins").and_then(Json::as_array).into_iter().flatten().filter_map(Pin::from_json).collect();
+    // Glassbar marks that it took the taskbar's pins; without the mark they are still to come.
+    if !pins.is_empty() || old.get("imported") == Some(&Json::Bool(true)) {
+        apply(Edit::Pins(pins));
+    }
+    let recent = old.get("recent").and_then(Json::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(str::to_owned)).collect();
+    Ok((text, config, recent))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pin(name: &str) -> Pin {
+        Pin { name: name.into(), app_id: Some(format!("{name}.App")), ..Default::default() }
+    }
+
+    #[test]
+    fn the_first_file_and_an_empty_one_are_the_defaults() {
+        assert_eq!(parse(TEMPLATE), Ok(Config::default()));
+        assert_eq!(parse(""), Ok(Config::default()));
+    }
+
+    #[test]
+    fn errors_name_the_key() {
+        for (text, key) in [
+            ("edge = \"left\"", "`edge`"),
+            ("edgee = \"top\"", "`edgee`"),
+            ("autohide = 1", "`autohide`"),
+            ("docked = \"yes\"", "`docked`"),
+            ("[glass]\nmax_fps = 4", "`glass.max_fps`"),
+            ("[glass]\nmax_fps = 61", "`glass.max_fps`"),
+            ("[glass]\nmax_fps = 30.5", "`glass.max_fps`"),
+            ("[glass]\nfps = 30", "`glass.fps`"),
+            ("glass = 3", "`glass`"),
+            ("[preview]\ndelay_ms = -1", "`preview.delay_ms`"),
+            ("[preview]\ndelay_ms = 2001", "`preview.delay_ms`"),
+            ("[tray]\nall = true", "`tray.all`"),
+            ("web_search = \"calc.exe %s\"", "`web_search`"),
+            ("clock_format = \"hh:mm x\"", "`clock_format`"),
+            ("clock_format = \"hh 'o\"", "`clock_format`"),
+            ("[[pins]]\nname = \"A\"", "`pins[1]`"),
+            ("[[pins]]\nname = \"A\"\nexe = \"a\"\nargs = \"b\"", "`pins[1].args`"),
+            ("pins = [1]", "`pins[1]`"),
+            ("size = \"standard\"\n\nsize = \"touch\"", "size"),
+            ("size = \"standard\"\nedge = ", "line 2"),
+        ] {
+            let e = parse(text).unwrap_err();
+            assert!(e.contains(key), "{text}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_theme_is_never_a_path() {
+        for bad in ["", "..", "../x", r"a\\b", "c:x", "/etc/x", "x.", "nul", "COM1.toml", ".hidden"] {
+            assert!(parse(&format!("theme = \"{bad}\"")).unwrap_err().contains("`theme`"), "{bad}");
+        }
+        for good in ["deep-sea", "Deep Sea.toml", "kính", "common"] {
+            assert_eq!(parse(&format!("theme = \"{good}\"")).unwrap().theme, good);
+        }
+    }
+
+    #[test]
+    fn seconds_are_seen_outside_quotes_only() {
+        assert!(shows_seconds("h:mm:ss tt"));
+        assert!(!shows_seconds("HH 'hours' mm"));
+        assert!(!shows_seconds(""));
+    }
+
+    #[test]
+    fn changing_a_setting_keeps_its_comment_and_adds_missing_ones() {
+        let (t, c) = edit(TEMPLATE, &Edit::Set("glass.mode".into(), json!("solid"))).unwrap();
+        assert_eq!(c.glass_mode, GlassMode::Solid);
+        assert_eq!(t, TEMPLATE.replace("mode = \"wallpaper\" ", "mode = \"solid\" "));
+        let (t, c) = edit("# mine\n[tray]\nshow_all = true # all\n", &Edit::Set("autohide".into(), json!(true))).unwrap();
+        assert!(c.autohide && c.tray_show_all && t.contains("# mine") && t.contains("# all"), "{t}");
+        let (_, c) = edit("", &Edit::Set("preview.delay_ms".into(), json!(0))).unwrap();
+        assert_eq!(c.preview_delay_ms, 0);
+        assert!(edit("", &Edit::Set("glass.max_fps".into(), json!(99))).is_err());
+        assert!(edit("", &Edit::Set("nothing".into(), json!(1))).is_err());
+    }
+
+    #[test]
+    fn pin_edits_keep_comments_order_and_the_rest() {
+        let text = "# top\nedge = \"top\" # why\n\n# my pins\n[[pins]]\nname = \"A\" # first\napp_id = \"A.App\"\n\n# about B\n[[pins]]\nname = \"B\"\napp_id = \"B.App\"\n\n# glass\n[glass]\nmax_fps = 60 # smooth\n# the end\n";
+        let all = ["# top", "# why", "# my pins", "# about B", "# glass", "# smooth", "# the end"];
+        let steps: [&[&str]; 6] = [&["B", "A"], &["B", "A", "C"], &["C"], &[], &["D"], &["D", "A"]];
+        let mut t = text.to_owned();
+        for step in steps {
+            let want: Vec<Pin> = step.iter().map(|n| pin(n)).collect();
+            let (next, c) = edit(&t, &Edit::Pins(want.clone())).unwrap();
+            assert_eq!(c.pins, Some(want.clone()), "{next}");
+            assert_eq!(parse(&next).unwrap(), c, "{next}");
+            assert_eq!((c.edge, c.glass_max_fps), (Edge::Top, 60));
+            for comment in all {
+                assert_eq!(next.matches(comment).count(), 1, "{step:?} {comment}:\n{next}");
+            }
+            assert_eq!(next.contains("# first"), step.contains(&"A") && t.contains("# first"));
+            t = next;
+        }
+        let same = Edit::Pins(vec![pin("A"), pin("B")]);
+        assert_eq!(edit(text, &same).unwrap().0, text, "nothing to change, nothing changed");
+    }
+
+    #[test]
+    fn inline_pins_stay_inline_with_their_comments() {
+        let text = "pins = [\n  # one\n  { name = \"A\", app_id = \"A.App\" },\n  # two\n  { name = \"B\", app_id = \"B.App\" }, # after\n]\n";
+        for names in [&["B"][..], &["A", "C"], &["B", "A"], &[]] {
+            let want: Vec<Pin> = names.iter().map(|n| pin(n)).collect();
+            let (t, c) = edit(text, &Edit::Pins(want.clone())).unwrap();
+            assert_eq!(c.pins, Some(want));
+            assert_eq!(parse(&t).unwrap(), c);
+            for comment in ["# one", "# two", "# after"] {
+                assert!(t.contains(comment), "{comment}:\n{t}");
+            }
+        }
+    }
+
+    #[test]
+    fn line_ends_stay_as_they_were() {
+        let (t, _) = edit("edge = \"top\"\r\n", &Edit::Pins(vec![pin("A")])).unwrap();
+        assert_eq!(t.matches('\n').count(), t.matches("\r\n").count());
+    }
+
+    #[test]
+    fn glassbar_settings_and_pins_come_over() {
+        let old = json!({
+            "settings": { "autoHide": true, "allDisplays": false, "launchAtLogin": true, "webSearch": "calc.exe", "other": 1 },
+            "pins": [{ "name": "Calc", "appId": "Calc!App" }, { "name": "broken" }],
+            "recent": ["Calc!App"], "imported": true
+        });
+        let (text, c, recent) = import(&format!("\u{feff}{old}")).unwrap();
+        assert_eq!(parse(&text).unwrap(), c);
+        assert!(c.autohide && !c.over_full_screen);
+        assert_eq!(c.monitors, Monitors::Primary);
+        assert_eq!(c.web_search, Config::default().web_search);
+        assert_eq!(c.pins.as_ref().map(Vec::len), Some(1));
+        assert_eq!(recent, ["Calc!App"]);
+        assert_eq!(import("{\"pins\":[]}").unwrap().1.pins, None, "the taskbar's pins are still to come");
+        assert_eq!(import("{\"pins\":[],\"imported\":true}").unwrap().1.pins, Some(vec![]));
+        assert!(import("{ not json").is_err());
+    }
+}

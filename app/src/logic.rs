@@ -6,15 +6,6 @@ pub fn fit(v: i32, lo: i32, hi: i32) -> i32 {
     v.min(hi).max(lo)
 }
 
-/// Where the thing at `i` of the `old` list is in the `new` one, by its key. None when it is gone.
-pub fn follow<K: PartialEq>(old: &[K], new: &[K], i: usize) -> Option<usize> {
-    let key = old.get(i)?;
-    if new.get(i) == Some(key) {
-        return Some(i);
-    }
-    new.iter().position(|k| k == key)
-}
-
 /// Moves `from` to where `to` is in `order`, the order running apps were dragged into. `shown`
 /// is what the dock shows now, in order: apps not dragged before join `order` first. Apps
 /// closed since keep their places for when they open again.
@@ -52,6 +43,13 @@ pub fn removed(path: &str, exists: impl Fn(&str) -> bool) -> bool {
     !exists(path) && root(path).is_none_or(|r| exists(&r))
 }
 
+/// Whether bringing a window forward may join our input to the front window's thread: only when
+/// Windows refused without that (`in_front` false), there is another thread to join, no mouse
+/// button is down, it is not switched off (`off`), and never in a QA run.
+pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_down: bool, off: bool) -> bool {
+    !qa && !in_front && front_thread != 0 && front_thread != me && !button_down && !off
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,16 +62,6 @@ mod tests {
         // 1080 wide screen, 1400 wide previews: the limits cross.
         assert_eq!(fit(-160, 8, 1080 - 8 - 1400), 8);
         assert_eq!(fit(-2000, -1920 + 8, -8 - 2500), -1912, "a screen left of the main one");
-    }
-
-    #[test]
-    fn an_index_follows_its_app() {
-        let old = ["a", "b", "c"];
-        assert_eq!(follow(&old, &["b", "c"], 2), Some(1));
-        assert_eq!(follow(&old, &["x", "a", "b", "c"], 0), Some(1));
-        assert_eq!(follow(&old, &["a", "c"], 1), None, "not the app now in its place");
-        assert_eq!(follow(&old, &["a"], 7), None);
-        assert_eq!(follow(&["a", "a"], &["a", "a"], 1), Some(1), "twins keep their places");
     }
 
     #[test]
@@ -97,6 +85,12 @@ mod tests {
         assert_eq!(sorted(&order, "abde"), "eabd");
         reorder(&mut order, &keys("abde"), "e", "zz");
         assert_eq!(sorted(&order, "abde"), "eabd", "nowhere to go");
+        // Apps with a button for each window: their keys come more than once.
+        let mut order = Vec::new();
+        reorder(&mut order, &keys("aabbbc"), "a", "b");
+        assert_eq!(order, keys("bac"));
+        reorder(&mut order, &keys("bbbaac"), "b", "b");
+        assert_eq!(order, keys("bac"));
     }
 
     #[test]
@@ -109,5 +103,16 @@ mod tests {
         assert!(removed(r"\\nas\apps\a.exe", there(&[r"\\nas\apps\"])));
         assert!(removed("a.exe", there(&[r"C:\"])));
         assert!(removed("é:", there(&[])), "odd text does not panic");
+    }
+
+    #[test]
+    fn input_is_joined_only_when_refused_and_never_in_qa() {
+        assert!(joins_input(false, false, 7, 8, false, false));
+        assert!(!joins_input(true, false, 7, 8, false, false), "QA run");
+        assert!(!joins_input(false, true, 7, 8, false, false), "already in front");
+        assert!(!joins_input(false, false, 0, 8, false, false), "nothing in front");
+        assert!(!joins_input(false, false, 8, 8, false, false), "our own thread");
+        assert!(!joins_input(false, false, 7, 8, true, false), "mouse button down");
+        assert!(!joins_input(false, false, 7, 8, false, true), "switched off");
     }
 }

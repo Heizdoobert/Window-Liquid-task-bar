@@ -9,6 +9,7 @@
 //! - `wait MS exists|gone|visible|hidden [FILTER]`: `visible` and `hidden` need at least one
 //!   matching window, and every one of them to be so.
 //! - `hide FILTER`, `show FILTER`: ShowWindow on the matches, as a taskbar replacement does.
+//! - `close FILTER`: posts WM_CLOSE to the matches, which asks a program to quit.
 //! - `autohide on|off`: ABM_SETSTATE on the taskbar; prints the state before and after.
 
 use liquid_harness::*;
@@ -167,14 +168,19 @@ fn command(line: &str) -> std::result::Result<bool, String> {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        "hide" | "show" => {
+        "hide" | "show" | "close" => {
             if rest.trim().is_empty() {
                 return Err(format!("{cmd} needs a filter"));
             }
             let w = Filter::parse(rest)?.windows();
             for w in &w {
-                // SAFETY: another program's window; it can be put back the same way.
-                let _ = unsafe { ShowWindow(w.hwnd, if cmd == "hide" { SW_HIDE } else { SW_SHOWNOACTIVATE }) };
+                // SAFETY: another program's window; hiding can be put back the same way.
+                unsafe {
+                    let _ = match cmd {
+                        "close" => PostMessageW(Some(w.hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).is_ok(),
+                        _ => ShowWindow(w.hwnd, if cmd == "hide" { SW_HIDE } else { SW_SHOWNOACTIVATE }).as_bool(),
+                    };
+                }
             }
             log(cmd, &format!("\"count\":{}", w.len()));
             Ok(!w.is_empty())

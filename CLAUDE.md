@@ -16,12 +16,12 @@ chains. The dock draws its own glass from what is behind it (desktop duplication
 with Direct2D effects) or, without that, from the wallpaper (`liquid.rs`); the launcher and pop-ups use
 the same live picture (the dock's band reaches them, `view::panel_glass`), over the system's
 acrylic blur, which shows until the picture is there. The dock's window is `size::ROOM` taller
-than the dock: its top edge swells into it under the pointer (`view::step_weight`).
+than the dock; that room above the dock only holds the glass's shadow.
 
 ## Commands
 
 ```powershell
-$env:Path = "$env:USERPROFILE\.cargo\bin;C:\tools\winlibs\mingw64\bin;$env:Path"
+$env:Path = "$env:USERPROFILE\.cargo\bin;<folder with windres>;$env:Path"   # windres must be on PATH
 $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
 cargo build --release                       # target\release\glassbar.exe
 cargo test                                  # grouping, search, tray parsing, store, icons
@@ -31,7 +31,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1   # installed
 ```
 
 `glassbar.exe` flags: `--log` (`%TEMP%\glassbar.log`), `--qa`, `--uninstall [--quiet]`,
-`--restore` (gives Windows' taskbar back), `--signin` (a start with Windows: quiet if the dock is up), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--scan <cache>`
+`--restore` (gives Windows' taskbar back), `--signin` (a start with Windows: quiet if the dock is up), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--recover` (run by a RunOnce entry at the sign-in after a power loss), `--scan <cache>`
 and `--standin <name> [--aumid <id>] [--tray] [--icon <exe>]` (a made-up program window for QA). Named
 `Glassbar-Setup-*.exe` (anything containing "setup"), the same file installs itself.
 
@@ -69,11 +69,19 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
 | `app/src/taskbar.rs` | hides Windows' taskbar and gives it back; the guard |
 | `app/src/winkey.rs` | the low-level keyboard hook: Win alone, Win+digit, Win+S, Ctrl+Esc |
 | `app/src/startwatch.rs` | Windows' own Start menu opened anyway (`IAppVisibility` events): the launcher takes its place, the hook is set again |
-| `app/assets/signin.ps1` | registers or removes the sign-in task; run only by install, uninstall and the Start with Windows switch |
 | `app/src/status.rs` | network, volume (set, mute), battery, clock; notifications |
 | `app/src/platform.rs` | focus, shell execute, shortcuts, synthetic keys, clipboard, power |
-| `app/src/install.rs` | install, start with Windows, Start menu shortcut, Installed apps entry, uninstall |
-| `app/src/store.rs` | `%APPDATA%\glassbar\glassbar.json` |
+| `app/src/install.rs` | install, start with Windows (Run key), Start menu shortcut, Installed apps entry, uninstall |
+| `app/src/config.rs`, `store.rs`, `pins.rs` | `config.toml`, `state.json` and pins in `%APPDATA%\liquid-taskbar` |
+| `app/src/messages.rs` | every message number |
+| `app/src/rescue.rs`, `keys.rs` | the rules for giving the taskbar back, and for keys, with tests |
+| `app/src/taskgroup.rs` | grouping windows into buttons, stable button ids |
+| `app/src/traydata.rs`, `jumplist.rs` | tray message parser; apps' recent files |
+| `app/src/badges.rs` | badges and progress per window, from `taskband/` |
+| `app/src/layout.rs`, `uia.rs`, `ui/reach.rs` | dock layout and keyboard moves; UI Automation; the More menu |
+| `app/src/draw.rs`, `icons.rs` | colours, shapes and line icons |
+| `look/` | theme, bend maps, glass mode choice, motion; no Win32 |
+| `taskband/` | receives `ITaskbarList3` messages |
 | `app/src/startmenu.rs` | Start menu enumeration and icons; runs only in the `--scan` child |
 | `qa/qa.ps1`, `qa/desktop.ps1` | the automated QA run and the desktop checks |
 | `qa/media.ps1` | the README pictures: QA run over a drawn backdrop, shots placed on it, `docs/screenshots/*.jpg` and `docs/demo.webp` (needs ffmpeg) |
@@ -95,11 +103,11 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
   Run key, shortcut, Installed apps entry and the taskbar before and after.
 - **Always give the taskbar back.** `taskbar::hide` writes the earlier state to
   `taskbar.txt` before changing anything; `restore` runs on quit, `--restore`, uninstall and
-  from the guard. Never hide Explorer's windows any other way.
-- **Start-up order.** Keyboard hook, guard, then hiding the taskbar, then everything slow. The
-  sign-in task can start Glassbar before Explorer has a taskbar: `taskbar::wait`. Anything tied
+  from the guard, and at the end of the session. A RunOnce entry (`--recover`) covers power loss.
+  Never hide Explorer's windows any other way.
+- **Start-up order.** Keyboard hook, guard, then hiding the taskbar, then everything slow. A start
+  with Windows can run Glassbar before Explorer has a taskbar: `taskbar::wait`. Anything tied
   to Explorer's process is set again when `TaskbarCreated` says it restarted.
-- **PowerShell never runs while the dock is in use**, only to set the sign-in task up or remove it.
 - **The tray is borrowed, not taken.** Every `Shell_NotifyIcon` message is also forwarded to
   Explorer's tray, so quitting loses nothing.
 - **Draw only when something changed** (`dirty` flags, `WM_DRAW` posted once). No timers that
@@ -118,5 +126,5 @@ labels. Sizes are in `ui::size` (device-independent pixels, scaled per screen).
 
 ## Toolchain (Windows, no Visual Studio)
 
-- Rust stable, GNU host, plus WinLibs MinGW-w64 (`windres`) in `C:\tools\winlibs\mingw64\bin`.
+- Rust stable, GNU host, plus `windres` on PATH (WinLibs MinGW-w64 provides it, for example in `C:\tools\winlibs\mingw64\bin`).
 - Builds go to `CARGO_TARGET_DIR=%LOCALAPPDATA%\glassbar-build\target`.

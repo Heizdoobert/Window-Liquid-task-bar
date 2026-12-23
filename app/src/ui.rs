@@ -8,6 +8,7 @@
 mod dock;
 mod launcher;
 mod popup;
+mod reach;
 
 use crate::apps::{self, Entry, IconSource, Icons, Launch, Pin};
 use crate::draw::Rect;
@@ -17,11 +18,14 @@ use crate::logic;
 use crate::search::{self, Found, Kind};
 use crate::status::{self, Status};
 use crate::store::Store;
+use crate::taskgroup::{Button, ButtonId};
 use crate::tasks::Tracker;
 use crate::tray::{self, Press};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -30,17 +34,10 @@ pub use dock::*;
 pub use launcher::*;
 pub use popup::*;
 
-/// The dock's measures in device-independent pixels (scaled by each screen's DPI).
+/// Measures (the dock's own: `layout::Metrics`) in device-independent pixels (scaled by each screen's DPI).
 pub mod size {
-    pub const BAR_H: f32 = 64.0;
-    pub const GAP: f32 = 8.0;
-    pub const PAD: f32 = 8.0;
-    pub const SLOT: f32 = 52.0;
-    pub const ICON: f32 = 38.0;
-    /// The room above the dock its glass swells into under the pointer.
-    pub const ROOM: f32 = 12.0;
-    pub const SMALL_SLOT: f32 = 34.0;
-    pub const SEP: f32 = 16.0;
+    /// The room for the dock's shadow, on its side away from the screen's edge.
+    pub const ROOM: f32 = 20.0;
     pub const LAUNCHER_W: f32 = 620.0;
     pub const LAUNCHER_H: f32 = 600.0;
     pub const ROW_H: f32 = 42.0;
@@ -69,7 +66,12 @@ pub struct App {
     pub tracker: Tracker,
     pub entries: Vec<Entry>,
     pub pins: Vec<Pin>,
+    /// The pins whose program is not there now (`look_for_pins`): drawn dim.
+    pub missing: Arc<Mutex<Vec<Pin>>>,
+    /// Every dock's buttons, one dock after another (`Bar::items`: which are whose).
     pub items: Vec<Item>,
+    /// What each of `items` is, in the same order (`App::item` finds one again).
+    pub buttons: Vec<Button>,
     pub icons: Icons,
     pub icon_files: HashMap<String, IconState>,
     pub status: Status,
@@ -78,21 +80,19 @@ pub struct App {
     pub hover: Option<(usize, Spot)>,
     /// A press on a dock button, waiting to become a click or a drag: (dock, spot, x).
     pub press: Option<(usize, Spot, i32)>,
-    /// The button being dragged. (Pinned buttons come first, so a pinned one's index is also
-    /// its pin's.)
-    pub drag: Option<usize>,
+    /// The button being dragged, and on which dock.
+    pub drag: Option<(usize, ButtonId)>,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
     pub loose: Vec<String>,
     pub menu: Vec<MenuLine>,
     pub menu_on: Option<MenuOn>,
     /// When each window was last in front (cycling through an app's windows).
     pub last_active: HashMap<isize, f64>,
-    pub recent_docs: Vec<(String, String)>,
+    /// The recent files in the open button menu, and the thread that reads them.
+    pub recent_docs: Vec<crate::jumplist::Recent>,
+    pub jumplists: crate::jumplist::JumpLists,
     pub quit: bool,
     pub frames: u64,
-    /// Each button's magnification (1.0 at rest), and when it was last stepped.
-    pub mag: Vec<f32>,
-    pub mag_at: f64,
     /// Something is still moving: draw again next frame.
     pub animating: bool,
     pub media: crate::media::Media,
@@ -102,12 +102,18 @@ pub struct App {
     pub mixer: crate::mixer::Mixer,
     /// A controller is driving the dock: the spot its focus ring is on (`pad_button`).
     pub pad: Option<Spot>,
+    /// The window that had the keyboard before the dock took it (Win+T, Win+B); 0: none.
+    pub keys_from: isize,
     pub mixer_at: std::time::Instant,
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
     pub sofa_windows: Vec<isize>,
     /// The dock button that opened the control center's page in view (it alone shows as on).
     pub page_spot: Option<Spot>,
+    /// What programs show on their buttons: progress and badges.
+    pub badges: crate::badges::Badges,
+    /// The theme in force: the settings' one, or the last that could be read.
+    pub themes: liquid_look::themes::Themes,
 }
 
 pub fn now() -> f64 {
@@ -142,12 +148,56 @@ impl App {
         let list = self.pins.iter().map(Pin::to_json).collect();
         self.store.set_list("pins", list);
         self.store.flush();
+        self.look_for_pins();
+    }
+
+    /// Finds the pins whose program is not there, on a thread (a network drive that is away takes
+    /// long to say so); `icons_ready` then draws the docks again. Called when the pins, the drives
+    /// or the Start menu change. Not in a QA run, whose made-up programs have no files.
+    pub fn look_for_pins(&self) {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        if self.qa {
+            return;
+        }
+        let me = LAST.fetch_add(1, Ordering::SeqCst) + 1;
+        let (mut pins, out, main) = (self.pins.clone(), self.missing.clone(), self.main.0 as isize);
+        std::thread::spawn(move || {
+            pins.retain(|p| !p.available());
+            if let Ok(mut m) = out.lock()
+                // One that took longer than a later one is out of date.
+                && LAST.load(Ordering::SeqCst) == me
+                && *m != pins
+            {
+                *m = pins;
+                crate::post(main, crate::messages::WM_ICONS, 0);
+            }
+        });
+    }
+
+    /// Whether button `i` can't start its app now: a pin whose program is away, with no window.
+    pub fn is_missing(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|it| it.windows.is_empty() && it.pin.and_then(|p| self.pins.get(p)).is_some_and(|p| self.missing.lock().is_ok_and(|m| m.contains(p))))
     }
 
     // ---------- Notification area and status ----------
 
+    /// The icon `id` names, wherever it is in the list now. None when it is gone.
+    pub fn tray_icon(&self, id: tray::TrayId) -> Option<&tray::Icon> {
+        self.tray.iter().find(|t| t.id() == id)
+    }
+
     pub fn tray_changed(&mut self) {
+        self.keep_focus(Self::read_tray);
+        self.check_room();
+    }
+
+    fn read_tray(&mut self) {
         self.tray = tray::icons();
+        // `tray.show_all`: none waits behind the arrow. These are copies, so turning it off
+        // brings Windows' own choice back with the next read.
+        if self.store.config().tray_show_all {
+            self.tray.iter_mut().for_each(|t| t.promoted = true);
+        }
         for icon in &self.tray {
             let key = icon.picture_key();
             if !self.gfx.has_raw(&key)
@@ -157,8 +207,20 @@ impl App {
             }
         }
         self.dirty_bars();
+        self.fit_overflow();
+    }
+
+    /// An open overflow menu lists what the dock has no room for now: it grows, shrinks or,
+    /// with nothing left to list, closes. Called when the tray or the dock's row may have changed.
+    fn fit_overflow(&mut self) {
         if self.popup.kind == Some(PopupKind::Overflow) {
-            self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
+            // A dock just made or rescaled has no place on screen yet, and may be gone.
+            let drawn = self.bars.get(self.popup.bar).is_some_and(|b| b.w > 0);
+            if !drawn || crate::view::overflow_icons(self, self.popup.bar).is_empty() {
+                self.hide_popup();
+            } else {
+                self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
+            }
         }
     }
 
@@ -166,8 +228,11 @@ impl App {
         // QA: the made-up status keeps the volume and mute the run set (C5, C7).
         let s = if self.qa { Status { volume: self.status.volume, ..Status::qa() } } else { Status::read() };
         if s != self.status {
-            self.status = s;
+            // The battery's and the input language's buttons come and go with it.
+            self.keep_focus(|app| app.status = s);
             self.dirty_bars();
+            self.check_room();
+            self.fit_overflow();
         }
     }
 
@@ -193,11 +258,12 @@ impl App {
     // ---------- QA ----------
 
     /// What the QA run reads after each step.
-    pub fn state(&self) -> Value {
+    pub fn state(&mut self) -> Value {
+        let overflow = if self.popup.kind == Some(PopupKind::Overflow) { crate::view::overflow_icons(self, self.popup.bar).len() } else { 0 };
+        // The first dock's.
         let items: Vec<Value> = self
-            .items
-            .iter()
-            .enumerate()
+            .dock(0)
+            .filter_map(|i| Some((i, self.items.get(i)?)))
             .map(|(i, it)| json!({ "name": it.name, "pinned": it.pin.is_some(), "windows": it.windows.len(), "active": self.active_window(i).is_some(), "flashing": self.flashing(i), "icon": self.icon_of(&it.icon_key).is_some() }))
             .collect();
         let tray: Vec<Value> = self.tray.iter().map(|t| json!({ "tip": t.tip, "shown": t.promoted })).collect();
@@ -206,7 +272,7 @@ impl App {
             None => Value::Null,
             Some(PopupKind::Label(t)) => json!({ "label": t }),
             Some(PopupKind::Previews { windows, .. }) => json!({ "previews": windows.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>() }),
-            Some(PopupKind::Overflow) => json!({ "overflow": self.tray.iter().filter(|t| !t.promoted).count() }),
+            Some(PopupKind::Overflow) => json!({ "overflow": overflow }),
             Some(PopupKind::Control) => json!({ "control": {
                 "wifi": self.controls.wifi, "bluetooth": self.controls.bluetooth, "network": self.controls.network,
                 "brightness": self.controls.brightness, "volume": self.status.volume.map(|v| v.0), "muted": self.status.volume.map(|v| v.1),
@@ -234,9 +300,9 @@ impl App {
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
-            "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code()).collect::<Vec<_>>()).unwrap_or_default(),
+            "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
-            "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(Spot::code),
+            "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),
             "docks": self.bars.iter().map(|b| json!({ "shown": b.shown > 0.0, "maxed": b.maxed })).collect::<Vec<_>>(),
             "items": items,
             "tray": tray,
@@ -246,9 +312,8 @@ impl App {
             "menu": menu,
             "bars": self.bars.len(),
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
-            "weight": self.bars.first().map(|b| json!({ "on": (b.weight_on * 100.0).round() / 100.0, "x": b.warp_at.0.round(), "swell": (b.swell * 10.0).round() / 10.0, "room": b.room })),
             "frames": self.frames,
-            "pad": self.pad.map(Spot::code),
+            "pad": self.pad.map(|s| s.code(&self.tray)),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })
     }

@@ -5,10 +5,11 @@
 #     selftest     the harness alone (default)
 #     try EXE      EXE next to fake-shell for 20 s: records how far it gets
 #     tests EXE    EXE is a Rust test executable: runs it, one test at a time
-#     app EXE      the real app's scenario (not written yet)
+#     app EXE      the real app hides fake-shell's bars, and they come back however it ends
 #
-# Exit code: 0 passed, 1 a check failed, 2 usage, 75 the prefix is in use, 77 scenario not
-# written yet, 124 timed out; `tests` gives the test executable's own code.
+# Exit code: 0 no check failed (SKIP lines name what this Wine cannot show: those are not passed),
+# 1 a check failed, 2 usage, 75 the prefix is in use, 124 timed out; `tests` gives the test
+# executable's own code.
 # Logs (one file per program) go to a new folder under harness-runs.
 #
 # Works in two places: on the build machine, and in a folder that holds this file and the
@@ -39,10 +40,12 @@ export LC_ALL=C.UTF-8
 # ---------------------------------------------------------------- helpers for scenarios
 
 FAILS=0
+SKIPS=0
 FDS=()
 note() { echo "     $*"; }
 pass() { echo "ok   $*"; }
 fail() { echo "FAIL $*"; FAILS=$((FAILS + 1)); }
+skip() { echo "SKIP $*"; SKIPS=$((SKIPS + 1)); }
 check() { local what=$1; shift; if "$@" >/dev/null; then pass "$what"; else fail "$what"; fi; }
 
 # start NAME EXE [ARGS]: a program that takes commands. Sets NAME_in (its stdin) and NAME_proc
@@ -68,8 +71,8 @@ logged() {
 }
 # value NAME JQ_FILTER: from the last event that has it.
 value() { jq -r -s "[.[] | $2 | select(. != null)] | last" "$LOGS/$1.jsonl"; }
-probe() { wine "$BIN/probe.exe" "$@" 2>>"$LOGS/probe.err" | tee -a "$LOGS/probe.jsonl"; return "${PIPESTATUS[0]}"; }
-ended() { local i; for i in {1..100}; do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done; return 1; }
+probe() { timeout 60 wine "$BIN/probe.exe" "$@" 2>>"$LOGS/probe.err" | tee -a "$LOGS/probe.jsonl"; return "${PIPESTATUS[0]}"; }
+ended() { local end=$((SECONDS + ${2:-10})); while kill -0 "$1" 2>/dev/null; do ((SECONDS < end)) || return 1; sleep 0.1; done; }
 
 # ---------------------------------------------------------------- scenarios
 
@@ -162,12 +165,19 @@ scenario_selftest() {
     check "--life ends a program whose stdin stays open (exit code 3)" [ $? = 3 ]
 }
 
+# Starts fake-shell as explorer.exe: the app may leave other programs' Shell_TrayWnd alone.
+start_stock() {
+    cp "$BIN/fake-shell.exe" "$LOGS/explorer.exe"
+    start shell "$LOGS/explorer.exe" --life 600
+    logged shell '.event=="ready"' 120 || { fail "fake-shell started"; return 1; }
+    STOCK=$(value shell .pid)
+}
+
 # Records only: what an app does next to a stock bar, for 20 s.
 scenario_try() {
     local p i
-    start shell "$BIN/fake-shell.exe"
-    logged shell '.event=="ready"' 120 || { fail "fake-shell started"; return; }
-    p=$(value shell .pid)
+    start_stock || return
+    p=$STOCK
     start liquid "$EXE"
     for i in 5 20; do
         sleep $((i == 5 ? 5 : 15))
@@ -180,24 +190,87 @@ scenario_try() {
 }
 
 scenario_tests() {
-    wine "$EXE" --test-threads=1 2>&1 | tee "$LOGS/tests.log"
+    # taskband's roundtrip test runs only when asked; under Wine it cannot take over a real taskbar.
+    LIQUID_TASKBAND_LIVE_TEST=1 wine "$EXE" --test-threads=1 2>&1 | tee "$LOGS/tests.log"
     return "${PIPESTATUS[0]}"
 }
 
-# >>> THE SCENARIO FOR THE REAL APP GOES HERE <<<
-# Copy scenario_selftest's opening, then, with $EXE the app's Windows .exe:
-#   1. start shell "$BIN/fake-shell.exe"; logged shell '.event=="ready"' 120; P=$(value shell .pid)
-#   2. start liquid "$EXE"                                     (start app)
-#   3. probe wait 15000 hidden class=Shell_TrayWnd "pid=$P"    (stock bar hidden)
-#      and the same for Shell_SecondaryTrayWnd
-#   4. kill -9 "$liquid_proc"                                   (kill app, no clean-up of its own)
-#   5. probe wait 15000 visible class=Shell_TrayWnd "pid=$P"   (its guard gave the bar back)
-#      and the same for Shell_SecondaryTrayWnd
-# Always filter by fake-shell's pid: Wine's explorer.exe owns a hidden Shell_TrayWnd as well.
+# How the app can end, and that each gives the bars back. Always filter by fake-shell's pid:
+# Wine's explorer.exe owns a hidden Shell_TrayWnd as well.
 scenario_app() {
-    echo "scenario 'app' is not written yet: see the comment above scenario_app in run.sh"
-    return 77
+    local on off guards dock i
+    start_stock || return
+    # Known start: auto-hide off, nothing saved by an earlier run.
+    find "$WINEPREFIX/drive_c/users" -name taskbar.txt -delete
+    probe autohide on >"$LOGS/autohide.json"
+    on=$(jq .after "$LOGS/autohide.json")
+    probe autohide off >"$LOGS/autohide.json"
+    off=$(jq .after "$LOGS/autohide.json")
+    BEFORE=$off
+    [ "$on" != "$off" ] && KEEPS_STATE=1 || KEEPS_STATE=
+
+    echo "-- normal quit"
+    start_app || return
+    # The dock comes once the graphics are up; or this Wine says that it has none.
+    dock=missing
+    for i in {1..20}; do
+        probe wait 500 visible class=GlassbarBar >/dev/null && dock=shown && break
+        grep -q 'fixme:dcomp:DCompositionCreateDevice' "$LOGS/liquid.err" && dock=impossible && break
+    done
+    if [ $dock = impossible ]; then
+        skip "the dock is on screen; quitting normally: this Wine has no DirectComposition (DCompositionCreateDevice gives E_NOTIMPL), so the app gives up before its message loop"
+        check "the app that cannot start ends by itself" ended "$liquid_proc" 60
+    else
+        check "the dock is on screen" [ $dock = shown ]
+        check "asked to close, as Uninstall does" probe close class=Glassbar
+        check "the app ends" ended "$liquid_proc" 15
+    fi
+    given_back
+
+    echo "-- only the main process killed"
+    start_app || return
+    check "it was running when killed" kill -9 "$liquid_proc"
+    given_back
+
+    echo "-- main process and guard killed, then --restore"
+    start_app || return
+    for i in {1..50}; do guards=$(guard_procs); [ -n "$guards" ] && break; sleep 0.1; done
+    check "a guard was running" [ -n "$guards" ]
+    check "both were running when killed" kill -9 "$liquid_proc" $guards
+    sleep 2 # a guard takes 0.8 s to act
+    check "nobody gave the bars back" bars hidden
+    check "--restore succeeds" timeout 60 wine "$EXE" --restore
+    given_back
 }
+
+start_app() {
+    # Whatever the last part left behind, start from visible bars and nothing saved.
+    find "$WINEPREFIX/drive_c/users" -name taskbar.txt -delete
+    say shell show
+    bar_events shown 10 >/dev/null
+    # The one Wine message that explains a missing dock, whatever WINEDEBUG the caller has.
+    WINEDEBUG=fixme+dcomp start liquid "$EXE" --log
+    # From fake-shell's events: a probe takes longer to start than some Wines let the app live.
+    check "both bars are hidden" bar_events hidden 60
+    check "their auto-hide setting ($BEFORE) is saved" [ "$(cat "$(saved)" 2>/dev/null)" = "$BEFORE" ]
+    kill -0 "$liquid_proc" 2>/dev/null || { fail "the app is running"; return 1; }
+}
+given_back() {
+    check "both bars are back" bars visible
+    check "the saved setting was used up" gone_file
+    if [ "$KEEPS_STATE" ]; then
+        check "auto-hide is as before" [ "$(probe snapshot class=Shell_TrayWnd | jq .appbar_state)" = "$BEFORE" ]
+    else
+        skip "auto-hide is as before: this Wine ignores ABM_SETSTATE and always answers $BEFORE"
+    fi
+}
+saved() { find "$WINEPREFIX/drive_c/users" -name taskbar.txt; }
+gone_file() { local i; for i in {1..50}; do [ -z "$(saved)" ] && return 0; sleep 0.1; done; return 1; }
+bars() { probe wait 15000 "$1" class=Shell_TrayWnd "pid=$STOCK" && probe wait 15000 "$1" class=Shell_SecondaryTrayWnd "pid=$STOCK"; }
+# bar_events hidden|shown SECONDS: the last event of each bar.
+bar_events() { local end=$((SECONDS + $2)); until jq -e -s --arg e "$1" '[.[]|select(.event=="shown" or .event=="hidden")]|group_by(.class)|length==2 and all(.[];last.event==$e)' "$LOGS/shell.jsonl"; do ((SECONDS < end)) || return 1; sleep 0.1; done; }
+# The app's guard processes in this prefix.
+guard_procs() { local p; for p in $(pgrep -f -- ' --guard [0-9]+'); do grep -qzxF "WINEPREFIX=$WINEPREFIX" "/proc/$p/environ" 2>/dev/null && echo "$p"; done; }
 
 not() { ! "$@"; }
 logged_count() { local i; for i in {1..100}; do (($(jq -s "[.[]|select($2)]|length" "$LOGS/$1.jsonl") >= $3)) && return 0; sleep 0.1; done; return 1; }
@@ -222,8 +295,10 @@ if [ "${1:-}" = --inside ]; then
         touch "$READY"
         echo "-- prefix ready after $SECONDS s"
     fi
+    # Wine gives its desktop process 10 s to start; on a slow disk the first program fails for that.
+    for _ in {1..6}; do probe snapshot class=none >/dev/null && break; done
     "scenario_$3" || exit $?
-    echo "$FAILS check(s) failed"
+    echo "$FAILS check(s) failed, $SKIPS skipped"
     exit $((FAILS > 0))
 fi
 

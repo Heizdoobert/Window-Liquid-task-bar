@@ -6,7 +6,7 @@ A release passes all of these:
 2. `cargo test`: all pass.
 3. `qa\qa.ps1`: exit 0. It runs Glassbar in QA mode against made-up program windows and checks
    start-up (S), the dock (D), previews (P), menus and pins (M), the tray (T), the system
-   buttons (B), the Sofa button (D11), the pointer's weight on the glass (D12–D16), the control center, calendar
+   buttons (B), the Sofa button (D11), the control center, calendar
    and now playing (C4–C12), the sound page with outputs, the volume and each app's volume (C13–C17, C24), Win
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
    the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
@@ -21,11 +21,17 @@ A release passes all of these:
    while Glassbar runs, maximized windows use the whole screen with auto-hide (or stop above
    the dock without it), tray icons come to Glassbar,
    Win opens the launcher with the keyboard, Esc closes it, Win+E still opens File Explorer,
-   the launcher replaces Windows' Start menu when that opens anyway, the sign-in task, a second
+   the launcher replaces Windows' Start menu when that opens anyway, a second
    start at sign-in, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
    again at the end.
 
+`qa\desktop.ps1` reads `%APPDATA%\liquid-taskbar\config.toml` and checks the Run key for start with
+Windows (K13, K14), not a sign-in task. Both scripts were updated but have only been parsed, never
+run (see HANDOVER.md), so run `qa\desktop.ps1` before trusting it.
+
 ## Results
+
+The results below are from the original Glassbar, not from liquid-taskbar.
 
 ### 1.0.0, 2026-12-23
 

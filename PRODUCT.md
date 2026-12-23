@@ -28,33 +28,33 @@ each screen. It does what the taskbar does, faster, and nothing else.
   over full-screen windows on, only games (and presentations) put it away: over a full-screen
   video or app it acts as anywhere else.
 - **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
-  a rim of light, a colour fringe, smooth corners). The pointer weighs on it: the top edge swells
-  under the pointer, follows it on a spring and is pushed in by a press. The launcher and panels
+  a rim of light, a colour fringe, smooth corners). The launcher and panels
   are the same live glass. Without the live picture the dock uses the wallpaper and the panels
   the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
   a full-screen window.
 - **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
-- **Part of Windows from the first second.** A sign-in task starts Glassbar with the desktop, not
-  after the other start-up apps. If Windows' Start menu opens all the same (a program run as
+- **Part of Windows from the first second.** With Start with Windows on, a Run key entry starts
+  Glassbar at sign-in. If Windows' Start menu opens all the same (a program run as
   administrator is in front), the launcher takes its place.
 - **Small and quiet.** One native executable, no web engine, no background services, no
   telemetry. Hidden: no CPU and a few MB of memory in use; the screen is looked at only while
   the dock is up.
 - **Always gives the taskbar back.** On quitting, on uninstall, and if Glassbar is killed or
   keeps crashing (a guard process restores it; after a single crash it starts Glassbar again).
-  Signing out with Glassbar set to start with Windows leaves the taskbar on auto-hide, so it
-  does not flash up at the next sign-in.
+  Signing out and shutting down give it back too, so it can show for a moment at the next
+  sign-in.
 
 ## On purpose, not in Glassbar
 
 - CPU, memory or uptime read-outs, phone links, widgets, weather, news.
-- Themes and a settings window. The few settings are on the control center's dock page (and
+- A settings window. The few settings are on the control center's dock page (and
   Always show the dock in the dock's right-click menu): always show, all displays, start with
-  Windows, web search engine.
+  Windows, web search engine. The theme is only the `theme` key in `config.toml`, a file name in
+  `themes\`, not a theme picker.
 
 ## Not in 0.1 yet
 
-- Badges and progress bars on buttons (`ITaskbarList3`): apps send them to Explorer's hidden
-  taskbar, which Glassbar cannot read.
+- Badges and progress bars on buttons (`ITaskbarList3`): in the code (`taskband/`), but not yet
+  checked with real apps on Windows, so not promised.
 - Apps' own jump-list tasks (only recent files are shown).
 - Dragging files onto a button to open them with that app.

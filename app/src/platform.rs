@@ -15,7 +15,6 @@ use windows::core::*;
 pub const GLASSBAR_MARK: usize = 0x6C61_7373;
 const NO_WINDOW: u32 = 0x0800_0000;
 
-/// Brings a window to the front, restoring it when minimized.
 /// Whether Windows says something full screen is running (a Direct3D game, a presentation,
 /// a full-screen app): its taskbar stays away then, and so does the dock.
 pub fn full_screen_busy() -> bool {
@@ -69,6 +68,10 @@ pub fn known_game(exe: &str) -> bool {
     found
 }
 
+/// Brings a window to the front, restoring it when minimized.
+///
+/// A QA run only asks: it types nothing (the Alt tap is logged) and joins no other thread's input.
+/// Windows may then refuse to bring the window forward.
 pub fn focus(h: HWND) {
     // SAFETY: Win32 calls on window handles; AttachThreadInput is undone before returning.
     unsafe {
@@ -88,16 +91,19 @@ pub fn focus(h: HWND) {
         // Tapping Alt lets a background process take the foreground. An unassigned key (0xE8)
         // pressed while Alt is down keeps the window in front from opening its menu bar on the
         // release (a lone Alt would, and its next key would then ring the alert sound).
-        keybd_event(VK_MENU.0 as u8, 0, Default::default(), GLASSBAR_MARK);
-        keybd_event(0xE8, 0, Default::default(), GLASSBAR_MARK);
-        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
-        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
+        crate::log("action focus-tap");
+        if !crate::qa() {
+            keybd_event(VK_MENU.0 as u8, 0, Default::default(), GLASSBAR_MARK);
+            keybd_event(0xE8, 0, Default::default(), GLASSBAR_MARK);
+            keybd_event(0xE8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
+        }
         // The tap is normally enough. Only if Windows still refuses is our input joined to the
         // front window's for the one call, and never while a mouse button is down (joined input
         // shares the pointer's capture: the pointer could stay with the other program).
         let _ = SetForegroundWindow(h);
         let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|b| GetAsyncKeyState(b.0 as i32) < 0);
-        let attach = GetForegroundWindow() != h && fg_thread != 0 && fg_thread != me && !buttons && std::env::var_os("GLASSBAR_BISECT_C").is_none();
+        let attach = crate::logic::joins_input(crate::qa(), GetForegroundWindow() == h, fg_thread, me, buttons, std::env::var_os("GLASSBAR_BISECT_C").is_some());
         if attach && AttachThreadInput(me, fg_thread, true).as_bool() {
             let _ = SetForegroundWindow(h);
             let _ = AttachThreadInput(me, fg_thread, false);
@@ -128,6 +134,31 @@ pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
     };
     // SAFETY: the strings live until the call returns.
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
+}
+
+/// Where a launcher system tool is on this PC, by its full path; None when it is not there. By
+/// its bare name Windows would also look in other folders, and it can be run as administrator.
+pub fn tool_path(name: &str) -> Option<String> {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let path = match name {
+        // Windows Terminal is a per-user app: what is on disk is its app execution alias.
+        "wt.exe" => {
+            let local = std::env::var_os("LOCALAPPDATA")?;
+            Path::new(&local).join(r"Microsoft\WindowsApps").join(name).to_str()?.to_owned()
+        }
+        "explorer.exe" | "regedit.exe" => {
+            let mut buf = [0u16; 260];
+            // SAFETY: writes into a local buffer of the given size.
+            let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+            if n == 0 || n >= buf.len() {
+                return None;
+            }
+            format!("{}\\{name}", String::from_utf16_lossy(&buf[..n]))
+        }
+        _ => crate::controls::system_file(name)?,
+    };
+    // Not `exists`: that follows the alias, which cannot be opened as a file.
+    (Path::new(&path).is_absolute() && std::fs::symlink_metadata(&path).is_ok()).then_some(path)
 }
 
 /// Runs a program as administrator with no window (Windows' consent prompt shows first) and
@@ -392,6 +423,19 @@ pub fn power(p: Power) {
                 let args: &[&str] = if p == Power::ShutDown { &["/s", "/hybrid", "/t", "0"] } else { &["/r", "/t", "0"] };
                 let _ = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).spawn();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    #[test]
+    fn launcher_tools_resolve_to_existing_full_paths() {
+        // wt.exe is left out: Windows Terminal need not be installed.
+        for name in crate::search::tool_programs().filter(|n| *n != "wt.exe") {
+            let p = super::tool_path(name).unwrap_or_else(|| panic!("{name} not found"));
+            let p = std::path::Path::new(&p);
+            assert!(p.is_absolute() && p.exists(), "{name}: {}", p.display());
         }
     }
 }

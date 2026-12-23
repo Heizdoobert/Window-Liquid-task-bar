@@ -4,9 +4,13 @@
 //! one, batched by `main`. What never changes for a window (its process, program and app ID)
 //! is read once and kept by handle.
 
+pub use crate::taskgroup::group_key;
+use crate::taskgroup::{Button, Combine, Show, Window, arrange};
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
+use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONEAREST, MonitorFromWindow};
 use windows::Win32::Storage::EnhancedStorage::PKEY_AppUserModel_ID;
 use windows::Win32::System::Com::StructuredStorage::PropVariantToStringAlloc;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -35,23 +39,23 @@ impl Task {
     }
 }
 
-pub fn group_key(aumid: Option<&str>, exe: &str) -> String {
-    match aumid {
-        Some(id) if !id.is_empty() => format!("id:{}", id.to_lowercase()),
-        _ => format!("exe:{}", exe.to_lowercase()),
-    }
-}
-
 #[derive(Clone)]
 struct Fixed {
     pid: u32,
     exe: String,
     aumid: Option<String>,
+    /// Until when a missing app ID is asked for again.
+    ask_until: Option<Instant>,
 }
+
+/// Some programs set their app ID a moment after their window shows.
+const ID_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 pub struct Tracker {
     fixed: HashMap<isize, Fixed>,
+    /// The screen (`HMONITOR`) each window is on; for a minimized one, where it was.
+    monitors: HashMap<isize, isize>,
     /// Windows in the order they first appeared (the dock keeps that order).
     pub tasks: Vec<Task>,
     /// Windows asking for attention (flashing), until they are brought forward.
@@ -156,22 +160,32 @@ impl Tracker {
         }
         let me = std::process::id();
         let mut now: Vec<Task> = Vec::new();
+        let mut monitors = HashMap::new();
         for h in all {
             if !shown(h, self.only_class) {
                 continue;
             }
             let key = h.0 as isize;
-            let fixed = match self.fixed.get(&key) {
-                Some(f) => f.clone(),
+            let fixed = match self.fixed.get_mut(&key) {
+                Some(f) => {
+                    if let Some(until) = f.ask_until {
+                        let id = aumid_of(h);
+                        if id.is_some() || Instant::now() > until {
+                            f.ask_until = None;
+                        }
+                        f.aumid = id.or(f.aumid.take());
+                    }
+                    f.clone()
+                }
                 None => {
                     let mut pid = 0u32;
                     // SAFETY: writes the process ID into a local.
                     unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
                     let exe = exe_of(pid);
-                    let aumid = aumid_of(h).or_else(|| implicit_app_id(&exe).map(str::to_owned));
-                    let f = Fixed { pid, exe, aumid };
-                    // Some programs set their app ID a moment after the window shows: keep
-                    // asking until they have one.
+                    let own = aumid_of(h);
+                    let ask_until = own.is_none().then(|| Instant::now() + ID_WAIT);
+                    let aumid = own.or_else(|| implicit_app_id(&exe).map(str::to_owned));
+                    let f = Fixed { pid, exe, aumid, ask_until };
                     if f.aumid.is_some() || !f.exe.is_empty() {
                         self.fixed.insert(key, f.clone());
                     }
@@ -183,6 +197,8 @@ impl Tracker {
             }
             // SAFETY: a plain read.
             let minimized = unsafe { IsIconic(h).as_bool() };
+            // SAFETY: a plain read.
+            monitors.insert(key, unsafe { MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST) }.0 as isize);
             now.push(Task { hwnd: key, title: text_of(h), pid: fixed.pid, exe: fixed.exe, aumid: fixed.aumid, minimized });
         }
         // Keep the order windows first appeared in; new ones go last (EnumWindows lists in
@@ -200,12 +216,13 @@ impl Tracker {
         self.flashing.retain(|h| ordered.iter().any(|t| t.hwnd == *h));
         // SAFETY: a plain read.
         let fg = unsafe { GetForegroundWindow() }.0 as isize;
-        let changed = ordered != self.tasks || fg != self.foreground;
+        let changed = ordered != self.tasks || monitors != self.monitors || fg != self.foreground;
         self.foreground = fg;
         if self.flashing.contains(&fg) {
             self.flashing.retain(|h| *h != fg);
         }
         self.tasks = ordered;
+        self.monitors = monitors;
         changed
     }
 
@@ -216,9 +233,14 @@ impl Tracker {
         }
     }
 
-    /// A window's app ID changed (programs set it after their window shows): read it again.
-    pub fn forget(&mut self, hwnd: isize) {
-        self.fixed.remove(&hwnd);
+    /// The buttons of one dock (`taskgroup::arrange`). `pins`: their `pin_key`s. `keep`: false
+    /// leaves a window out. `rank`: how well a pin fits a window, lowest first.
+    pub fn buttons(&self, pins: &[String], keep: impl Fn(&Task) -> bool, rank: impl Fn(usize, &Task) -> Option<u8>, show: Show, combine: Combine) -> Vec<Button> {
+        let tasks: Vec<&Task> = self.tasks.iter().filter(|t| keep(t)).collect();
+        // Programs that can't be read are told apart by process, not all put behind one button.
+        let group = |t: &Task| if t.aumid.is_none() && t.exe.is_empty() { format!("pid:{}", t.pid) } else { t.group() };
+        let windows: Vec<Window> = tasks.iter().map(|t| Window { hwnd: t.hwnd, monitor: self.monitors.get(&t.hwnd).copied().unwrap_or(0), group: group(t) }).collect();
+        arrange(pins, &windows, |p, w| rank(p, tasks[w]), show, combine)
     }
 }
 
@@ -246,12 +268,6 @@ pub fn close(hwnd: isize) {
     }
 }
 
-/// Whether the window is still there.
-pub fn alive(hwnd: isize) -> bool {
-    // SAFETY: a plain check.
-    unsafe { IsWindow(Some(h(hwnd))).as_bool() }
-}
-
 /// The window's icon (what its title bar shows), for programs without a better one.
 pub fn window_icon(hwnd: isize) -> isize {
     // SAFETY: asks the window for its icon with a short timeout, so a hung program can't stop
@@ -271,6 +287,14 @@ pub fn window_icon(hwnd: isize) -> isize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unreadable_programs_have_a_button_each() {
+        let t = |hwnd, pid, exe: &str| Task { hwnd, title: String::new(), pid, exe: exe.into(), aumid: None, minimized: false };
+        let tracker = Tracker { tasks: vec![t(1, 7, ""), t(2, 8, ""), t(3, 7, ""), t(4, 9, "a.exe"), t(5, 9, "skip")], ..Default::default() };
+        let b = tracker.buttons(&["exe:a.exe".into()], |t| t.exe != "skip", |_, t| (t.exe == "a.exe").then_some(0), Show::All, Combine::Always);
+        assert_eq!(b.into_iter().map(|b| b.windows).collect::<Vec<_>>(), [vec![4], vec![1, 3], vec![2]]);
+    }
 
     #[test]
     fn windows_group_by_app_id_then_by_program() {

@@ -8,7 +8,7 @@ description = "Receives taskbar badges and progress (ITaskbarList3) for a taskba
 license = "MIT"
 
 [target.'cfg(windows)'.dependencies.windows]
-version = "0.101.0"
+version = "0.62"
 features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",
@@ -18,7 +18,7 @@ features = [
   "Win32_UI_WindowsAndMessaging",
 ]
 
-# Runs under Wine or Windows; does nothing elsewhere.
+# Runs under Wine or Windows; does nothing elsewhere. Skips unless LIQUID_TASKBAND_LIVE_TEST=1.
 [[test]]
 name = "roundtrip"
 harness = false
