@@ -188,7 +188,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Render bước 5.** Nối `liquid::picture` và phần bóng.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
 - **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `tray.show_all`.
-- **`Taskband::install` lỗi** chỉ được ghi log, không thử lại: phiên đó không có badge và progress.
 
 ### Đã xong
 
@@ -211,6 +210,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Công cụ của launcher mở bằng đường dẫn đầy đủ** (`platform::tool_path`, gắn khi dựng danh sách kết quả nên cả "Run as administrator" cũng dùng; công cụ không có trên máy thì không hiện): xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **`preview.delay_ms`** (thời gian trỏ vào nút trước khi preview hiện): đã nối, xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **Live glass lỗi được thử lại** sau 2, 4, 8, 16, 32 rồi mỗi 60 giây (`watch::again`, timer `T_BEHIND`), kể cả khi dock đứng yên; dock đang ẩn thì không. Trên màn hình HDR mở live glass không được, nên dock nay vẽ lại khoảng mỗi phút một lần (suy từ code, chưa đo). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
+- **`Taskband::install` lỗi được thử lại** thêm 6 lần (2 đến 60 giây, timer `T_BAND`), và một đợt mới khi Explorer khởi động lại; không thử trong `--qa`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 
 ### E. Sau khi chạy ổn
 

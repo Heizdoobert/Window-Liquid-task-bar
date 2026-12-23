@@ -128,6 +128,8 @@ mod connected {
     pub struct Badges {
         table: Arc<Mutex<Table>>,
         band: Option<Taskband>,
+        /// Given back for good: the tray window is about to go.
+        stopped: bool,
         /// The pictures the renderer holds, by key.
         drawn: Vec<String>,
     }
@@ -139,8 +141,12 @@ mod connected {
     impl Badges {
         /// Takes the taskband's place, telling `main` (`WM_TASKBAND`) about changes. Once the tray
         /// window is there, on whichever thread; never in a QA run. If it fails the dock only
-        /// goes without badges and progress.
-        pub fn start(&mut self, main: isize) {
+        /// goes without badges and progress. True when they are on; safe to call again, and does
+        /// nothing after `stop`.
+        pub fn start(&mut self, main: isize) -> bool {
+            if self.stopped || self.band.is_some() {
+                return self.band.is_some();
+            }
             let (tx, rx) = std::sync::mpsc::channel();
             let table = self.table.clone();
             // Ends when the taskband, which has the only sender, does.
@@ -155,6 +161,7 @@ mod connected {
                 Ok(b) => self.band = Some(b),
                 Err(e) => crate::log(&format!("badges: {e}")),
             }
+            self.band.is_some()
         }
 
         /// There is a new Explorer. Not for every "TaskbarCreated": the tray sends that too.
@@ -166,6 +173,7 @@ mod connected {
 
         /// Gives the taskband back to Explorer. Before the tray window is destroyed.
         pub fn stop(&mut self) {
+            self.stopped = true;
             self.band = None;
         }
 

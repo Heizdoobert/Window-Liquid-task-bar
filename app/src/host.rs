@@ -43,6 +43,12 @@ const T_START: usize = 13;
 const T_HARDWARE: usize = 14;
 /// Once: tries again to open live glass that failed.
 const T_BEHIND: usize = 15;
+/// Once: tries again to take the taskband.
+const T_BAND: usize = 16;
+
+/// Tries after the first to take the taskband.
+const BAND_RETRIES: u32 = 6;
+
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static START: OnceLock<std::time::Instant> = OnceLock::new();
@@ -57,6 +63,8 @@ thread_local! {
     static RECOVERED_AT: Cell<f64> = const { Cell::new(-1e9) };
     /// Tries in a row to get the graphics hardware back.
     static HARDWARE_TRIES: Cell<u32> = const { Cell::new(0) };
+    /// Tries in a row to take the taskband again.
+    static BAND_TRIES: Cell<u32> = const { Cell::new(0) };
     /// Windows would not leave our windows out of captures: no live glass until the screens change.
     static CAPTURE_LOST: Cell<bool> = const { Cell::new(false) };
     static SCANNING: Cell<bool> = const { Cell::new(false) };
@@ -296,6 +304,22 @@ fn watch_hardware(app: &App) {
     } else {
         kill_timer(app.main, T_HARDWARE);
         HARDWARE_TRIES.set(0);
+    }
+}
+
+/// Starts badges and progress (nothing to do when they are on), trying again a few times while
+/// the taskband cannot be taken. Never in a QA run.
+fn start_badges(app: &mut App) {
+    if app.qa {
+        return;
+    }
+    if app.badges.start(app.main.0 as isize) {
+        return kill_timer(app.main, T_BAND);
+    }
+    let n = BAND_TRIES.get();
+    if n < BAND_RETRIES {
+        BAND_TRIES.set(n + 1);
+        set_timer(app.main, T_BAND, liquid_look::watch::again(n).as_millis() as u32);
     }
 }
 
@@ -1092,6 +1116,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 tray::announce();
                 // Only here, for a new Explorer: the message also comes from `announce`.
                 app.badges.explorer_restarted();
+                // And if the taskband was never taken, a new round of tries.
+                BAND_TRIES.set(0);
+                start_badges(app);
                 make_bars(app);
             }
         }
@@ -1197,6 +1224,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     if app.bars.iter().any(|b| b.shown > 0.0 && b.behind.is_none() && b.behind_failures > 0) {
                         dirty_all(app);
                     }
+                }
+                T_BAND => {
+                    kill_timer(app.main, T_BAND);
+                    start_badges(app);
                 }
                 T_ANIM => {
                     kill_timer(app.main, T_ANIM);
@@ -2401,7 +2432,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         watch_start(main);
         set_timer(main, T_RAISE, 10_000);
         // After the tray window is there, and with nothing slow left before the message loop.
-        app.badges.start(main.0 as isize);
+        start_badges(&mut app);
     }
     trim_soon(main);
     refresh_scan(&app);
