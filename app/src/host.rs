@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, controls, gfx, glass, install, liquid, logic, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::{apps, badges, controls, gfx, glass, install, liquid, logic, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -860,6 +860,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 hide_taskbar_later(app.main.0 as isize);
                 tray::explorer_restarted();
                 tray::announce();
+                // Only here, for a new Explorer: the message also comes from `announce`.
+                app.badges.explorer_restarted();
                 make_bars(app);
             }
         }
@@ -1103,6 +1105,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 log("session ending: the taskbar stays hidden");
             }
             app.quit = true;
+            Some(LRESULT(0))
+        }
+        badges::WM_TASKBAND => {
+            app.badges.sync(&mut app.gfx);
+            app.dirty_bars();
             Some(LRESULT(0))
         }
         // QA: what a person would do, by message.
@@ -1902,6 +1909,10 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         register(class, Some(wndproc), dbl);
     }
     register(c.tray, Some(tray::host_proc), false);
+    if !qa {
+        // A Glassbar that crashed left Explorer's taskbar pointing at its window.
+        liquid_taskband::restore_explorer();
+    }
     let main = create(c.main, WS_EX_TOOLWINDOW, w!("Glassbar"));
     MAIN.store(main.0 as isize, Ordering::SeqCst);
     // First, before anything slower: the Windows key (a press now waits in the queue until the
@@ -1983,6 +1994,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),
         page_spot: None,
+        badges: Default::default(),
     };
     if qa {
         // A made-up track: a QA run never controls the real players.
@@ -2034,6 +2046,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     if !qa {
         watch_start(main);
         set_timer(main, T_RAISE, 10_000);
+        // After the tray window is there, and with nothing slow left before the message loop.
+        app.badges.start(main.0 as isize);
     }
     trim_soon(main);
     refresh_scan(&app);
@@ -2058,6 +2072,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
             }
         }
         view::drop_thumbnails(&mut app.popup);
+        // Before the tray window goes: programs find Explorer's taskband through it.
+        app.badges.stop();
     }
     START_WATCH.set(None);
     winkey::stop();

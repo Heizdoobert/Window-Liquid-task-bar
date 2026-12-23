@@ -18,6 +18,7 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "glassbar"
 version = "1.0.0"
 dependencies = [
+ "liquid-taskband",
  "serde_json",
  "windows 0.62.2",
  "windows-core 0.62.2",

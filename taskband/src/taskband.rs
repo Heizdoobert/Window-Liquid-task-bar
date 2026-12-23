@@ -3,7 +3,8 @@
 //! Approach and parts of the code are from lumbak (MIT, Copyright (c) 2026 Joansitoh and lumbak
 //! contributors; see LICENSE-lumbak).
 
-use crate::decode::{self, Change, Decoder, Progress};
+use crate::decode::{self, Change, Decoder};
+use crate::{Badge, BgraImage, Event};
 use std::cell::RefCell;
 use std::sync::mpsc::{Sender, sync_channel};
 use std::thread::JoinHandle;
@@ -25,31 +26,6 @@ const FORWARD_TIMEOUT_MS: u32 = 500;
 const REFRESH: u32 = WM_APP;
 /// Badges are 16 to 64 px; anything past this is not worth copying.
 const MAX_ICON: i32 = 256;
-
-/// Top-down rows, 4 bytes per pixel in B, G, R, A order, alpha not premultiplied.
-#[derive(Clone, Debug, PartialEq)]
-pub struct BgraImage {
-    pub width: u32,
-    pub height: u32,
-    pub pixels: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum Badge {
-    Cleared,
-    Image(BgraImage),
-    /// A badge is set but its icon could not be read: draw a dot.
-    Unreadable,
-}
-
-/// `window` is sign-extended from 32 bits: compare the low 32 bits.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Event {
-    Progress { window: isize, progress: Progress },
-    Badge { window: isize, badge: Badge },
-    /// A window that had progress or a badge was destroyed.
-    Closed { window: isize },
-}
 
 /// Holds the taskband role until dropped. It runs on its own thread, so a busy UI thread cannot
 /// delay applications and a hung Explorer cannot block the UI.

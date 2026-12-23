@@ -108,6 +108,8 @@ pub struct App {
     pub sofa_windows: Vec<isize>,
     /// The dock button that opened the control center's page in view (it alone shows as on).
     pub page_spot: Option<Spot>,
+    /// What programs show on their buttons: progress and badges.
+    pub badges: crate::badges::Badges,
 }
 
 pub fn now() -> f64 {
