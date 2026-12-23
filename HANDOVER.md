@@ -14,17 +14,19 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 
 - Branch đã merge: chưa có. Wiring ở phần 6: chưa làm mục nào.
 - Build bản tích hợp: chưa có bản tích hợp để build.
-- Chưa có trong repo: crate `taskband/` (badge và progress) và bản sửa autostart mặc định tắt. Cả hai còn nằm chưa commit trên máy Linux. Các chỗ nhắc tới `taskband/` bên dưới chỉ áp dụng khi nó được push sau.
+- `lt/taskband` tách từ `lt/core`, nên đã chứa toàn bộ `lt/core`. Nó thêm crate `taskband/` (badge và progress, chưa nối vào app) và bản sửa để app chỉ tự khởi động khi người dùng bật.
+
+**Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật lại phần 2 và phần 6 của file này trong cùng commit.
 
 Thứ tự merge đề xuất, build và test sau mỗi bước:
 
-1. `lt/core`: nền cho các phần còn lại.
+1. `lt/taskband`: nền cho các phần còn lại (gồm cả `lt/core`).
 2. `lt/shell`, rồi làm ngay phần 6A. Merge thử chỉ conflict ở `main.rs`: giữ bản ngắn của core, thêm `keys` và `rescue` vào danh sách module thuần logic trong `lib.rs`. Sau đó thử kill, crash, sign-out và uninstall.
 3. `lt/config`, rồi `lt/tasks`: khi merge thử riêng từng branch vào `lt/core`, mỗi branch chỉ conflict ở `main.rs`. `lt/config` đổi thư mục dữ liệu, nên phải mang theo `taskbar.txt` đang có.
 4. `lt/render`. Để `wallpaper` làm glass mode mặc định cho tới khi sửa xong C5 đến C8.
 5. `lt/dock`: nhiều conflict nhất.
 
-Mỗi phần nằm trên một branch riêng, đều tách từ `b48ae25`:
+Mỗi phần nằm trên một branch riêng, đều tách từ `b48ae25`, trừ `lt/taskband`:
 
 | Branch | HEAD | Nội dung | Merge? |
 | --- | --- | --- | --- |
@@ -34,6 +36,7 @@ Mỗi phần nằm trên một branch riêng, đều tách từ `b48ae25`:
 | `lt/shell` | `e680091` | Giấu/trả taskbar gốc, guard, phím nóng, cài/gỡ | Chưa |
 | `lt/render` | `a24485d` | Kính Meniscus, crate `look/`, live capture, khôi phục khi mất GPU | Chưa |
 | `lt/dock` | `150c5c3` | Layout, overflow, UI Automation, gom màu vào `view::paint` | Chưa |
+| `lt/taskband` | `350c1ab` | `lt/core`, crate `taskband/`, autostart mặc định tắt | Chưa |
 
 Có sẵn trên `main`: `tools/harness/` (công cụ test) và `docs/prototype/` (bản mẫu giao diện chạy trong trình duyệt).
 
@@ -190,14 +193,14 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 ## 6. Việc còn lại, theo thứ tự
 
-Bỏ qua mục đã ghi "xong" ở phần 2. Tên hàm lấy từ các branch; sau khi merge, vị trí có thể thay đổi.
+Khi xong mục nào, ghi "xong" ngay tại mục đó, kèm commit. Tên hàm lấy từ các branch; sau khi merge, vị trí có thể thay đổi.
 
 ### A. An toàn, làm trước lần chạy thật đầu tiên
 
 - **A1. Chỉ một guard.** `host.rs` `run`: bỏ đoạn tự spawn guard và `static GUARD`; dùng `hidden = taskbar::hide(&data)`. Nếu không, có hai guard chạy cùng lúc.
 - **A2. Sign-out.** `host.rs` `handle`: tách `WM_ENDSESSION` khỏi `WM_CLOSE`, gọi `taskbar::end_session(&app.data, w.0, l.0, install::autostart())`. `Stay`: trả về ngay, không thoát; `KeepHidden`: đặt `KEEP_TASKBAR`; `Restore`: đã trả taskbar. Nếu thiếu, auto-hide có thể bị bật mãi. Gọi hàm này trong `wndproc`, trước `handle`, chỉ cho cửa sổ chính và ngoài QA: khi menu đang giữ `App`, `handle` bị bỏ qua và taskbar sẽ không được trả lại.
 - **A3. Một thư mục dữ liệu.** App, guard, `--restore` và uninstall phải cùng dùng `store::data_dir()`.
-- **A4. Autostart.** Một nguồn duy nhất là `install::autostart()` (Run key). Bỏ đồng bộ `launchAtLogin` khi khởi động ở `host.rs` `run`; sửa hàng tương ứng ở `panels.rs` và `ui/popup.rs`; gọi `install(VERSION, install::autostart())`. `config.toml` còn khóa `start_with_windows`: bỏ hoặc nối.
+- **A4. Autostart.** `lt/taskband` đã làm phần lớn mục này; kiểm lại sau khi merge `lt/shell` và `lt/config`. Một nguồn duy nhất là `install::autostart()` (Run key). Bỏ đồng bộ `launchAtLogin` khi khởi động ở `host.rs` `run`; sửa hàng tương ứng ở `panels.rs` và `ui/popup.rs`; gọi `install(VERSION, install::autostart())`. `config.toml` còn khóa `start_with_windows`: bỏ hoặc nối.
 - **A5. Trùng message ID**, tính từ `WM_APP`. Gom vào một chỗ và thêm test kiểm tra không trùng:
   - +32: `pad::WM_PAD` và `store::WM_CONFIG`
   - +33: `host::WM_DPI` và `status::WM_STATUS`
