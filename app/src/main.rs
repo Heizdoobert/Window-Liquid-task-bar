@@ -9,6 +9,7 @@
 #![windows_subsystem = "windows"]
 
 mod apps;
+mod config;
 mod draw;
 mod gfx;
 mod glass;
@@ -20,6 +21,7 @@ mod media;
 mod mixer;
 mod pad;
 mod panels;
+mod pins;
 mod platform;
 mod search;
 mod startmenu;
