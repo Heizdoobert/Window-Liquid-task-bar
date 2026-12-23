@@ -27,8 +27,8 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - **Đợt sửa tiếp theo** (từ `cd67f35` đến `81656c3`): ở mỗi commit, `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0. Tại `81656c3`: 112 passed, 1 ignored (app) + 27 + 6 passed, 0 failed.
 - Người dùng đã chạy app với `--qa` và báo click bị trễ (phần 7). Chạy thường (không `--qa`) chưa có lần nào được ghi nhận; `qa\*.ps1` chưa chạy. "Xong" trong tài liệu này nghĩa là xong phía code.
 - **Sau dọn C4 và render bước 5** (cùng máy, GNU host): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0: 108 passed, 1 ignored (`glassbar`) + 27 (`liquid-look`) + 6 (`liquid-taskband`) passed; `roundtrip` tự bỏ qua. App không được chạy.
-- **Nối `theme`, `size`, `docked`** (đọc lúc khởi động và mỗi khi `config.toml` được lưu; `size`, `docked` hoặc số đo của theme đổi thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 30 (`liquid-look`) + 6 (`liquid-taskband`). App không được chạy.
-- **Nối `edge`** (`"top"` hoặc `"bottom"`, lúc khởi động và khi lưu `config.toml`; đổi cạnh thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy.
+- **Nối `theme`, `size`, `docked`** (đọc lúc khởi động và mỗi khi một thiết lập trong `config.toml` đổi; `size`, `docked` hoặc số đo của theme đổi thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 30 (`liquid-look`) + 6 (`liquid-taskband`). App không được chạy.
+- **Nối `edge`** (`"top"` hoặc `"bottom"`, lúc khởi động và khi đổi trong `config.toml`; đổi cạnh thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -242,7 +242,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
 - Người dùng báo click trên dock bị trễ khi chạy `--qa`. Chưa đo; nghi do `view::step_weight` vẽ lại liên tục, chưa xác nhận.
 - Menu overflow của tray chỉ được tính lại kích thước, hoặc đóng, khi tray đổi. Nếu app, media hay trạng thái đổi lúc menu đang mở, danh sách có thể lệch với menu cho đến lần tray đổi kế tiếp. Suy từ code, chưa chạy để xác nhận.
-- File theme trong `themes\` không được theo dõi: sửa nó chỉ có tác dụng khi `config.toml` được lưu lại (hoặc khởi động lại app).
+- File theme trong `themes\` không được theo dõi: sửa nó chỉ có tác dụng khi giá trị một thiết lập trong `config.toml` đổi (ví dụ đổi `theme` sang `default`, lưu, rồi đổi lại) hoặc khi khởi động lại app. Lưu lại mà không đổi giá trị nào thì không đủ.
 
 ## 8. Checklist Windows 11, theo ưu tiên
 
@@ -274,6 +274,10 @@ Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI.
 21. [ ] `glass.mode = "live"`: đổi theme sáng, high contrast, kiểm chữ còn đọc được.
 22. [ ] Cửa sổ snap: mép dưới có bị vùng bóng của dock chiếm click không.
 23. [ ] `glass.mode` wallpaper và solid: bóng phía trên dock đúng, kính không lệch dọc so với wallpaper; di chuột và bấm trên dock không còn lag.
+24. [ ] `size` (compact, standard, touch) và `docked` đổi khi app đang chạy: dock đổi cỡ ngay, dải app bar đổi theo, cửa sổ phóng to không bị dock che hay hở; auto-hide vẫn trượt đúng.
+25. [ ] `theme`: đặt file trong `%APPDATA%\liquid-taskbar\themes\`, đổi `theme` khi app đang chạy; tên file không có hoặc nội dung sai thì hiện hộp báo lỗi và giữ theme cũ.
+26. [ ] `edge = "top"`: app bar giữ dải trên cùng, cửa sổ phóng to nằm dưới dock; auto-hide trượt lên khỏi màn hình và hiện lại khi trỏ vào mép trên; dock tránh sang bên khi có cửa sổ phóng to. Menu, preview, panel, launcher, nút nguồn mở xuống dưới và nằm trong màn hình. Kính docked có viền ở mép dưới.
+27. [ ] Đổi `edge` giữa `bottom` và `top` khi app đang chạy (cả auto-hide, nhiều màn hình, màn hình xếp dọc): không còn dải app bar cũ; `bottom` giống như trước.
 
 ## 9. Quyết định thiết kế
 
@@ -313,7 +317,3 @@ Bản mẫu ở `docs/prototype/` có bộ giá trị khởi đầu khác; khi k
 - Có licence tương thích và có chép code: ghi vào `THIRD-PARTY-NOTICES.md` ngay trong commit đó.
 - Giữ `taskband/LICENSE-lumbak`.
 - Trước khi phát hành exe: thêm licence text đầy đủ của các crate.
-24. [ ] `size` (compact, standard, touch) và `docked` đổi khi app đang chạy: dock đổi cỡ ngay, dải app bar đổi theo, cửa sổ phóng to không bị dock che hay hở; auto-hide vẫn trượt đúng.
-25. [ ] `theme`: đặt file trong `%APPDATA%\liquid-taskbar\themes\`, đổi `theme` khi app đang chạy; tên file không có hoặc nội dung sai thì hiện hộp báo lỗi và giữ theme cũ.
-26. [ ] `edge = "top"`: app bar giữ dải trên cùng, cửa sổ phóng to nằm dưới dock; auto-hide trượt lên khỏi màn hình và hiện lại khi trỏ vào mép trên; dock tránh sang bên khi có cửa sổ phóng to. Menu, preview, panel, launcher, nút nguồn mở xuống dưới và nằm trong màn hình. Kính docked có viền ở mép dưới.
-27. [ ] Đổi `edge` giữa `bottom` và `top` khi app đang chạy (cả auto-hide, nhiều màn hình, màn hình xếp dọc): không còn dải app bar cũ; `bottom` giống như trước.
