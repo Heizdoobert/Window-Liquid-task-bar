@@ -41,6 +41,12 @@ pub fn decide(address: &str) -> Decision {
     }
 }
 
+/// Whether a web view deals with `address` itself. Anything else (`mailto:`, an app's own
+/// scheme) is another program's: WebKitGTK would put an error page where the music was.
+pub fn is_web(address: &str) -> bool {
+    Url::parse(address).is_ok_and(|url| matches!(url.scheme(), "http" | "https" | "about" | "blob" | "data" | "javascript"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +90,16 @@ mod tests {
             "https://evil.example\\@music.youtube.com/",
         ] {
             assert_eq!(decide(a), Decision::Browser, "{a}");
+        }
+    }
+
+    #[test]
+    fn another_programs_links_are_not_the_web_views() {
+        for a in ["mailto:a@example.com", "vnd.youtube:abc", "intent://x#Intent;end", "file:///etc/passwd", ""] {
+            assert!(!is_web(a), "{a}");
+        }
+        for a in ["https://example.com/", "about:blank", "blob:https://music.youtube.com/x", "data:text/html,x"] {
+            assert!(is_web(a), "{a}");
         }
     }
 

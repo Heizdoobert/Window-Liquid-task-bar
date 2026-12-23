@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=YouTube Music
+Comment=A small YouTube Music window that keeps playing when it is closed
+Exec=liquid-mini
+TryExec=liquid-mini
+Icon=multimedia-player
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=liquid-mini
