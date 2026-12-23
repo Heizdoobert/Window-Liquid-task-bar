@@ -7,7 +7,7 @@
 //! - Win + a number, alone or with Shift, Ctrl, Alt or Ctrl+Shift, is for that dock button; Win+T
 //!   and Win+B move the keyboard to the dock. They never reach Windows, whose hidden taskbar
 //!   would act on them.
-//! - Ctrl+Alt+Shift+R gives Windows' taskbar back and quits, without the UI thread. It is a
+//! - Ctrl+Alt+Shift+R (the left Alt) gives Windows' taskbar back and quits, without the UI thread. It is a
 //!   registered hotkey as well, in case Windows dropped the hook.
 //! - Every other key passes through untouched, and none is ever recorded.
 //!
@@ -87,9 +87,9 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let down = matches!(w.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             // SAFETY: a plain read of the key state.
             let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
-            let mods = || Mods { shift: held(VK_SHIFT), ctrl: held(VK_CONTROL), alt: held(VK_MENU), win: held(VK_LWIN) || held(VK_RWIN) };
+            let mods = || Mods { shift: held(VK_SHIFT), ctrl: held(VK_CONTROL), alt: held(VK_MENU), right_alt: held(VK_RMENU), win: held(VK_LWIN) || held(VK_RWIN) };
             let mut keys = KEYS.get();
-            let action = keys.decide(k.vkCode as u16, down, own_launcher(), mods);
+            let action = keys.decide(k.vkCode as u16, down, k.time, own_launcher(), mods);
             KEYS.set(keys);
             match action {
                 Action::Pass => {}
@@ -151,7 +151,8 @@ pub fn start(target: isize) -> Option<std::thread::JoinHandle<()>> {
                             KEYS.set(Keys::NEW);
                             h = set();
                         }
-                        WM_HOTKEY => crate::taskbar::panic_restore(TARGET.load(Ordering::SeqCst)),
+                        // Not for AltGr+Shift+R, which types a character on some layouts.
+                        WM_HOTKEY if GetAsyncKeyState(VK_RMENU.0 as i32) >= 0 => crate::taskbar::panic_restore(TARGET.load(Ordering::SeqCst)),
                         _ => {
                             let _ = TranslateMessage(&msg);
                             DispatchMessageW(&msg);
