@@ -9,6 +9,7 @@ liquid-taskbar contains or is built from the works below. The project's own lice
 | Lucide, partly derived from Feather | line icons in `app/assets/icons.js` | ISC, and MIT for Feather | upstream repository |
 | Figtree 2.002 | `app/assets/fonts/figtree.woff2` | SIL OFL 1.1 | upstream repository |
 | lumbak | approach and parts of the code in `taskband/src/taskband.rs` | MIT | upstream repository |
+| WebView2 loader 1.0.3800.47 | `WebView2Loader.dll`, shipped beside `liquid-mini.exe` | BSD-style, Microsoft | NuGet `Microsoft.Web.WebView2` |
 | Rust crates | linked into the built program | see the last section | crate metadata |
 
 Not fully confirmed:
@@ -248,3 +249,54 @@ Licences as each crate declares them:
 
 Their full texts are not included here. Anyone who distributes a built `.exe` must add them first,
 for example with `cargo about` or `cargo bundle-licenses`, run on the final `Cargo.lock`.
+
+For `liquid-mini`, the crates it adds:
+
+- MIT OR Apache-2.0 (some also offer a third licence): `wry`, `tray-icon`, `muda`, `url` and the
+  crates they depend on that are not listed here or above
+- Apache-2.0: `tao`
+- Apache-2.0 AND MIT: `dpi`
+- MIT: `bytes`, `synstructure`, `webview2-com`, `webview2-com-macros`, `webview2-com-sys`
+- CC0-1.0 OR MIT-0 OR Apache-2.0: `dunce`
+- Unicode-3.0: the `icu_*` crates, `litemap`, `potential_utf`, `tinystr`, `writeable`, `yoke`,
+  `zerofrom`, `zerotrie`, `zerovec` and their derive crates
+
+As above, their full texts are not included here and must be added before a built program is
+distributed.
+
+## WebView2 loader
+
+`WebView2Loader.dll` is Microsoft's, taken unchanged from the `webview2-com-sys` crate, and is
+byte for byte the one in the NuGet package `Microsoft.Web.WebView2` 1.0.3800.47. Its licence is
+that package's `LICENSE.txt`. It must travel with `liquid-mini.exe`. The WebView2 Runtime itself
+is not shipped: Windows provides it.
+
+```text
+Copyright (C) Microsoft Corporation. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are
+met:
+
+   * Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+   * Redistributions in binary form must reproduce the above
+copyright notice, this list of conditions and the following disclaimer
+in the documentation and/or other materials provided with the
+distribution.
+   * The name of Microsoft Corporation, or the names of its contributors
+may not be used to endorse or promote products derived from this
+software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+"AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
