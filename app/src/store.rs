@@ -4,6 +4,8 @@
 //!
 //! The user edits `config.toml` too: a change here is made to the file as it is on disk, and a
 //! file with a mistake in it is left alone.
+//!
+//! Changes are written on a thread (`Saver`): a slow disk must not hold up the docks.
 
 use crate::config::{self, Config, Edit};
 use liquid_look::themes::Themes;
@@ -11,7 +13,7 @@ use crate::pins::Pin;
 use serde_json::{Map, Value, json};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 /// What `reload` found.
 #[derive(Clone, Debug, PartialEq)]
@@ -22,25 +24,52 @@ pub enum Reload {
     Bad(String),
 }
 
-type Read = Arc<Mutex<Option<(String, Result<Config, String>)>>>;
+/// What the UI thread and the threads that write and read the files share. Locked for a moment
+/// only, never while a file is used.
+#[derive(Default)]
+struct Shared {
+    /// The file as last read or written.
+    disk: Option<String>,
+    disk_pins: Option<Vec<Pin>>,
+    /// Changes not written yet, oldest first.
+    edits: Vec<Edit>,
+    /// The settings' text with those changes: what a deleted file is made again from.
+    text: String,
+    /// `state.json`'s text, when it is not written yet.
+    recent: Option<String>,
+    problem: Option<String>,
+    /// What the watching thread read last.
+    read: Option<(String, Result<Config, String>)>,
+    /// `flush` was called since the last writing began.
+    wanted: bool,
+    /// There is a writing thread: at most one, so what is written stays in order.
+    running: bool,
+    notify: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+/// Writes the changes, on a thread that ends when there is nothing left to write.
+pub struct Saver {
+    file: PathBuf,
+    shared: Mutex<Shared>,
+    idle: Condvar,
+    /// Held while the file is read or written, so the watching thread never leaves a text older
+    /// than the last write. Never taken by the UI thread.
+    io: Mutex<()>,
+}
 
 pub struct Store {
     file: PathBuf,
     config: Config,
     /// The text `config` came from, with the changes made since.
     text: String,
-    /// The file as last read or written.
-    disk: Option<String>,
-    disk_pins: Option<Vec<Pin>>,
-    /// Changes not written yet.
+    /// Changes not handed to `saver` yet.
     edits: Vec<Edit>,
+    saver: Arc<Saver>,
     /// The file could not be used at the start: its pins are unknown.
     broken: bool,
     problem: Option<String>,
     recent: Vec<String>,
     recent_dirty: bool,
-    /// What the watching thread read last.
-    read: Read,
     /// `config` under Glassbar's names ("settings", "pins", "recent").
     pub data: Map<String, Value>,
 }
@@ -78,18 +107,17 @@ fn mistake(why: &str) -> String {
 impl Store {
     pub fn open(dir: &Path) -> Store {
         let file = dir.join("config.toml");
+        let saver = Saver { file: file.clone(), shared: Mutex::default(), idle: Condvar::new(), io: Mutex::new(()) };
         let mut s = Store {
             file,
             config: Config::default(),
             text: config::TEMPLATE.into(),
-            disk: None,
-            disk_pins: None,
             edits: Vec::new(),
+            saver: Arc::new(saver),
             broken: false,
             problem: None,
             recent: Vec::new(),
             recent_dirty: false,
-            read: Read::default(),
             data: Map::new(),
         };
         if let Ok(Some(t)) = read(&dir.join("state.json"))
@@ -106,7 +134,7 @@ impl Store {
                         s.problem = Some(mistake(&e));
                     }
                 }
-                s.disk = Some(text);
+                s.saver.lock().disk = Some(text);
             }
             Ok(None) => s.first_start(dir),
             Err(e) => {
@@ -114,7 +142,7 @@ impl Store {
                 s.problem = Some(format!("config.toml can't be read: {e}"));
             }
         }
-        s.disk_pins = s.config.pins.clone();
+        s.saver.lock().disk_pins = s.config.pins.clone();
         s.show();
         s
     }
@@ -146,7 +174,7 @@ impl Store {
             None => {}
         }
         match write(&self.file, &self.text) {
-            Ok(()) => self.disk = Some(self.text.clone()),
+            Ok(()) => self.saver.lock().disk = Some(self.text.clone()),
             Err(e) => self.problem = Some(format!("config.toml can't be written: {e}")),
         }
     }
@@ -178,7 +206,7 @@ impl Store {
 
     /// Something to tell the user, once: a mistake in the file, or a change that was not saved.
     pub fn take_problem(&mut self) -> Option<String> {
-        self.problem.take()
+        self.problem.take().or_else(|| self.saver.lock().problem.take())
     }
 
     pub fn setting(&self, key: &str) -> Option<&Value> {
@@ -229,79 +257,60 @@ impl Store {
         }
     }
 
-    /// Writes what changed. A change that can't go into the file is a problem to show; it stays
-    /// in use until the next start or reload.
+    /// Writes what changed, on a thread. A change that can't go into the file is a problem to
+    /// show (`watch`'s `notify` says so); it stays in use until the next start or reload.
     pub fn flush(&mut self) {
-        if self.recent_dirty {
-            let text = json!({ "recent": self.recent }).to_string();
-            self.recent_dirty = write(&self.file.with_file_name("state.json"), &text).is_err();
+        let mut d = self.saver.lock();
+        d.edits.append(&mut self.edits);
+        if std::mem::take(&mut self.recent_dirty) {
+            d.recent = Some(json!({ "recent": self.recent }).to_string());
         }
-        if self.edits.is_empty() {
+        if d.edits.is_empty() && d.recent.is_none() {
             return;
         }
-        let on_disk = match read(&self.file) {
-            Ok(t) => t,
-            Err(e) => {
-                self.problem = Some(format!("That change was not saved: config.toml can't be read: {e}"));
-                return;
-            }
-        };
-        // Deleted: made again from what is in use.
-        let base = on_disk.clone().unwrap_or_else(|| self.text.clone());
-        let mut config = match config::parse(&base) {
-            Ok(c) => c,
-            Err(e) => {
-                self.edits.clear();
-                self.problem = Some(format!("That change was not saved: config.toml has a mistake: {e}."));
-                return;
-            }
-        };
-        let mut text = base;
-        // The list of pins is written whole: over pins the user edited meanwhile it would undo
-        // their edit. Theirs stays, and the reload that follows shows it.
-        let moved = on_disk.is_some() && config.pins != self.disk_pins;
-        for e in &self.edits {
-            if moved && matches!(e, Edit::Pins(_)) {
-                self.problem = Some("That change to the pins was not saved: config.toml was edited at the same time.".into());
-                continue;
-            }
-            match config::edit(&text, e) {
-                Ok(done) => (text, config) = done,
-                Err(why) => self.problem = Some(format!("That change was not saved: {why}")),
-            }
+        d.text.clone_from(&self.text);
+        d.wanted = true;
+        if std::mem::replace(&mut d.running, true) {
+            return; // the thread there is sees `wanted`
         }
-        if on_disk.as_ref() != Some(&text)
-            && let Err(e) = write(&self.file, &text)
-        {
-            // Tried again with the next change, or on quitting.
-            self.problem = Some(format!("That change was not saved: config.toml can't be written: {e}"));
-            return;
-        }
-        self.edits.clear();
-        if !moved {
-            self.disk_pins = config.pins;
-        }
-        // With an edit of the user's in it, `disk` stays behind, so `reload` reports it.
-        if on_disk == self.disk || on_disk.is_none() {
-            self.disk = Some(text.clone());
-            self.text = text;
+        drop(d);
+        let saver = self.saver.clone();
+        if std::thread::Builder::new().name("save".into()).spawn(move || saver.run()).is_err() {
+            self.saver.run();
         }
     }
 
+    /// `flush`, and waits until it is done: before the process ends.
+    pub fn finish(&mut self) {
+        self.flush();
+        self.saver.wait();
+    }
+
+    pub fn saver(&self) -> Arc<Saver> {
+        self.saver.clone()
+    }
+
     /// Takes what the watching thread read. The file wins over changes not saved yet.
+    /// While changes are being written nothing is taken: `notify` runs again after that.
     pub fn reload(&mut self) -> Reload {
-        let Some((text, result)) = self.read.lock().ok().and_then(|mut r| r.take()) else { return Reload::Same };
-        if self.disk.as_ref() == Some(&text) {
+        let mut d = self.saver.lock();
+        if d.running {
             return Reload::Same;
         }
-        self.disk = Some(text.clone());
+        let Some((text, result)) = d.read.take() else { return Reload::Same };
+        if d.disk.as_ref() == Some(&text) {
+            return Reload::Same;
+        }
+        d.disk = Some(text.clone());
         match result {
             Ok(c) => {
+                d.edits.clear();
+                d.disk_pins = c.pins.clone();
+                drop(d);
                 self.edits.clear();
                 self.broken = false;
                 self.problem = None;
                 self.text = text;
-                self.disk_pins = c.pins.clone();
                 let changed = c != self.config;
                 self.config = c;
                 self.show();
@@ -311,26 +320,132 @@ impl Store {
         }
     }
 
-    /// Starts the thread that reads the file when it changes. `notify` runs on that thread: it
+    /// Starts the thread that reads the file when it changes. `notify` runs on that thread, and
+    /// on the one that writes when it leaves something for `reload` or `take_problem`: it
     /// should post `WM_CONFIG`. Waiting costs nothing: Windows wakes the thread.
     #[cfg(windows)]
-    pub fn watch(&self, notify: impl Fn() + Send + 'static) {
-        let (file, out, mut last) = (self.file.clone(), self.read.clone(), self.disk.clone());
+    pub fn watch(&self, notify: impl Fn() + Send + Sync + 'static) {
+        let (saver, notify) = (self.saver.clone(), Arc::new(notify));
+        let mut d = saver.lock();
+        d.notify = Some(notify.clone());
+        let mut last = d.disk.clone();
+        drop(d);
         let _ = std::thread::Builder::new().name("config".into()).spawn(move || {
-            let changes = watch::Changes::of(file.parent().unwrap_or(&file));
+            let changes = watch::Changes::of(saver.file.parent().unwrap_or(&saver.file));
             loop {
-                let again = look(&file, &mut last, &out, &notify);
+                let again = look(&saver, &mut last, &*notify);
                 changes.wait(again);
             }
         });
     }
 }
 
-/// Reads the file; if it is not as it was, checks it, leaves it in `out` and tells. True when
+impl Saver {
+    fn lock(&self) -> MutexGuard<'_, Shared> {
+        self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits until all that was flushed is written, or could not be.
+    pub fn wait(&self) {
+        let _idle = self.idle.wait_while(self.lock(), |d| d.running);
+    }
+
+    /// The writing thread.
+    fn run(&self) {
+        loop {
+            let mut d = self.lock();
+            if !std::mem::take(&mut d.wanted) {
+                d.running = false;
+                self.idle.notify_all();
+                let notify = d.notify.clone().filter(|_| d.problem.is_some() || d.read.is_some());
+                drop(d);
+                if let Some(notify) = notify {
+                    notify();
+                }
+                return;
+            }
+            drop(d);
+            self.save();
+        }
+    }
+
+    /// Writes the changes there are now. `reload` waits for it, so `disk` and `disk_pins` do not
+    /// change meanwhile.
+    fn save(&self) {
+        let _io = self.io.lock();
+        let mut d = self.lock();
+        let (mut edits, recent) = (std::mem::take(&mut d.edits), d.recent.take());
+        let (mine, disk_pins) = (d.text.clone(), d.disk_pins.clone());
+        drop(d);
+        if let Some(text) = recent
+            && write(&self.file.with_file_name("state.json"), &text).is_err()
+        {
+            // Tried again the next time, unless there is a newer one by then.
+            self.lock().recent.get_or_insert(text);
+        }
+        if edits.is_empty() {
+            return;
+        }
+        // Tried again with the next change, or on quitting.
+        let keep = |edits: &mut Vec<Edit>, why: String| {
+            let mut d = self.lock();
+            edits.append(&mut d.edits);
+            d.edits = std::mem::take(edits);
+            d.problem = Some(why);
+        };
+        let on_disk = match read(&self.file) {
+            Ok(t) => t,
+            Err(e) => return keep(&mut edits, format!("That change was not saved: config.toml can't be read: {e}")),
+        };
+        // Deleted: made again from what is in use.
+        let base = on_disk.clone().unwrap_or(mine);
+        let mut config = match config::parse(&base) {
+            Ok(c) => c,
+            Err(e) => {
+                self.lock().problem = Some(format!("That change was not saved: config.toml has a mistake: {e}."));
+                return;
+            }
+        };
+        let mut text = base;
+        // The list of pins is written whole: over pins the user edited meanwhile it would undo
+        // their edit. Theirs stays, and the reload that follows shows it.
+        let moved = on_disk.is_some() && config.pins != disk_pins;
+        for e in &edits {
+            if moved && matches!(e, Edit::Pins(_)) {
+                self.lock().problem = Some("That change to the pins was not saved: config.toml was edited at the same time.".into());
+                continue;
+            }
+            match config::edit(&text, e) {
+                Ok(done) => (text, config) = done,
+                Err(why) => self.lock().problem = Some(format!("That change was not saved: {why}")),
+            }
+        }
+        if on_disk.as_ref() != Some(&text)
+            && let Err(e) = write(&self.file, &text)
+        {
+            return keep(&mut edits, format!("That change was not saved: config.toml can't be written: {e}"));
+        }
+        let mut d = self.lock();
+        // Our write before this one, read and not taken yet: out of date now, and not an edit.
+        if d.read.as_ref().is_some_and(|(t, _)| d.disk.as_ref() == Some(t)) {
+            d.read = None;
+        }
+        if !moved {
+            d.disk_pins = config.pins;
+        }
+        // With an edit of the user's in it, `disk` stays behind, so `reload` reports it.
+        if on_disk == d.disk || on_disk.is_none() {
+            d.disk = Some(text);
+        }
+    }
+}
+
+/// Reads the file; if it is not as it was, checks it, leaves it in `read` and tells. True when
 /// it could not be read now and is worth another look.
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
-fn look(file: &Path, last: &mut Option<String>, out: &Read, notify: &impl Fn()) -> bool {
-    let (text, result) = match read(file) {
+fn look(saver: &Saver, last: &mut Option<String>, notify: &impl Fn()) -> bool {
+    let io = saver.io.lock();
+    let (text, result) = match read(&saver.file) {
         Ok(Some(t)) => {
             let r = config::parse(&t);
             (t, r)
@@ -343,9 +458,8 @@ fn look(file: &Path, last: &mut Option<String>, out: &Read, notify: &impl Fn()) 
     };
     if last.as_ref() != Some(&text) {
         *last = Some(text.clone());
-        if let Ok(mut o) = out.lock() {
-            *o = Some((text, result));
-        }
+        saver.lock().read = Some((text, result));
+        drop(io);
         notify();
     }
     false
@@ -476,7 +590,7 @@ mod tests {
     /// The watching thread's turn, then the UI's.
     fn changed(s: &mut Store) -> Reload {
         let mut last = None;
-        look(&s.file, &mut last, &s.read, &|| ());
+        look(&s.saver, &mut last, &|| ());
         s.reload()
     }
 
@@ -500,7 +614,7 @@ mod tests {
         assert_eq!(on_disk(&s), config::TEMPLATE);
         assert!(!s.top_flag("imported") && s.flag("allDisplays") && !s.flag("autoHide"));
         s.set_top("imported", Value::Bool(true));
-        s.flush();
+        s.finish();
         assert!(Store::open(&d).top_flag("imported"), "no pins is a choice too");
     }
 
@@ -515,7 +629,7 @@ mod tests {
         assert!(s.flag("autoHide") && s.top_flag("imported"));
         assert_eq!((s.list("pins"), s.list("recent")), (vec![pin("A")], vec![json!("A.App")]));
         s.set("autoHide", Value::Bool(false));
-        s.flush();
+        s.finish();
         let s = Store::open(&d);
         assert!(!s.flag("autoHide"), "not read a second time");
         assert_eq!(s.list("recent"), [json!("A.App")]);
@@ -562,14 +676,14 @@ mod tests {
     fn a_bad_reload_keeps_the_settings_and_a_good_one_wins() {
         let mut s = Store::open(&dir("reload"));
         s.set("autoHide", Value::Bool(true));
-        s.flush();
+        s.finish();
         assert_eq!(changed(&mut s), Reload::Same, "its own write");
         std::fs::write(&s.file, "autohide = 7").unwrap();
         let Reload::Bad(why) = changed(&mut s) else { panic!() };
         assert!(why.contains("`autohide`") && s.flag("autoHide"));
         // Nothing is written over the mistake.
         s.set("overFullScreen", Value::Bool(true));
-        s.flush();
+        s.finish();
         assert_eq!(on_disk(&s), "autohide = 7");
         assert!(s.take_problem().is_some_and(|p| p.contains("not saved")));
         std::fs::write(&s.file, "size = \"touch\"").unwrap();
@@ -587,7 +701,7 @@ mod tests {
         assert!(s.take_problem().is_some_and(|p| p.contains("`edgy`")));
         assert!(s.top_flag("imported"), "its pins are not replaced by the taskbar's");
         s.set_list("pins", vec![pin("B")]);
-        s.flush();
+        s.finish();
         assert_eq!(on_disk(&s), text);
     }
 
@@ -595,13 +709,13 @@ mod tests {
     fn changes_go_into_the_file_as_the_user_left_it() {
         let mut s = Store::open(&dir("both"));
         s.set_list("pins", vec![pin("A")]);
-        s.flush();
+        s.finish();
         // Edited, and not reloaded yet.
         let edited = on_disk(&s).replace("edge = \"bottom\"", "edge = \"top\"") + "# mine\n";
         std::fs::write(&s.file, &edited).unwrap();
         s.set("autoHide", Value::Bool(true));
         s.set_list("pins", vec![pin("A"), pin("B")]);
-        s.flush();
+        s.finish();
         assert_eq!(s.take_problem(), None);
         assert!(on_disk(&s).contains("# mine"));
         assert_eq!(changed(&mut s), Reload::Changed);
@@ -611,7 +725,7 @@ mod tests {
         let edited = on_disk(&s) + "\n[[pins]]\nname = \"C\"\nexe = \"c\"\n";
         std::fs::write(&s.file, &edited).unwrap();
         s.set_list("pins", vec![pin("B")]);
-        s.flush();
+        s.finish();
         assert_eq!(on_disk(&s), edited);
         assert!(s.take_problem().is_some());
         assert_eq!(changed(&mut s), Reload::Changed);
@@ -627,9 +741,108 @@ mod tests {
         assert!(s.flag("glassPanels") && s.flag("taskbarLabels"), "the dock's names for them");
         s.set("glass.max_fps", json!(500));
         assert!(s.take_problem().is_some_and(|p| p.contains("`glass.max_fps`")));
-        s.flush();
+        s.finish();
         let c = config::parse(&on_disk(&s)).unwrap();
         assert_eq!((c.glass_mode, c.glass_max_fps), (config::GlassMode::Solid, 30));
         assert!(c.glass_panels && c.taskbar_labels);
+    }
+
+    #[test]
+    fn flush_does_not_wait_for_the_disk_and_the_latest_change_wins() {
+        let d = dir("order");
+        let mut s = Store::open(&d);
+        let saver = s.saver();
+        // A disk that does not answer.
+        let slow = saver.io.lock().unwrap();
+        for (on, app) in [(true, "A"), (false, "B"), (true, "C")] {
+            s.set("autoHide", Value::Bool(on));
+            s.set_list("pins", vec![pin(app)]);
+            s.set_list("recent", vec![json!(app)]);
+            s.flush();
+        }
+        s.set("overFullScreen", Value::Bool(true));
+        s.flush();
+        assert_eq!(on_disk(&s), config::TEMPLATE, "nothing written yet, and flush came back");
+        drop(slow);
+        s.finish();
+        let s = Store::open(&d);
+        assert!(s.flag("autoHide") && s.flag("overFullScreen"));
+        assert_eq!((s.list("pins"), s.list("recent")), (vec![pin("C")], vec![json!("C")]));
+    }
+
+    #[test]
+    fn quitting_waits_for_what_was_flushed() {
+        let d = dir("quit");
+        let mut s = Store::open(&d);
+        let saver = s.saver();
+        let slow = saver.io.lock().unwrap();
+        s.set("autoHide", Value::Bool(true));
+        s.flush();
+        s.set("overFullScreen", Value::Bool(true));
+        s.flush();
+        // As the end of the session does, without the store.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let other = s.saver();
+        let waiting = std::thread::spawn(move || {
+            other.wait();
+            tx.send(()).unwrap();
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_millis(100)).is_err(), "it waits");
+        drop(slow);
+        waiting.join().unwrap();
+        let s = Store::open(&d);
+        assert!(s.flag("autoHide") && s.flag("overFullScreen"));
+    }
+
+    #[test]
+    fn a_failed_write_is_told_and_tried_again() {
+        let d = dir("fails");
+        let mut s = Store::open(&d);
+        let (tx, told) = std::sync::mpsc::channel();
+        s.saver.lock().notify = Some(Arc::new(move || tx.send(()).unwrap()));
+        let tmp = d.join("config.toml.tmp");
+        std::fs::create_dir(&tmp).unwrap();
+        s.set("autoHide", Value::Bool(true));
+        s.flush();
+        told.recv_timeout(std::time::Duration::from_secs(10)).expect("the UI is told");
+        assert!(s.take_problem().is_some_and(|p| p.contains("can't be written")));
+        assert_eq!(s.take_problem(), None, "once");
+        assert!(s.flag("autoHide"), "still in use");
+        assert_eq!(on_disk(&s), config::TEMPLATE);
+        std::fs::remove_dir(&tmp).unwrap();
+        s.finish();
+        assert_eq!(s.take_problem(), None);
+        assert!(Store::open(&d).flag("autoHide"));
+    }
+
+    #[test]
+    fn a_reload_during_a_write_waits_and_loses_nothing() {
+        let mut s = Store::open(&dir("during"));
+        s.set("autoHide", Value::Bool(true));
+        s.finish();
+        // Our own write was read, and not taken before the next one.
+        look(&s.saver, &mut None, &|| ());
+        let saver = s.saver();
+        let slow = saver.io.lock().unwrap();
+        s.set("autoHide", Value::Bool(false));
+        s.flush();
+        assert_eq!(s.reload(), Reload::Same);
+        drop(slow);
+        s.saver.wait();
+        assert_eq!(s.reload(), Reload::Same, "an old write of its own is not an edit");
+        assert!(!s.flag("autoHide"));
+        // The user's pins, read while ours are being written: theirs stay, and it is told.
+        let edited = on_disk(&s) + "\n[[pins]]\nname = \"C\"\nexe = \"c\"\n";
+        std::fs::write(&s.file, &edited).unwrap();
+        look(&s.saver, &mut None, &|| ());
+        let slow = saver.io.lock().unwrap();
+        s.set_list("pins", vec![pin("B")]);
+        s.flush();
+        assert_eq!(s.reload(), Reload::Same);
+        drop(slow);
+        s.saver.wait();
+        assert_eq!(s.reload(), Reload::Changed);
+        assert!(s.take_problem().is_some_and(|p| p.contains("pins")), "the reload does not hide it");
+        assert_eq!((on_disk(&s), s.list("pins").len()), (edited, 1));
     }
 }

@@ -56,6 +56,8 @@ static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static START: OnceLock<std::time::Instant> = OnceLock::new();
 static MAIN: AtomicIsize = AtomicIsize::new(0);
+/// For the end of the session: writes the settings, whatever the app is doing.
+static SAVER: OnceLock<std::sync::Arc<store::Saver>> = OnceLock::new();
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -1868,6 +1870,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
                 // The folder `run` gives `taskbar::hide` outside QA.
                 taskbar::end_session(&store::data_dir());
             }
+            // Changes still on their way to the disk; the thread writing them needs nothing of ours.
+            if let Some(s) = SAVER.get() {
+                s.wait();
+            }
         }
         // SAFETY: ends the message loop, and any menu's own loop before it.
         unsafe { PostQuitMessage(0) };
@@ -2369,6 +2375,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     if let Some(why) = store.take_problem() {
         show_problem(why);
     }
+    let _ = SAVER.set(store.saver());
     let config_to = main.0 as isize;
     store.watch(move || post(config_to, WM_CONFIG, 0));
     let entries = if qa { apps::only_built_in(apps::load_entries(&cache)) } else { apps::load_entries(&cache) };
@@ -2500,7 +2507,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     // Give everything back: the tray to Explorer, the taskbar, the keyboard.
     let mut app = APP.with(|a| a.borrow_mut().take());
     if let Some(app) = app.as_mut() {
-        app.store.flush();
+        app.store.finish();
         for b in &app.bars {
             if b.appbar {
                 appbar(b.hwnd, None);
