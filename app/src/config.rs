@@ -40,6 +40,10 @@ pub struct Config {
     pub autohide: bool,
     pub over_full_screen: bool,
     pub combine: Combine,
+    /// A name beside each app's icon.
+    pub taskbar_labels: bool,
+    /// The network, sound, battery and clock open this app's panels, not Windows' own.
+    pub glass_panels: bool,
     pub own_launcher: bool,
     /// A search address with `%s` for the words; empty: no web search.
     pub web_search: String,
@@ -67,13 +71,16 @@ impl Default for Config {
             autohide: false,
             over_full_screen: false,
             combine: Combine::Always,
+            taskbar_labels: false,
+            glass_panels: false,
             own_launcher: false,
             web_search: "https://www.bing.com/search?q=%s".into(),
             clock_format: String::new(),
             size: Size::Standard,
             docked: false,
             theme: "default".into(),
-            glass_mode: GlassMode::Live,
+            // Not `Live` until its known faults are fixed (HANDOVER.md, C5 to C8).
+            glass_mode: GlassMode::Wallpaper,
             glass_max_fps: 30,
             glass_on_battery: GlassMode::Wallpaper,
             preview_delay_ms: 400,
@@ -92,6 +99,8 @@ windows_on = "all"          # each bar lists "all" windows, or those on the "sam
 autohide = false
 over_full_screen = false    # show over full-screen apps
 combine = "always"          # "always", "when-full" or "never"
+taskbar_labels = false      # app names beside the icons
+glass_panels = false        # network, sound and clock open this app's panels, not Windows' own
 own_launcher = false        # the Windows key opens this app's launcher, not Start
 web_search = "https://www.bing.com/search?q=%s" # "" turns web search off
 clock_format = ""           # such as "HH:mm" or "h:mm:ss tt"; "" follows Windows
@@ -100,7 +109,7 @@ docked = false              # true: attached to the screen edge, not floating
 theme = "default"           # a theme's file name, not a path
 
 [glass]
-mode = "live"               # "live", "wallpaper" or "solid"
+mode = "wallpaper"          # "live", "wallpaper" or "solid"
 max_fps = 30                # 5 to 60
 on_battery = "wallpaper"    # the mode used on battery power
 
@@ -139,6 +148,8 @@ fn read(doc: &DocumentMut) -> Result<Config, String> {
             "autohide" => c.autohide = flag(key, item)?,
             "over_full_screen" => c.over_full_screen = flag(key, item)?,
             "combine" => c.combine = Combine::read(key, item)?,
+            "taskbar_labels" => c.taskbar_labels = flag(key, item)?,
+            "glass_panels" => c.glass_panels = flag(key, item)?,
             "own_launcher" => c.own_launcher = flag(key, item)?,
             "web_search" => c.web_search = checked(key, item, web_search)?,
             "clock_format" => c.clock_format = checked(key, item, clock_format)?,
@@ -403,6 +414,8 @@ pub fn from_glassbar(key: &str, v: Json) -> (String, Json) {
         "allDisplays" => return ("monitors".into(), if v == Json::Bool(false) { "primary" } else { "all" }.into()),
         "overFullScreen" => "over_full_screen",
         "webSearch" => "web_search",
+        "taskbarLabels" => "taskbar_labels",
+        "glassPanels" => "glass_panels",
         k => k,
     };
     (key.into(), v)
@@ -499,7 +512,7 @@ mod tests {
     fn changing_a_setting_keeps_its_comment_and_adds_missing_ones() {
         let (t, c) = edit(TEMPLATE, &Edit::Set("glass.mode".into(), json!("solid"))).unwrap();
         assert_eq!(c.glass_mode, GlassMode::Solid);
-        assert_eq!(t, TEMPLATE.replace("mode = \"live\" ", "mode = \"solid\" "));
+        assert_eq!(t, TEMPLATE.replace("mode = \"wallpaper\" ", "mode = \"solid\" "));
         let (t, c) = edit("# mine\n[tray]\nshow_all = true # all\n", &Edit::Set("autohide".into(), json!(true))).unwrap();
         assert!(c.autohide && c.tray_show_all && t.contains("# mine") && t.contains("# all"), "{t}");
         let (_, c) = edit("", &Edit::Set("preview.delay_ms".into(), json!(0))).unwrap();

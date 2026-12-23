@@ -152,6 +152,8 @@ impl Store {
                 "allDisplays": c.monitors == config::Monitors::All,
                 "overFullScreen": c.over_full_screen,
                 "webSearch": c.web_search,
+                "taskbarLabels": c.taskbar_labels,
+                "glassPanels": c.glass_panels,
             },
             "pins": pins,
             "recent": self.recent,
@@ -592,10 +594,14 @@ mod tests {
     fn a_setting_can_be_changed_by_its_own_key_and_only_to_a_valid_value() {
         let mut s = Store::open(&dir("keys"));
         s.set("glass.mode", json!("solid"));
+        s.set("glassPanels", json!(true));
+        s.set("taskbarLabels", json!(true));
+        assert!(s.flag("glassPanels") && s.flag("taskbarLabels"), "the dock's names for them");
         s.set("glass.max_fps", json!(500));
         assert!(s.take_problem().is_some_and(|p| p.contains("`glass.max_fps`")));
         s.flush();
         let c = config::parse(&on_disk(&s)).unwrap();
         assert_eq!((c.glass_mode, c.glass_max_fps), (config::GlassMode::Solid, 30));
+        assert!(c.glass_panels && c.taskbar_labels);
     }
 }
