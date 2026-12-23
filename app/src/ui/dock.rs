@@ -1,0 +1,931 @@
+//! The dock: its buttons (pinned and open apps), where each dock is and when it hides, and what
+//! a click, a wheel turn or a controller does on it.
+
+use super::*;
+
+/// A place on the dock.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Spot {
+    Launcher,
+    TaskView,
+    Item(usize),
+    Chevron,
+    Tray(usize),
+    Net,
+    Volume,
+    Battery,
+    Clock,
+    /// What is playing: its art and title (opens the control center).
+    Media,
+    /// Play or pause what is playing.
+    MediaPlay,
+    /// Sofa, the couch home screen (when it is installed): opens it or brings it forward.
+    Sofa,
+    /// The control center's own button (the network and speaker open their pages).
+    Control,
+}
+
+impl Spot {
+    /// The number a QA run names it by.
+    pub fn code(self) -> usize {
+        match self {
+            Spot::Item(i) => i,
+            Spot::Launcher => 1000,
+            Spot::TaskView => 1001,
+            Spot::Chevron => 1002,
+            Spot::Net => 1003,
+            Spot::Volume => 1004,
+            Spot::Battery => 1005,
+            Spot::Clock => 1006,
+            Spot::Media => 1007,
+            Spot::MediaPlay => 1008,
+            Spot::Sofa => 1009,
+            Spot::Control => 1010,
+            Spot::Tray(i) => 2000 + i,
+        }
+    }
+    pub fn from_code(c: usize) -> Option<Spot> {
+        Some(match c {
+            0..=999 => Spot::Item(c),
+            1000 => Spot::Launcher,
+            1001 => Spot::TaskView,
+            1002 => Spot::Chevron,
+            1003 => Spot::Net,
+            1004 => Spot::Volume,
+            1005 => Spot::Battery,
+            1006 => Spot::Clock,
+            1007 => Spot::Media,
+            1008 => Spot::MediaPlay,
+            1009 => Spot::Sofa,
+            1010 => Spot::Control,
+            2000..=2999 => Spot::Tray(c - 2000),
+            _ => return None,
+        })
+    }
+}
+
+pub struct Bar {
+    pub hwnd: HWND,
+    pub surface: Option<Surface>,
+    pub screen: Screen,
+    /// The window's place on the screen, in pixels.
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    /// Where each button was drawn (window pixels).
+    pub hits: Vec<(Spot, Rect)>,
+    pub appbar: bool,
+    /// A program covers this screen (a game, a video): the dock steps aside.
+    pub covered: bool,
+    /// Auto-hide: the dock is out (the pointer reached the bottom edge).
+    pub out: bool,
+    /// A maximized window is in front on this screen while the dock is always shown: the dock
+    /// steps aside as with auto-hide (the pointer at the bottom edge brings it out) and gives
+    /// its reserved space to the window.
+    pub maxed: bool,
+    /// The invisible strip along the bottom edge that brings an auto-hidden dock out.
+    pub edge: Option<HWND>,
+    pub dirty: bool,
+    /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
+    /// it was last made for (x, y, w, h).
+    pub backdrop: Option<crate::liquid::Backdrop>,
+    pub glass_at: (i32, i32, i32, i32),
+    /// Auto-hide's slide: 0 down out of sight, 1 up; how far down the window is now (pixels),
+    /// and when the slide last stepped.
+    pub shown: f32,
+    pub slide_y: i32,
+    pub slid_at: f64,
+    /// The live picture of what is behind the dock (desktop duplication), when Windows gives
+    /// one (it also holds the launcher's and the panel's part of the screen while they are
+    /// open); when it last failed to open; the shape its glass maps were made for.
+    pub behind: Option<crate::gfx::Behind>,
+    pub behind_tried: f64,
+    pub maps_for: Option<crate::liquid::Shape>,
+    /// The maps of the pane at rest, kept so a swell only redoes the columns it reaches.
+    pub rest_maps: Option<(crate::liquid::Shape, crate::liquid::Maps)>,
+    /// Whether the live glass has had a picture yet (logged once).
+    pub glass_seen: bool,
+    /// The room above the pane (pixels) the liquid swells into: the window is that much taller
+    /// than the dock, which sits at its bottom.
+    pub room: i32,
+    /// The pointer's weight on the glass: where the pointer is (window pixels, None when off the
+    /// dock); where the thick spot under it has got to and how fast it moves (a spring: it lags,
+    /// and wobbles when the pointer stops); how high the top edge swells (a spring too); how far
+    /// it is all shown (0..1); and when it last moved.
+    pub pointer: Option<(f32, f32)>,
+    pub warp_at: (f32, f32),
+    pub warp_v: (f32, f32),
+    pub swell: f32,
+    pub swell_v: f32,
+    pub weight_on: f32,
+    pub weight_t: f64,
+}
+
+/// A dock button: a pinned app, an open app, or both.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Item {
+    pub key: String,
+    pub name: String,
+    pub pin: Option<usize>,
+    pub entry: Option<usize>,
+    pub windows: Vec<isize>,
+    pub exe: Option<String>,
+    pub aumid: Option<String>,
+    pub icon_key: String,
+}
+
+impl App {
+    // ---------- Dock buttons ----------
+
+    /// Builds the buttons from the pins and the open windows. Returns true when they changed.
+    pub fn rebuild(&mut self) -> bool {
+        let mut items: Vec<Item> = Vec::new();
+        for (i, p) in self.pins.iter().enumerate() {
+            let entry = self.entries.iter().position(|e| p.app_id.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&e.app_id)) || (p.app_id.is_none() && p.exe.is_some() && e.exe == p.exe));
+            items.push(Item { key: format!("pin:{i}"), name: p.name.clone(), pin: Some(i), entry, windows: Vec::new(), exe: p.exe.clone(), aumid: p.app_id.clone(), icon_key: format!("pin:{}", Launch::of_pin(p).map(|l| l.describe()).unwrap_or_default()) });
+        }
+        // Sofa's windows belong to its own button, not to a button of their own.
+        self.sofa_windows = self.tracker.tasks.iter().filter(|t| self.sofa.is_some() && apps::is_sofa(&t.exe)).map(|t| t.hwnd).collect();
+        for t in self.tracker.tasks.iter().filter(|t| !self.sofa_windows.contains(&t.hwnd)) {
+            // Several pins can match one program's window (each with its own app ID): the best
+            // match wins, the window's own app ID first, then a pin that names only the program.
+            let rank = |it: &Item| -> Option<u8> {
+                match it.pin {
+                    Some(pi) => {
+                        let p = &self.pins[pi];
+                        if !apps::belongs(p.app_id.as_deref(), p.exe.as_deref(), t) {
+                            return None;
+                        }
+                        Some(match (p.app_id.as_deref(), t.aumid.as_deref()) {
+                            (Some(a), Some(w)) if a.eq_ignore_ascii_case(w) => 0,
+                            (None, _) => 1,
+                            (Some(a), _) if apps::path_like(a) => 1,
+                            _ => 2,
+                        })
+                    }
+                    None => (it.key == t.group()).then_some(0),
+                }
+            };
+            let owner = items.iter().enumerate().filter_map(|(i, it)| rank(it).map(|r| (r, i))).min().map(|(_, i)| i);
+            match owner {
+                Some(o) => items[o].windows.push(t.hwnd),
+                None => {
+                    let entry = self.entries.iter().position(|e| apps::belongs(Some(&e.app_id), e.exe.as_deref(), t));
+                    let name = entry.map(|e| self.entries[e].name.clone()).unwrap_or_else(|| if t.exe.is_empty() || self.qa { t.title.clone() } else { apps::program_name(&t.exe) });
+                    items.push(Item { key: t.group(), name, pin: None, entry, windows: vec![t.hwnd], exe: (!t.exe.is_empty()).then(|| t.exe.clone()), aumid: t.aumid.clone(), icon_key: t.group() });
+                }
+            }
+        }
+        for it in &items {
+            self.want_icon(it);
+        }
+        let changed = items != self.items;
+        let old = std::mem::replace(&mut self.items, items);
+        if changed {
+            self.follow_items(&old);
+        }
+        changed
+    }
+
+    /// The buttons changed: whatever was about one of them (a menu, previews, a press, where it
+    /// was drawn) stays with that app wherever it is now, and goes when the app is gone.
+    fn follow_items(&mut self, old: &[Item]) {
+        let was: Vec<&str> = old.iter().map(|it| it.icon_key.as_str()).collect();
+        let is: Vec<String> = self.items.iter().map(|it| it.icon_key.clone()).collect();
+        let is: Vec<&str> = is.iter().map(String::as_str).collect();
+        let at = |i: usize| logic::follow(&was, &is, i);
+        let spot = |s: Spot| match s {
+            Spot::Item(i) => at(i).map(Spot::Item),
+            s => Some(s),
+        };
+        self.hover = self.hover.and_then(|(b, s)| Some((b, spot(s)?)));
+        self.press = self.press.and_then(|(b, s, x)| Some((b, spot(s)?, x)));
+        self.drag = self.drag.and_then(at);
+        self.pad = self.pad.map(|s| spot(s).unwrap_or(Spot::Launcher));
+        for b in &mut self.bars {
+            b.hits = b.hits.iter().filter_map(|(s, r)| Some((spot(*s)?, *r))).collect();
+        }
+        let mut gone = false;
+        if let Some(MenuOn::Item(i)) = &mut self.menu_on {
+            match at(*i) {
+                Some(n) => *i = n,
+                None => gone = true,
+            }
+        }
+        if let Some(PopupKind::Previews { item, .. }) = &mut self.popup.kind {
+            match at(*item) {
+                Some(n) => *item = n,
+                None => gone = true,
+            }
+        }
+        if gone {
+            self.hide_popup();
+        }
+    }
+
+    /// Asks the `icons` thread for a button's icon if it has none yet.
+    fn want_icon(&mut self, it: &Item) {
+        if let Some(e) = it.entry.and_then(|e| self.entries.get(e))
+            && let Some(png) = &e.icon
+            && png.exists()
+        {
+            self.icon_files.insert(it.icon_key.clone(), IconState::Ready(png.clone()));
+            return;
+        }
+        if self.icon_files.contains_key(&it.icon_key) {
+            return;
+        }
+        let saved = apps::icon_file(&self.cache, &it.icon_key);
+        if saved.exists() {
+            self.icon_files.insert(it.icon_key.clone(), IconState::Ready(saved));
+            return;
+        }
+        let mut sources = Vec::new();
+        if let Some(pi) = it.pin {
+            let p = &self.pins[pi];
+            if let Some(l) = &p.link {
+                sources.push(IconSource::Shell(l.clone()));
+            }
+            if let Some(a) = &p.app_id {
+                sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
+            }
+        } else if let Some(a) = &it.aumid {
+            sources.push(IconSource::Shell(format!("shell:AppsFolder\\{a}")));
+        }
+        // QA's stand-ins are all glassbar.exe; the icon they were given is on the window.
+        if self.qa
+            && let Some(&w) = it.windows.first()
+        {
+            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+        }
+        if let Some(e) = &it.exe {
+            sources.push(IconSource::Exe(e.clone()));
+            sources.push(IconSource::Shell(e.clone()));
+        }
+        if let Some(&w) = it.windows.first() {
+            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+        }
+        self.icon_files.insert(it.icon_key.clone(), IconState::Pending);
+        self.icons.ask(&it.icon_key, sources);
+    }
+
+    /// Icons the `icons` thread saved.
+    pub fn icons_ready(&mut self) {
+        for (key, file) in self.icons.take() {
+            self.icon_files.insert(key, file.map_or(IconState::Failed, IconState::Ready));
+        }
+        self.dirty_bars();
+    }
+
+    pub fn icon_of(&self, key: &str) -> Option<&PathBuf> {
+        match self.icon_files.get(key) {
+            Some(IconState::Ready(p)) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The window of an item that is in front, if any.
+    pub fn active_window(&self, i: usize) -> Option<isize> {
+        self.items.get(i)?.windows.iter().copied().find(|w| *w == self.tracker.foreground)
+    }
+
+    pub fn flashing(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|it| it.windows.iter().any(|w| self.tracker.flashing.contains(w)))
+    }
+
+    /// Windows changed (the shell hook, a foreground or minimize event).
+    pub fn windows_changed(&mut self) {
+        let fg_before = self.tracker.foreground;
+        let changed = self.tracker.refresh();
+        if self.tracker.foreground != fg_before {
+            self.last_active.insert(self.tracker.foreground, now());
+        }
+        let rebuilt = self.rebuild();
+        if changed || rebuilt {
+            self.dirty_bars();
+            if let Some(PopupKind::Previews { item, .. }) = self.popup.kind.clone() {
+                self.show_previews(item);
+            }
+        }
+        self.check_covered();
+    }
+
+    pub fn dirty_bars(&mut self) {
+        for b in &mut self.bars {
+            b.dirty = true;
+        }
+    }
+
+    // ---------- Screens ----------
+
+    /// Whether the program in front covers a whole screen (a game, a video): the dock on that
+    /// screen steps aside until it does not.
+    pub fn check_covered(&mut self) {
+        // The window in front now (the tracker's may lag behind a game taking the screen).
+        // SAFETY: reads which window is in front.
+        let now_fg = unsafe { GetForegroundWindow() }.0 as isize;
+        let fg = if now_fg != 0 { now_fg } else { self.tracker.foreground };
+        // Full screen as Windows sees it too (a game, a presentation), as the taskbar does.
+        // (Not for Sofa, which Windows may also count as full screen: see covers_screen.)
+        let sofa = fg != 0 && crate::tasks::class_of(HWND(fg as *mut _)) == "SofaNative";
+        // Windows' own overlays (the input experience behind the emoji panel and the touch
+        // keyboard, Start, search) can be in front as a screen-sized window that shows nothing:
+        // Windows then reports full screen too, but no program is. The dock stays usable.
+        let overlay = fg != 0 && shell_overlay(HWND(fg as *mut _));
+        let busy = !self.qa && !sofa && !overlay && crate::platform::full_screen_busy();
+        // With "Show over full-screen windows", only a game (or a presentation) puts the dock
+        // away: a video or an app filling the screen keeps it, as if it were not full screen.
+        let over = self.store.flag("overFullScreen");
+        let full = fg != 0 && !self.qa && (busy || (covers_screen(HWND(fg as *mut _)) && !(over && !game_window(HWND(fg as *mut _)))));
+        let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        // A maximized program window in front, with the dock always shown: that screen's dock
+        // steps aside and the window gets the whole screen.
+        let always = !(self.store.flag("autoHide") && !self.qa);
+        let zoomed = if always && !full && fg != 0 && maximized_program(HWND(fg as *mut _), self.qa) { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        let mut edges = false;
+        for i in 0..self.bars.len() {
+            let maxed = zoomed == Some(self.bars[i].screen.handle);
+            if maxed != self.bars[i].maxed {
+                crate::log(&format!("dock {i} {}", if maxed { "steps aside for a maximized window" } else { "back: no maximized window in front" }));
+                let b = &mut self.bars[i];
+                b.maxed = maxed;
+                b.out = false;
+                if b.appbar {
+                    crate::reserve(b.hwnd, &b.screen, !maxed);
+                }
+                self.place_bar(i);
+            }
+            edges |= self.hides(i);
+        }
+        crate::watch_edge(self.main, edges);
+        for i in 0..self.bars.len() {
+            // A program that came forward may have put its topmost window over the edge strip.
+            if let Some(e) = self.bars[i].edge {
+                // SAFETY: restacks our own window without moving or activating it.
+                unsafe {
+                    let _ = SetWindowPos(e, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+                }
+            }
+            let covered = on == Some(self.bars[i].screen.handle);
+            if covered != self.bars[i].covered {
+                self.bars[i].covered = covered;
+                self.place_bar(i);
+            }
+        }
+    }
+
+    /// Whether a dock hides until the pointer brings it out: auto-hide, or a maximized window
+    /// in front on its screen.
+    pub fn hides(&self, i: usize) -> bool {
+        (self.store.flag("autoHide") && !self.qa) || self.bars.get(i).is_some_and(|b| b.maxed)
+    }
+
+    /// Whether any dock hides until the pointer brings it out.
+    pub fn any_hides(&self) -> bool {
+        (0..self.bars.len()).any(|i| self.hides(i))
+    }
+
+    /// Whether a dock should be up: always, or with auto-hide while the pointer brought it out,
+    /// the launcher is open, or a panel or menu of it is. The launcher, a panel or a menu bring
+    /// it up even over a full-screen program: they belong to it and would float alone.
+    fn bar_wanted(&self, i: usize) -> bool {
+        let auto = self.hides(i);
+        let b = &self.bars[i];
+        let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
+        let asked = self.launcher.open || panel || self.menu_on.is_some() || (i == 0 && self.pad.is_some());
+        asked || (!b.covered && (!auto || b.out))
+    }
+
+    /// Puts a dock where it belongs and shows or hides it. With auto-hide it slides up from the
+    /// bottom edge and back down (`slide_step`); otherwise it just shows.
+    pub fn place_bar(&mut self, i: usize) {
+        let auto = self.hides(i);
+        let show = self.bar_wanted(i);
+        let b = &mut self.bars[i];
+        if !auto || b.covered {
+            b.shown = if show { 1.0 } else { 0.0 };
+        }
+        let target = if show { 1.0 } else { 0.0 };
+        let moving = (b.shown - target).abs() > 0.001;
+        if moving || (b.shown > 0.0) != show {
+            crate::log(&format!("dock {i} {} (launcher {}, covered {}, out {})", if show { "up" } else { "down" }, self.launcher.open, b.covered, b.out));
+        }
+        let b = &self.bars[i];
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            if let Some(e) = b.edge {
+                // The strip that brings the dock out: the bottom edge under the dock only.
+                let a = b.screen.area;
+                let (ex, ew) = if b.w > 0 { (b.x, b.w) } else { (a.left + (a.right - a.left) / 3, (a.right - a.left) / 3) };
+                let _ = SetWindowPos(e, Some(HWND_TOPMOST), ex, a.bottom - 2, ew, 2, SWP_NOACTIVATE);
+                let _ = ShowWindow(e, if auto && !b.covered && !show { SW_SHOWNA } else { SW_HIDE });
+            }
+        }
+        self.bars[i].dirty = true;
+        if show && crate::watch_status(self.main) {
+            self.status_tick();
+        }
+        if moving {
+            crate::start_slide_timer(self.main);
+        }
+        self.move_bar(i);
+    }
+
+    /// Moves a dock window to where its slide has got to, showing or hiding it.
+    fn move_bar(&mut self, i: usize) {
+        let b = &mut self.bars[i];
+        let t = b.shown.clamp(0.0, 1.0);
+        // Ease out going up, ease in going down.
+        let e = 1.0 - (1.0 - t).powi(3);
+        let drop = ((1.0 - e) * (b.h as f32 + size::GAP * b.screen.scale + 4.0)).round() as i32;
+        b.slide_y = drop;
+        let visible = t > 0.0;
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            let flags = SWP_NOACTIVATE | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
+            let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - b.room, b.w, b.h + b.room, flags);
+        }
+        if !visible {
+            // A hidden dock costs nothing: no screen duplication kept open (it can also keep a
+            // full-screen game from going straight to the screen).
+            if self.bars[i].behind.take().is_some() {
+                crate::trim_soon(self.main);
+            }
+            let b = &mut self.bars[i];
+            b.behind_tried = -1e9;
+            b.rest_maps = None;
+            b.maps_for = None;
+            b.pointer = None;
+        }
+        if !visible {
+            // Down: the strip at the bottom edge brings it out again (it was hidden while up).
+            let auto = self.hides(i);
+            if let Some(e) = self.bars[i].edge
+                && auto
+                && !self.bars[i].covered
+            {
+                // SAFETY: shows our own window without activating it.
+                unsafe {
+                    let _ = ShowWindow(e, SW_SHOWNA);
+                }
+            }
+            // Its pop-up goes with it, unless the dock is about to slide up for that pop-up (a
+            // panel open while the docks were made again).
+            if self.popup.bar == i && self.popup.kind.is_some() && !self.bar_wanted(i) {
+                self.hide_popup();
+            }
+        }
+    }
+
+    /// One step of the docks' slides (about 150 ms each way). True while any still moves.
+    pub fn slide_step(&mut self) -> bool {
+        let t = now();
+        let mut moving = false;
+        for i in 0..self.bars.len() {
+            let target = if self.bar_wanted(i) { 1.0 } else { 0.0 };
+            let b = &mut self.bars[i];
+            let dt = ((t - b.slid_at) as f32).clamp(0.0, 40.0);
+            b.slid_at = t;
+            if b.shown == target {
+                continue;
+            }
+            let step = dt / 150.0;
+            b.shown = if target > b.shown { (b.shown + step).min(target) } else { (b.shown - step).max(target) };
+            // Ends exactly at its end: a dock left a hair above hidden stays a shown window just
+            // off the screen, over the strip at the bottom edge, and the pointer can't bring it out.
+            if (b.shown - target).abs() <= 0.001 {
+                b.shown = target;
+            }
+            moving |= b.shown != target;
+            self.move_bar(i);
+        }
+        moving
+    }
+
+    /// The pointer reached the bottom edge of an auto-hidden dock's screen.
+    pub fn bring_out(&mut self, i: usize) {
+        // (Over something full screen the pointer at the bottom belongs to it, as with the taskbar.)
+        if i < self.bars.len() && !self.bars[i].out && !self.bars[i].covered {
+            self.bars[i].out = true;
+            self.place_bar(i);
+        }
+    }
+
+    /// Auto-hide: puts docks away once the pointer is off them (and their pop-up).
+    pub fn put_away_check(&mut self) -> bool {
+        if !self.any_hides() || self.launcher.open {
+            return self.bars.iter().any(|b| b.out);
+        }
+        let mut p = POINT::default();
+        // SAFETY: reads the pointer position into a local.
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let mut any = false;
+        for i in 0..self.bars.len() {
+            let hides = self.hides(i);
+            let b = &self.bars[i];
+            if !b.out || !hides {
+                continue;
+            }
+            let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8;
+            let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
+            let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
+            if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || (i == 0 && self.pad.is_some()) {
+                any = true;
+                continue;
+            }
+            self.bars[i].out = false;
+            self.place_bar(i);
+        }
+        any
+    }
+
+    // ---------- Clicks on the dock ----------
+
+    /// The spot at window point (`x`, `y`) of a dock (its window has room above the dock).
+    pub fn spot_at(&self, bar: usize, x: f32, y: f32) -> Option<Spot> {
+        let b = self.bars.get(bar)?;
+        let y = y - b.room as f32;
+        b.hits.iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|(s, _)| *s)
+    }
+
+    /// The middle of a spot, on the screen (menus and tray icons open there).
+    pub fn spot_screen(&self, bar: usize, spot: Spot) -> (i32, i32) {
+        let Some(b) = self.bars.get(bar) else { return (0, 0) };
+        let r = b.hits.iter().find(|(s, _)| *s == spot).map_or(Rect::default(), |(_, r)| *r);
+        (b.x + (r.x + r.w / 2.0) as i32, b.y + r.y as i32)
+    }
+
+    /// A click on the dock. `shift`, `ctrl`: the keys held.
+    pub fn click(&mut self, bar: usize, spot: Spot, press: Press, middle: bool, shift: bool, ctrl: bool) {
+        crate::log(&format!("click {:?} {:?}{}", spot, press, if middle { " middle" } else { "" }));
+        // A second click on what opened a panel closes it; another status button turns the
+        // open control center to its own page in place.
+        let was = self.popup.kind.clone();
+        if press != Press::Right
+            && let Some(target) = self.page_of(spot)
+            && was.as_ref().is_some_and(PopupKind::page)
+            && was.as_ref() != Some(&target)
+        {
+            self.page_spot = Some(spot);
+            self.go_page(target);
+            self.dirty_bars();
+            return;
+        }
+        self.hide_popup();
+        match spot {
+            Spot::Launcher => match press {
+                Press::Right => self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x58)]),
+                _ => self.toggle_launcher(Some(bar)),
+            },
+            // A right click is the dock's menu alone.
+            Spot::TaskView if press == Press::Right => {}
+            Spot::Sofa if press == Press::Right => {}
+            Spot::TaskView => self.press_keys(&[VK_LWIN, VK_TAB]),
+            Spot::Sofa => {
+                // Sofa runs once: starting it again brings the running one forward.
+                if let Some(exe) = &self.sofa {
+                    apps::launch(&apps::Launch::Open(exe.to_string_lossy().into_owned()), false);
+                }
+            }
+            Spot::Item(i) => {
+                if press == Press::Right {
+                    self.item_menu(bar, i);
+                } else if middle || (shift && press == Press::Left) {
+                    self.open_new(i, ctrl && shift);
+                } else {
+                    self.activate_item(i);
+                }
+            }
+            Spot::Chevron => self.show_overflow(bar),
+            Spot::Tray(n) => {
+                let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
+                if let Some(icon) = icons.get(n) {
+                    let (x, y) = self.spot_screen(bar, spot);
+                    tray::click(icon, press, x, y);
+                }
+            }
+            Spot::Net | Spot::Volume | Spot::Battery | Spot::Media | Spot::Control => {
+                if press != Press::Right && !matches!(was, Some(k) if k.page()) {
+                    self.page_spot = Some(spot);
+                    // The network and the speaker open their own pages; the control center's
+                    // button, the battery and what is playing open the quick settings. The page
+                    // opens as itself: never a frame of the quick settings first.
+                    let kind = self.page_of(spot).unwrap_or(PopupKind::Control);
+                    self.open_panel(bar, kind, spot);
+                }
+            }
+            Spot::Clock => {
+                if press != Press::Right && !matches!(was, Some(PopupKind::Calendar { .. })) {
+                    self.open_panel(bar, PopupKind::Calendar { month: 0 }, spot);
+                }
+            }
+            Spot::MediaPlay => {
+                if press != Press::Right {
+                    self.media_command(crate::media::Cmd::Toggle);
+                }
+            }
+        }
+        if press == Press::Right && !matches!(spot, Spot::Item(_) | Spot::Tray(_) | Spot::Launcher) {
+            self.bar_menu(bar, spot);
+        }
+        self.dirty_bars();
+    }
+
+    pub(super) fn press_keys(&self, keys: &[VIRTUAL_KEY]) {
+        crate::log(&format!("action keys {:?}", keys.iter().map(|k| k.0).collect::<Vec<_>>()));
+        if !self.qa {
+            crate::platform::press(keys);
+        }
+    }
+
+    /// Shows the desktop (Win+D), from the corner of the screen.
+    pub fn show_desktop(&self) {
+        self.press_keys(&[VK_LWIN, VIRTUAL_KEY(0x44)]);
+    }
+
+    /// Left click on a button: start the app, bring its window forward, minimize it when it is
+    /// in front already, or go to its next window.
+    pub fn activate_item(&mut self, i: usize) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        if it.windows.is_empty() {
+            self.open_new(i, false);
+            return;
+        }
+        let fg = self.tracker.foreground;
+        if let Some(pos) = it.windows.iter().position(|w| *w == fg) {
+            if it.windows.len() == 1 {
+                crate::log(&format!("action minimize {}", it.name));
+                crate::tasks::minimize(fg);
+            } else {
+                let next = it.windows[(pos + 1) % it.windows.len()];
+                crate::log(&format!("action activate {} {}", it.name, (pos + 1) % it.windows.len()));
+                crate::tasks::activate(next);
+            }
+        } else {
+            // The window used last.
+            let w = it.windows.iter().copied().max_by(|a, b| self.last_active.get(a).unwrap_or(&0.0).total_cmp(self.last_active.get(b).unwrap_or(&0.0))).unwrap_or(it.windows[0]);
+            let n = it.windows.iter().position(|x| *x == w).unwrap_or(0);
+            crate::log(&format!("action activate {} {}", it.name, n));
+            crate::tasks::activate(w);
+        }
+        self.tracker.flashing.retain(|w| !it.windows.contains(w));
+    }
+
+    /// What starts a button's app again (a new window).
+    pub fn launch_of(&self, i: usize) -> Option<Launch> {
+        let it = self.items.get(i)?;
+        if let Some(p) = it.pin.and_then(|p| self.pins.get(p)) {
+            return Launch::of_pin(p);
+        }
+        if let Some(e) = it.entry.and_then(|e| self.entries.get(e)) {
+            return Some(Launch::AppId(e.app_id.clone()));
+        }
+        it.exe.clone().map(Launch::Open)
+    }
+
+    pub fn open_new(&mut self, i: usize, admin: bool) {
+        if let Some(l) = self.launch_of(i) {
+            apps::launch(&l, admin);
+        }
+    }
+
+    /// Pins a button's app, or unpins it.
+    pub fn toggle_pin(&mut self, i: usize) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        match it.pin {
+            Some(p) => {
+                crate::log(&format!("action unpin {}", it.name));
+                self.pins.remove(p);
+            }
+            None => {
+                crate::log(&format!("action pin {}", it.name));
+                let pin = match it.entry.and_then(|e| self.entries.get(e)) {
+                    Some(e) => Pin::from_entry(e),
+                    None => Pin { name: it.name.clone(), app_id: it.aumid.clone(), exe: it.exe.clone(), link: None },
+                };
+                self.pins.push(pin);
+            }
+        }
+        self.save_pins();
+        self.rebuild();
+        self.dirty_bars();
+    }
+
+    /// Moves a pinned button (dragging).
+    pub fn move_pin(&mut self, from: usize, to: usize) {
+        if from >= self.pins.len() || to >= self.pins.len() || from == to {
+            return;
+        }
+        let p = self.pins.remove(from);
+        self.pins.insert(to, p);
+        self.rebuild();
+        self.dirty_bars();
+    }
+
+    /// The pinned button under a point of the dock while dragging (the nearest one).
+    pub fn pin_slot_at(&self, bar: usize, x: f32) -> Option<usize> {
+        let b = self.bars.get(bar)?;
+        let mut best: Option<(f32, usize)> = None;
+        for (s, r) in &b.hits {
+            if let Spot::Item(i) = s
+                && let Some(p) = self.items.get(*i).and_then(|it| it.pin)
+            {
+                let d = (r.x + r.w / 2.0 - x).abs();
+                if best.is_none_or(|(bd, _)| d < bd) {
+                    best = Some((d, p));
+                }
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    pub fn close_item(&mut self, i: usize) {
+        if let Some(it) = self.items.get(i) {
+            crate::log(&format!("action close {} {}", it.name, it.windows.len()));
+            for w in &it.windows {
+                crate::tasks::close(*w);
+            }
+        }
+    }
+
+    pub fn wheel(&mut self, spot: Spot, delta: i32) {
+        if spot == Spot::Volume
+            && let Some(v) = status::nudge_volume(if delta > 0 { 2 } else { -2 })
+        {
+            self.status.volume = Some(v);
+            self.dirty_bars();
+        }
+    }
+
+    /// A controller button (`pad::…`). The PS or Guide button brings the first dock out with a
+    /// focus ring on its first button, or puts everything away; the d-pad moves the ring, ✕ / A
+    /// presses what it is on, ○ / B goes back. The launcher and the panels answer first.
+    pub fn pad_button(&mut self, b: u32) {
+        use crate::pad::*;
+        crate::log(&format!("pad {b}"));
+        if self.launcher.open {
+            match b {
+                UP => {
+                    self.launcher_key(0x26, false);
+                }
+                DOWN => {
+                    self.launcher_key(0x28, false);
+                }
+                A => {
+                    self.launcher_key(0x0D, false);
+                }
+                B => self.close_launcher(),
+                GUIDE => self.put_everything_away(),
+                _ => {}
+            }
+            return;
+        }
+        if self.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
+            match b {
+                B => {
+                    self.hide_popup();
+                    self.dirty_bars();
+                }
+                GUIDE => self.put_everything_away(),
+                _ => {}
+            }
+            return;
+        }
+        if b == GUIDE {
+            if self.pad.is_some() {
+                self.put_everything_away();
+                return;
+            }
+            // Over a game or anything else full screen the button belongs to it.
+            if self.bars.is_empty() || self.bars[0].covered {
+                return;
+            }
+            self.pad = self.pad_spots().first().copied();
+            self.bars[0].out = true;
+            self.place_bar(0);
+            self.dirty_bars();
+            return;
+        }
+        let Some(at) = self.pad else {
+            if b == MENU {
+                self.open_launcher(Some(0));
+            }
+            return;
+        };
+        match b {
+            LEFT | RIGHT => {
+                let spots = self.pad_spots();
+                let n = spots.iter().position(|s| *s == at).unwrap_or(0);
+                let n = if b == LEFT { n.saturating_sub(1) } else { (n + 1).min(spots.len().saturating_sub(1)) };
+                self.pad = spots.get(n).copied();
+                self.dirty_bars();
+            }
+            A => {
+                self.click(0, at, tray::Press::Left, false, false, false);
+                // An app opened or came forward: the dock's work is done. A panel or the launcher
+                // opened: the ring stays for when it closes.
+                let opened = self.launcher.open || self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
+                if !opened {
+                    self.put_everything_away();
+                }
+            }
+            B => self.put_everything_away(),
+            MENU => self.open_launcher(Some(0)),
+            _ => {}
+        }
+    }
+
+    /// The first dock's buttons, left to right: where the focus ring can go.
+    fn pad_spots(&self) -> Vec<Spot> {
+        let Some(b) = self.bars.first() else { return Vec::new() };
+        let mut hits: Vec<(Spot, Rect)> = b.hits.clone();
+        hits.sort_by(|a, b| a.1.x.total_cmp(&b.1.x));
+        hits.dedup_by_key(|h| h.0);
+        hits.into_iter().map(|(s, _)| s).collect()
+    }
+
+    pub(super) fn bar_under_pointer(&self) -> usize {
+        let mut p = POINT::default();
+        // SAFETY: reads the pointer position into a local.
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        self.bars.iter().position(|b| p.x >= b.screen.area.left && p.x < b.screen.area.right && p.y >= b.screen.area.top && p.y < b.screen.area.bottom).unwrap_or(0)
+    }
+}
+
+/// A program's maximized window with a title bar (not ours, not the desktop's, not hidden).
+/// A QA run counts only its stand-ins.
+fn maximized_program(h: HWND, qa: bool) -> bool {
+    if shell_overlay(h) {
+        return false;
+    }
+    let class = crate::tasks::class_of(h);
+    let ours = if qa { class != "GlassbarStandin" } else { class.starts_with("Glassbar") };
+    if ours || matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") {
+        return false;
+    }
+    // SAFETY: reads a window's state and style.
+    unsafe { (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0 && IsZoomed(h).as_bool() && IsWindowVisible(h).as_bool() }
+}
+
+/// Whether a window covers its whole screen (a full-screen game or video).
+/// A window that sits over the screen without being a program's: hidden or cloaked (DWM keeps
+/// it, but nothing of it shows), or an overlay of Windows' own shell (the input experience
+/// behind the emoji panel and touch keyboard, Start, search: system apps' CoreWindows). A
+/// Store game's CoreWindow is not one: it comes from elsewhere.
+pub(super) fn shell_overlay(h: HWND) -> bool {
+    // SAFETY: reads a window's state.
+    let visible = unsafe { IsWindowVisible(h) }.as_bool();
+    if !visible || crate::tasks::cloaked(h) {
+        return true;
+    }
+    if crate::tasks::class_of(h) != "Windows.UI.Core.CoreWindow" {
+        return false;
+    }
+    let mut pid = 0u32;
+    // SAFETY: writes the window's process ID into a local.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    crate::tasks::exe_of(pid).contains("\\windows\\systemapps\\")
+}
+
+/// Whether a full-screen window is a game's: one Windows' Game Bar knows, or a program from a
+/// game library's folder. (A Direct3D game that takes the screen for itself is found by
+/// `full_screen_busy` too.)
+fn game_window(h: HWND) -> bool {
+    const LIBRARIES: [&str; 8] = ["\\steamapps\\", "\\epic games\\", "\\xboxgames\\", "\\gog galaxy\\games\\", "\\riot games\\", "\\ea games\\", "\\ubisoft game launcher\\games\\", "\\battle.net\\"];
+    let mut pid = 0u32;
+    // SAFETY: writes the window's process ID into a local.
+    unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+    let exe = crate::tasks::exe_of(pid);
+    LIBRARIES.iter().any(|l| exe.contains(l)) || crate::platform::known_game(&exe)
+}
+
+fn covers_screen(h: HWND) -> bool {
+    if shell_overlay(h) {
+        return false;
+    }
+    let class = crate::tasks::class_of(h);
+    // Sofa fills the screen but is a home screen, not a game: the dock comes out over it.
+    if matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") || class.starts_with("Glassbar") {
+        return false;
+    }
+    // A maximized window with a title bar is not full screen, though it reaches past the
+    // screen's edges (by its borders) when nothing reserves the bottom (auto-hide): the dock
+    // still comes out over it. (Games maximize without one, and stay full screen.)
+    // SAFETY: reads a window's state and style.
+    let titled = unsafe { (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0 };
+    // SAFETY: reads a window's state.
+    if titled && unsafe { IsZoomed(h) }.as_bool() {
+        return false;
+    }
+    let mut r = RECT::default();
+    // SAFETY: reads into a local.
+    if unsafe { GetWindowRect(h, &mut r) }.is_err() {
+        return false;
+    }
+    glass::screen_of_window(h).is_some_and(|s| r.left <= s.area.left && r.top <= s.area.top && r.right >= s.area.right && r.bottom >= s.area.bottom)
+}

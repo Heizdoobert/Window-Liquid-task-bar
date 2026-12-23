@@ -1,0 +1,1062 @@
+//! What opens over the dock or the launcher: names and window previews, hidden tray icons, the
+//! panels (control center, calendar, power) and the menus with their commands.
+
+use super::*;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PopupSpot {
+    /// A menu's row (`menu_rows`).
+    Menu(usize),
+    /// The network page: a wired adapter's switch.
+    Wired(usize),
+    /// The network page: a Wi-Fi network.
+    Wlan(usize),
+    /// The dock page: a switch (`setting::…`).
+    Setting(u8),
+    /// The dock page: a web search engine (`WEB`, then off).
+    Engine(usize),
+    Window(usize),
+    Close(usize),
+    Tray(usize),
+    /// A button of the control center or the calendar (`tile::…`).
+    Tile(u8),
+    /// A slider of the control center (`slider::…`).
+    Slider(u8),
+    /// The calendar's previous (-1) or next (1) month.
+    Month(i32),
+    /// The sound page: an output to play the sound on.
+    Output(usize),
+    /// The sound page: an app's mute button.
+    AppMute(usize),
+    /// The power panel: lock, sign out, sleep, restart, shut down.
+    Power(usize),
+}
+
+/// The control center's and calendar's buttons.
+pub mod tile {
+    pub const WIFI: u8 = 0;
+    pub const BLUETOOTH: u8 = 1;
+    pub const MUTE: u8 = 2;
+    pub const CAPTURE: u8 = 3;
+    pub const SETTINGS: u8 = 4;
+    pub const POWER: u8 = 5;
+    pub const PREVIOUS: u8 = 7;
+    pub const PLAY: u8 = 8;
+    pub const NEXT: u8 = 9;
+    pub const NOTIFICATIONS: u8 = 10;
+    pub const TODAY: u8 = 11;
+    /// The dock and power pages' back arrow.
+    pub const BACK: u8 = 14;
+    /// The sound page's link to Settings' sound page.
+    pub const MORE_SOUND: u8 = 15;
+    /// The network page's link to Settings' network page.
+    pub const MORE_NETWORK: u8 = 21;
+    /// The dock page's link to Settings' taskbar page.
+    pub const MORE_TASKBAR: u8 = 22;
+    /// The network page's Wi-Fi switch.
+    pub const WIFI_SWITCH: u8 = 23;
+}
+
+/// The dock page's switches.
+pub mod setting {
+    pub const ALWAYS_SHOW: u8 = 0;
+    pub const ALL_DISPLAYS: u8 = 1;
+    pub const AUTOSTART: u8 = 2;
+    pub const OVER_FULL_SCREEN: u8 = 3;
+}
+
+pub mod slider {
+    pub const VOLUME: u8 = 0;
+    pub const BRIGHTNESS: u8 = 1;
+    /// The sound page's app sliders: `APP + n` for the n-th app.
+    pub const APP: u8 = 16;
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum PopupKind {
+    Label(String),
+    Previews { item: usize, windows: Vec<(isize, String)> },
+    Overflow,
+    /// Wi-Fi, Bluetooth, sound, brightness, what is playing, power.
+    Control,
+    /// The month (`month` months from this one), today's date and time.
+    Calendar { month: i32 },
+    /// The control center's second page: the outputs and each app's volume.
+    Sound,
+    /// Lock, sign out, sleep, restart, shut down: a page of the control center (`back`), or a
+    /// panel of its own over the launcher's power button.
+    Power { back: bool },
+    /// The control center's network page: wired adapters and Wi-Fi networks.
+    Network,
+    /// The control center's dock page: the dock's few settings.
+    Dock,
+    /// A menu (`App::menu`), drawn as glass like the panels.
+    Menu,
+}
+
+impl PopupKind {
+    /// A panel stays open until clicked off, not just pointed off.
+    pub fn sticky(&self) -> bool {
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
+    }
+    /// A page of the control center (it keeps its bottom edge when it changes size).
+    pub fn page(&self) -> bool {
+        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
+    }
+}
+
+pub struct Popup {
+    pub hwnd: HWND,
+    pub surface: Option<Surface>,
+    pub kind: Option<PopupKind>,
+    pub bar: usize,
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+    pub scale: f32,
+    pub hits: Vec<(PopupSpot, Rect)>,
+    pub hover: Option<PopupSpot>,
+    pub thumbs: Vec<isize>,
+    pub dirty: bool,
+    /// The slider being dragged.
+    pub slide: Option<u8>,
+}
+
+/// What a menu was opened on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MenuOn {
+    Item(usize),
+    Bar,
+    LauncherRow(usize),
+}
+
+/// Menu command numbers.
+pub mod cmd {
+    pub const OPEN_NEW: u32 = 1;
+    pub const PIN: u32 = 2;
+    pub const CLOSE: u32 = 3;
+    pub const ADMIN: u32 = 4;
+    pub const LOCATION: u32 = 5;
+    pub const TASK_MANAGER: u32 = 20;
+    pub const TASKBAR_SETTINGS: u32 = 21;
+    pub const AUTO_HIDE: u32 = 22;
+    pub const ALL_DISPLAYS: u32 = 23;
+    pub const AUTOSTART: u32 = 24;
+    pub const WEB_BING: u32 = 25;
+    pub const WEB_GOOGLE: u32 = 26;
+    pub const WEB_DDG: u32 = 27;
+    pub const WEB_OFF: u32 = 28;
+    pub const QUIT: u32 = 29;
+    /// The dock page of the control center.
+    pub const DOCK_SETTINGS: u32 = 30;
+    /// Show the dock over full-screen windows (videos, apps), not over games.
+    pub const OVER_FULL_SCREEN: u32 = 31;
+
+    pub const RECENT: u32 = 1000;
+}
+
+pub const WEB: [(u32, &str, &str); 3] = [
+    (cmd::WEB_BING, "Bing", "https://www.bing.com/search?q=%s"),
+    (cmd::WEB_GOOGLE, "Google", "https://www.google.com/search?q=%s"),
+    (cmd::WEB_DDG, "DuckDuckGo", "https://duckduckgo.com/?q=%s"),
+];
+
+/// A menu line: command (0: a separator), text, a check mark, and what is drawn before the text:
+/// a line icon, or a picture (an app's icon).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MenuLine {
+    pub cmd: u32,
+    pub text: String,
+    pub checked: bool,
+    pub icon: Option<&'static str>,
+    pub image: Option<PathBuf>,
+    /// An on/off setting: drawn with a switch (on: `checked`).
+    pub toggle: bool,
+}
+
+impl App {
+    // ---------- Menus ----------
+
+    pub(super) fn item_menu(&mut self, bar: usize, i: usize) {
+        let Some(it) = self.items.get(i).cloned() else { return };
+        let mut m = Vec::new();
+        self.recent_docs = recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
+        if !self.recent_docs.is_empty() {
+            m.push(line(0, "Recent"));
+            for (n, (name, _)) in self.recent_docs.iter().enumerate() {
+                m.push(with_icon(cmd::RECENT + n as u32, name, "file"));
+            }
+            m.push(sep());
+        }
+        if self.launch_of(i).is_some() {
+            let image = self.icon_of(&it.icon_key).cloned();
+            m.push(MenuLine { image, ..with_icon(cmd::OPEN_NEW, &it.name, "app") });
+            m.push(with_icon(cmd::ADMIN, "Run as administrator", "shield"));
+        }
+        if it.exe.is_some() {
+            m.push(with_icon(cmd::LOCATION, "Open file location", "folderOpen"));
+        }
+        m.push(if it.pin.is_some() { with_icon(cmd::PIN, "Unpin from dock", "pinOff") } else { with_icon(cmd::PIN, "Pin to dock", "pin") });
+        match it.windows.len() {
+            0 => {}
+            1 => m.extend([sep(), with_icon(cmd::CLOSE, "Close window", "close")]),
+            _ => m.extend([sep(), with_icon(cmd::CLOSE, "Close all windows", "close")]),
+        }
+        self.show_menu(bar, Spot::Item(i), m, MenuOn::Item(i));
+    }
+
+    pub(super) fn bar_menu(&mut self, bar: usize, spot: Spot) {
+        let m = vec![
+            with_icon(cmd::TASK_MANAGER, "Task Manager", "activity"),
+            sep(),
+            toggle(cmd::AUTO_HIDE, "Always show the dock", "dock", !self.store.flag("autoHide")),
+            with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
+            sep(),
+            with_icon(cmd::QUIT, "Quit Glassbar", "quit"),
+        ];
+        self.show_menu(bar, spot, m, MenuOn::Bar);
+    }
+
+    /// Shows a menu just above a dock spot.
+    fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
+        let (x, top) = self.spot_screen(bar, spot);
+        let top = self.bars.get(bar).map_or(top, |b| top.min(b.y + b.room));
+        let s = self.scale(bar);
+        self.popup.bar = bar;
+        self.open_menu(x, top, true, s, m, on);
+    }
+
+    /// Shows a menu: centred above (`above`) or hanging from the point (`x`, `y`) on the
+    /// screen, kept on that screen. It is glass like the panels, stays until a row is picked or
+    /// it is clicked off, and Start or a click on the dock puts it away.
+    pub fn open_menu(&mut self, x: i32, y: i32, above: bool, s: f32, m: Vec<MenuLine>, on: MenuOn) {
+        self.hide_popup();
+        self.menu = m;
+        self.menu_on = Some(on);
+        crate::log(&format!("menu {:?}", self.menu.iter().map(|l| l.text.as_str()).collect::<Vec<_>>()));
+        let kind = PopupKind::Menu;
+        let (w, h) = crate::view::popup_size(self, &kind, s);
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        let area = work_area_at(x, y);
+        let gap = (8.0 * s) as i32;
+        let (mut px, mut py) = if above { (x - w / 2, y - h - gap) } else { (x + 2, y + 2) };
+        if !above && py + h > area.bottom - gap {
+            py = y - h - 2;
+        }
+        px = logic::fit(px, area.left + gap, area.right - gap - w);
+        py = logic::fit(py, area.top + gap, area.bottom - gap - h);
+        self.popup.kind = Some(kind);
+        self.popup.scale = s;
+        self.popup.hover = None;
+        (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (px, py, w, h);
+        // Drawn before it shows: never a frame of the last pop-up's picture.
+        crate::draw_popup_now(self);
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), px, py, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        crate::start_panel_timer(self.main);
+    }
+
+    /// The menu's rows that can be picked, in order (keyboard moves through these).
+    fn menu_picks(&self) -> Vec<usize> {
+        self.menu.iter().enumerate().filter(|(_, l)| l.cmd != 0).map(|(n, _)| n).collect()
+    }
+
+    /// Keys while a menu is open over the launcher: up and down move, Enter picks, Esc closes.
+    pub(super) fn menu_key(&mut self, vk: u16) {
+        let picks = self.menu_picks();
+        let at = match self.popup.hover {
+            Some(PopupSpot::Menu(n)) => picks.iter().position(|p| *p == n),
+            _ => None,
+        };
+        match vk {
+            0x1B => self.hide_popup(),
+            0x0D => {
+                if let Some(n) = at.map(|a| picks[a]) {
+                    self.popup_click(PopupSpot::Menu(n), Press::Left);
+                }
+            }
+            0x26 | 0x28 | 0x09 if !picks.is_empty() => {
+                let next = match (at, vk) {
+                    (None, 0x26) => picks.len() - 1,
+                    (None, _) => 0,
+                    (Some(a), 0x26) => (a + picks.len() - 1) % picks.len(),
+                    (Some(a), _) => (a + 1) % picks.len(),
+                };
+                self.popup.hover = Some(PopupSpot::Menu(picks[next]));
+                self.popup.dirty = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// Runs a menu's command on what the menu was opened on.
+    pub fn run_command(&mut self, c: u32) {
+        // The glass menu goes first (a command may open a panel in its place).
+        if self.popup.kind == Some(PopupKind::Menu) {
+            let on = self.menu_on.take();
+            self.hide_popup();
+            self.menu_on = on;
+        }
+        let on = self.menu_on.take();
+        self.menu.clear();
+        crate::log(&format!("command {c} on {on:?}"));
+        match (on, c) {
+            (Some(MenuOn::Item(i)), cmd::OPEN_NEW) => self.open_new(i, false),
+            (Some(MenuOn::Item(i)), cmd::ADMIN) => self.open_new(i, true),
+            (Some(MenuOn::Item(i)), cmd::PIN) => self.toggle_pin(i),
+            (Some(MenuOn::Item(i)), cmd::CLOSE) => self.close_item(i),
+            (Some(MenuOn::Item(i)), cmd::LOCATION) => {
+                if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
+                    open_location(&exe);
+                }
+            }
+            (Some(MenuOn::Item(_)), n) if n >= cmd::RECENT => {
+                if let Some((_, path)) = self.recent_docs.get((n - cmd::RECENT) as usize).cloned() {
+                    apps::launch(&Launch::Open(path), false);
+                }
+            }
+            (Some(MenuOn::LauncherRow(r)), cmd::PIN) => {
+                if let Some(e) = self.launcher.rows.get(r).and_then(|f| f.entry) {
+                    let pin = Pin::from_entry(&self.entries[e]);
+                    match self.pins.iter().position(|p| p.app_id == pin.app_id) {
+                        Some(at) => {
+                            crate::log(&format!("action unpin {}", pin.name));
+                            self.pins.remove(at);
+                        }
+                        None => {
+                            crate::log(&format!("action pin {}", pin.name));
+                            self.pins.push(pin);
+                        }
+                    }
+                    self.save_pins();
+                    self.rebuild();
+                    self.dirty_bars();
+                }
+            }
+            (Some(MenuOn::LauncherRow(r)), cmd::ADMIN) => {
+                if let Some(f) = self.launcher.rows.get(r).cloned() {
+                    self.close_launcher();
+                    apps::launch(&f.launch, true);
+                }
+            }
+            (Some(MenuOn::LauncherRow(r)), cmd::LOCATION) => {
+                if let Some(exe) = self.launcher.rows.get(r).and_then(|f| f.entry).and_then(|e| self.entries[e].exe.clone()) {
+                    self.close_launcher();
+                    open_location(&exe);
+                }
+            }
+            (_, cmd::TASK_MANAGER) => {
+                apps::launch(&Launch::Open("taskmgr.exe".into()), false);
+            }
+            (_, cmd::TASKBAR_SETTINGS) => {
+                apps::launch(&Launch::Open("ms-settings:taskbar".into()), false);
+            }
+            (_, cmd::AUTO_HIDE) => {
+                let on = !self.store.flag("autoHide");
+                self.store.set("autoHide", Value::Bool(on));
+                self.store.flush();
+                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+            }
+            (_, cmd::OVER_FULL_SCREEN) => {
+                let on = !self.store.flag("overFullScreen");
+                self.store.set("overFullScreen", Value::Bool(on));
+                self.store.flush();
+                self.check_covered();
+            }
+            (_, cmd::ALL_DISPLAYS) => {
+                let on = !self.store.flag("allDisplays");
+                self.store.set("allDisplays", Value::Bool(on));
+                self.store.flush();
+                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+            }
+            (_, cmd::AUTOSTART) => {
+                let on = !self.store.flag("launchAtLogin");
+                self.store.set("launchAtLogin", Value::Bool(on));
+                self.store.flush();
+                if !self.qa {
+                    std::thread::spawn(move || crate::install::set_autostart(on));
+                }
+            }
+            (_, cmd::WEB_OFF) => {
+                self.store.set("webSearch", Value::from(""));
+                self.store.flush();
+            }
+            (_, n) if WEB.iter().any(|(c, _, _)| *c == n) => {
+                if let Some((_, _, url)) = WEB.iter().find(|(c, _, _)| *c == n) {
+                    self.store.set("webSearch", Value::from(*url));
+                    self.store.flush();
+                }
+            }
+            (_, cmd::DOCK_SETTINGS) => {
+                let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
+                self.page_spot = Some(Spot::Control);
+                self.open_panel(bar, PopupKind::Dock, Spot::Control);
+            }
+            (_, cmd::QUIT) => {
+                self.quit = true;
+            }
+            _ => {}
+        }
+        self.dirty_bars();
+    }
+
+    // ---------- Pop-ups ----------
+
+    /// The pointer rested on a dock spot: its windows' previews, or its name.
+    pub fn hover_popup(&mut self, bar: usize, spot: Spot) {
+        if self.drag.is_some() || self.launcher.open {
+            return;
+        }
+        if self.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky()) {
+            return;
+        }
+        match spot {
+            Spot::Item(i) => {
+                if self.items.get(i).is_some_and(|it| !it.windows.is_empty()) {
+                    self.popup.bar = bar;
+                    self.show_previews(i);
+                } else if let Some(it) = self.items.get(i) {
+                    let name = it.name.clone();
+                    self.show_label(bar, spot, name);
+                }
+            }
+            Spot::Launcher => self.show_label(bar, spot, "Start".into()),
+            Spot::TaskView => self.show_label(bar, spot, "Task view".into()),
+            Spot::Sofa => self.show_label(bar, spot, "Sofa".into()),
+            Spot::Control => self.show_label(bar, spot, "Quick settings".into()),
+            Spot::Chevron => self.show_label(bar, spot, "Show hidden icons".into()),
+            Spot::Tray(n) => {
+                let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
+                if let Some(icon) = icons.get(n) {
+                    let (x, y) = self.spot_screen(bar, spot);
+                    tray::hover(icon, true, x, y);
+                    if icon.show_tip && !icon.tip.is_empty() {
+                        self.show_label(bar, spot, icon.tip.clone());
+                    }
+                }
+            }
+            Spot::Net | Spot::Volume | Spot::Battery => {
+                let tip = self.status.tip();
+                self.show_label(bar, spot, tip);
+            }
+            Spot::Clock => {
+                let tip = long_date();
+                self.show_label(bar, spot, tip);
+            }
+            Spot::Media => {
+                if let Some(p) = &self.playing {
+                    let tip = if p.artist.is_empty() { p.title.clone() } else { format!("{} · {}", p.title, p.artist) };
+                    self.show_label(bar, spot, tip);
+                }
+            }
+            Spot::MediaPlay => {
+                let tip = if self.playing.as_ref().is_some_and(|p| p.playing) { "Pause" } else { "Play" };
+                self.show_label(bar, spot, tip.into());
+            }
+        }
+    }
+
+    // ---------- Panels: the control center and the calendar ----------
+
+    /// Opens a panel above a dock spot. It stays until clicked off (`T_PANEL` in main).
+    pub fn open_panel(&mut self, bar: usize, kind: PopupKind, spot: Spot) {
+        self.load_page(&kind);
+        crate::log(&format!("panel {kind:?}"));
+        self.popup.bar = bar;
+        self.set_popup(Some(kind), Some(spot));
+        crate::start_panel_timer(self.main);
+    }
+
+    pub fn media_command(&mut self, c: crate::media::Cmd) {
+        let name = match c {
+            crate::media::Cmd::Toggle => "toggle",
+            crate::media::Cmd::Next => "next",
+            crate::media::Cmd::Previous => "previous",
+            _ => "refresh",
+        };
+        crate::log(&format!("action media {name}"));
+        if self.qa {
+            if let Some(p) = self.playing.as_mut()
+                && name == "toggle"
+            {
+                p.playing = !p.playing;
+            }
+        } else {
+            self.media.send(c);
+        }
+        self.dirty_bars();
+        self.popup.dirty = true;
+    }
+
+    /// What is playing changed (the `media` thread).
+    pub fn media_changed(&mut self) {
+        let now = self.media.snapshot();
+        if now != self.playing {
+            self.playing = now;
+            self.dirty_bars();
+            self.popup.dirty = true;
+            self.fit_panel();
+        }
+    }
+
+    /// The radios, network name or brightness changed (`controls`).
+    pub fn controls_changed(&mut self) {
+        let c = crate::controls::snapshot();
+        if c != self.controls {
+            self.controls = c;
+            self.popup.dirty = true;
+            self.fit_panel();
+        }
+    }
+
+    /// The control center grows or shrinks (brightness found, a track started), keeping its
+    /// bottom edge where it is.
+    fn fit_panel(&mut self) {
+        let Some(kind) = self.popup.kind.clone().filter(PopupKind::page) else { return };
+        let (w, h) = crate::view::popup_size(self, &kind, self.popup.scale);
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        if (w, h) == (self.popup.w, self.popup.h) {
+            return;
+        }
+        self.popup.y += self.popup.h - h;
+        (self.popup.w, self.popup.h) = (w, h);
+        // The new page drawn at its size first, then the window moved: no stretched frame.
+        crate::draw_popup_now(self);
+        // SAFETY: moves our own window without activating it.
+        unsafe {
+            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+
+    /// A slider moved to `frac` (0 to 1) of its width.
+    pub fn slide(&mut self, which: u8, frac: f32) {
+        let v = (frac.clamp(0.0, 1.0) * 100.0).round() as u32;
+        match which {
+            slider::VOLUME => {
+                if let Some(now) = status::set_volume(v) {
+                    self.status.volume = Some(now);
+                }
+                self.dirty_bars();
+            }
+            n if n >= slider::APP => {
+                let Some(a) = self.mixer.apps.get_mut((n - slider::APP) as usize) else { return };
+                if self.qa {
+                    crate::log(&format!("action app-volume {} {v}", a.name));
+                } else {
+                    crate::mixer::set_app_volume(&a.key, v);
+                }
+                a.volume = v;
+                if v > 0 {
+                    a.muted = false;
+                }
+            }
+            _ => {
+                crate::controls::set_brightness(v, self.main.0 as isize);
+                self.controls.brightness = Some(v);
+            }
+        }
+        self.popup.dirty = true;
+    }
+
+    fn panel_tile(&mut self, t: u8) {
+        let main = self.main.0 as isize;
+        match t {
+            tile::WIFI => {
+                if let Some(on) = self.controls.wifi {
+                    crate::controls::set_radio(crate::controls::Radio::Wifi, !on, main);
+                } else {
+                    status::open("ms-settings:network");
+                }
+            }
+            tile::BLUETOOTH => {
+                if let Some(on) = self.controls.bluetooth {
+                    crate::controls::set_radio(crate::controls::Radio::Bluetooth, !on, main);
+                }
+            }
+            tile::WIFI_SWITCH => {
+                if let Some(on) = self.controls.wifi {
+                    crate::controls::set_radio(crate::controls::Radio::Wifi, !on, main);
+                }
+            }
+            tile::MORE_NETWORK => {
+                self.hide_popup();
+                status::open("ms-settings:network");
+            }
+            tile::MORE_TASKBAR => {
+                self.hide_popup();
+                status::open("ms-settings:taskbar");
+            }
+            // Back from the dock or power page.
+            tile::BACK => self.go_page(PopupKind::Control),
+            tile::MORE_SOUND => {
+                self.hide_popup();
+                status::open("ms-settings:sound");
+            }
+            tile::MUTE => {
+                if let Some(v) = status::toggle_mute(self.status.volume) {
+                    self.status.volume = Some(v);
+                }
+                self.dirty_bars();
+            }
+            tile::CAPTURE => {
+                self.hide_popup();
+                // Win+Shift+S: Windows' own screen capture.
+                self.press_keys(&[VK_LWIN, VK_SHIFT, VIRTUAL_KEY(0x53)]);
+            }
+            tile::SETTINGS => {
+                self.hide_popup();
+                status::open("ms-settings:");
+            }
+            tile::POWER => {
+                crate::log("panel Power");
+                self.popup.kind = Some(PopupKind::Power { back: true });
+                self.popup.hover = None;
+                self.fit_panel();
+            }
+            tile::PREVIOUS => self.media_command(crate::media::Cmd::Previous),
+            tile::PLAY => self.media_command(crate::media::Cmd::Toggle),
+            tile::NEXT => self.media_command(crate::media::Cmd::Next),
+            tile::NOTIFICATIONS => {
+                self.hide_popup();
+                status::open_notifications();
+            }
+            tile::TODAY => {
+                if let Some(PopupKind::Calendar { .. }) = self.popup.kind {
+                    self.popup.kind = Some(PopupKind::Calendar { month: 0 });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The control center's page a dock button opens.
+    pub(super) fn page_of(&self, spot: Spot) -> Option<PopupKind> {
+        match spot {
+            Spot::Net => Some(PopupKind::Network),
+            Spot::Volume => Some(PopupKind::Sound),
+            Spot::Battery | Spot::Media | Spot::Control => Some(PopupKind::Control),
+            _ => None,
+        }
+    }
+
+    /// Turns the open control center to one of its pages, its data read first. The panel keeps
+    /// its bottom edge where it is.
+    pub(super) fn go_page(&mut self, kind: PopupKind) {
+        self.load_page(&kind);
+        crate::log(&format!("panel {kind:?}"));
+        self.popup.kind = Some(kind);
+        self.popup.hover = None;
+        self.fit_panel();
+        self.popup.dirty = true;
+    }
+
+    /// Reads what a page shows before it is drawn: the radios and the network name (quick
+    /// settings, network page), the adapters and Wi-Fi networks, or the sound outputs and apps.
+    /// What the threads find later redraws it (`controls_changed`).
+    fn load_page(&mut self, kind: &PopupKind) {
+        match kind {
+            PopupKind::Control | PopupKind::Network => {
+                crate::controls::refresh(self.main.0 as isize);
+                if *kind == PopupKind::Network {
+                    crate::controls::refresh_network(self.main.0 as isize);
+                } else {
+                    self.status_tick();
+                }
+                self.controls = crate::controls::snapshot();
+            }
+            PopupKind::Sound => {
+                self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
+                self.mixer_at = std::time::Instant::now();
+                self.want_mixer_icons();
+            }
+            _ => {}
+        }
+    }
+
+    /// The dock page's switches.
+    fn dock_setting(&mut self, n: u8) {
+        let c = match n {
+            setting::ALWAYS_SHOW => cmd::AUTO_HIDE,
+            setting::ALL_DISPLAYS => cmd::ALL_DISPLAYS,
+            setting::OVER_FULL_SCREEN => cmd::OVER_FULL_SCREEN,
+            _ => cmd::AUTOSTART,
+        };
+        crate::log(&format!("action dock-setting {n}"));
+        // The same as the dock's menu, without closing the page.
+        let kind = self.popup.kind.clone();
+        self.menu_on = Some(MenuOn::Bar);
+        self.run_command(c);
+        self.popup.kind = kind;
+        self.popup.dirty = true;
+    }
+
+    /// The network page: a wired adapter's switch (Windows asks for consent).
+    fn network_wired(&mut self, n: usize) {
+        let Some(w) = self.controls.wired.get(n).cloned() else { return };
+        crate::controls::set_wired(&w.name, !w.enabled, self.main.0 as isize);
+        self.controls = crate::controls::snapshot();
+    }
+
+    /// The network page: a Wi-Fi network picked. A saved one is joined here; a new one needs
+    /// its password typed in Settings.
+    fn network_wlan(&mut self, n: usize) {
+        let Some(net) = self.controls.wlans.get(n).cloned() else { return };
+        if net.connected {
+            return;
+        }
+        if net.saved || !net.secure {
+            crate::controls::join_wlan(&net, self.main.0 as isize);
+            self.controls = crate::controls::snapshot();
+        } else {
+            self.hide_popup();
+            status::open("ms-settings:network-wifi");
+        }
+    }
+
+    /// While the sound page is open: outputs and apps that came, went or changed elsewhere
+    /// (read every half second, drawn only when something changed).
+    pub fn sound_tick(&mut self) {
+        if self.qa || self.popup.kind != Some(PopupKind::Sound) || self.popup.slide.is_some() || self.mixer_at.elapsed() < std::time::Duration::from_millis(500) {
+            return;
+        }
+        self.mixer_at = std::time::Instant::now();
+        let now = crate::mixer::Mixer::read();
+        if now != self.mixer {
+            self.mixer = now;
+            self.want_mixer_icons();
+            self.popup.dirty = true;
+            self.fit_panel();
+        }
+    }
+
+    /// The icons of the programs on the sound page, through the `icons` thread.
+    fn want_mixer_icons(&mut self) {
+        let exes: Vec<String> = self.mixer.apps.iter().filter_map(|a| a.exe.clone()).collect();
+        for exe in exes {
+            let key = format!("sound:{exe}");
+            if self.icon_files.contains_key(&key) {
+                continue;
+            }
+            let saved = apps::icon_file(&self.cache, &key);
+            if saved.exists() {
+                self.icon_files.insert(key, IconState::Ready(saved));
+                continue;
+            }
+            self.icon_files.insert(key.clone(), IconState::Pending);
+            self.icons.ask(&key, vec![IconSource::Exe(exe.clone()), IconSource::Shell(exe)]);
+        }
+    }
+
+    fn show_label(&mut self, bar: usize, spot: Spot, text: String) {
+        self.popup.bar = bar;
+        self.set_popup(Some(PopupKind::Label(text)), Some(spot));
+    }
+
+    pub fn show_previews(&mut self, i: usize) {
+        let Some(it) = self.items.get(i) else { return };
+        if it.windows.is_empty() {
+            self.hide_popup();
+            return;
+        }
+        let windows: Vec<(isize, String)> = it.windows.iter().map(|w| (*w, self.tracker.tasks.iter().find(|t| t.hwnd == *w).map(|t| t.title.clone()).unwrap_or_default())).collect();
+        let bar = self.popup.bar;
+        self.set_popup(Some(PopupKind::Previews { item: i, windows }), Some(Spot::Item(i)));
+        let _ = bar;
+    }
+
+    pub(super) fn show_overflow(&mut self, bar: usize) {
+        if self.popup.kind == Some(PopupKind::Overflow) {
+            self.hide_popup();
+            return;
+        }
+        tray::refresh_promoted();
+        self.tray = tray::icons();
+        self.dirty_bars();
+        self.popup.bar = bar;
+        self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
+    }
+
+    /// Sizes and places the pop-up above `spot`, then shows it (drawing happens in `view`).
+    pub(super) fn set_popup(&mut self, kind: Option<PopupKind>, spot: Option<Spot>) {
+        let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
+        let s = self.scale(bar);
+        let Some(kind) = kind else {
+            self.hide_popup();
+            return;
+        };
+        let (w, h) = crate::view::popup_size(self, &kind, s);
+        let (cx, top) = match spot {
+            Some(sp) => {
+                let (x, y) = self.spot_screen(bar, sp);
+                (x, y)
+            }
+            None => (0, 0),
+        };
+        let Some(b) = self.bars.get(bar) else { return };
+        let area = b.screen.area;
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        let x = logic::fit(cx - w / 2, area.left + 8, area.right - 8 - w);
+        let top = if top == 0 { b.y } else { b.y.min(top) };
+        let y = top - h - (10.0 * s) as i32;
+        let same = self.popup.kind.as_ref() == Some(&kind) && (self.popup.x, self.popup.y, self.popup.w, self.popup.h) == (x, y, w, h);
+        self.popup.kind = Some(kind);
+        self.popup.scale = s;
+        if !same {
+            self.popup.x = x;
+            self.popup.y = y;
+            self.popup.w = w;
+            self.popup.h = h;
+            self.popup.hover = None;
+            // Drawn before it shows or moves: never a frame of the last pop-up's picture.
+            crate::draw_popup_now(self);
+            // SAFETY: moves and shows our own window without activating it.
+            unsafe {
+                let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+        } else {
+            self.popup.dirty = true;
+        }
+        crate::start_leave_timer(self.main);
+    }
+
+    pub fn hide_popup(&mut self) {
+        if self.popup.kind.is_none() {
+            return;
+        }
+        if let (Some((bar, Spot::Tray(n))), false) = (self.hover, self.qa) {
+            let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
+            if let Some(icon) = icons.get(n) {
+                let (x, y) = self.spot_screen(bar, Spot::Tray(n));
+                tray::hover(icon, false, x, y);
+            }
+        }
+        if self.popup.kind == Some(PopupKind::Menu) {
+            self.menu.clear();
+            self.menu_on = None;
+        }
+        self.popup.kind = None;
+        self.popup.hover = None;
+        crate::view::drop_thumbnails(&mut self.popup);
+        if self.any_hides() {
+            crate::autohide_soon(self.main);
+        }
+        // SAFETY: hides our own window.
+        unsafe {
+            let _ = ShowWindow(self.popup.hwnd, SW_HIDE);
+        }
+    }
+
+    /// A click in the pop-up.
+    pub fn popup_click(&mut self, spot: PopupSpot, press: Press) {
+        crate::log(&format!("popup click {spot:?} {press:?}"));
+        match (self.popup.kind.clone(), spot) {
+            (Some(PopupKind::Menu), PopupSpot::Menu(n)) => {
+                if let Some(c) = self.menu.get(n).map(|l| l.cmd).filter(|c| *c != 0) {
+                    self.run_command(c);
+                }
+                return;
+            }
+            (Some(PopupKind::Network), PopupSpot::Wired(n)) => self.network_wired(n),
+            (Some(PopupKind::Network), PopupSpot::Wlan(n)) => self.network_wlan(n),
+            (Some(PopupKind::Dock), PopupSpot::Setting(n)) => self.dock_setting(n),
+            (Some(PopupKind::Dock), PopupSpot::Engine(n)) => {
+                let url = WEB.get(n).map_or("", |(_, _, u)| *u);
+                crate::log(&format!("action web-search {}", WEB.get(n).map_or("off", |(_, name, _)| *name)));
+                self.store.set("webSearch", Value::from(url));
+                self.store.flush();
+            }
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Window(n)) => {
+                if let Some((w, _)) = windows.get(n) {
+                    crate::log(&format!("action activate-window {n}"));
+                    crate::tasks::activate(*w);
+                    self.hide_popup();
+                }
+            }
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Close(n)) => {
+                if let Some((w, _)) = windows.get(n) {
+                    crate::log(&format!("action close-window {n}"));
+                    crate::tasks::close(*w);
+                }
+            }
+            (Some(PopupKind::Overflow), PopupSpot::Tray(n)) => {
+                let hidden: Vec<tray::Icon> = self.tray.iter().filter(|t| !t.promoted).cloned().collect();
+                if let Some(icon) = hidden.get(n) {
+                    let r = self.popup.hits.iter().find(|(s, _)| *s == spot).map_or(Rect::default(), |(_, r)| *r);
+                    let (x, y) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + (r.y + r.h / 2.0) as i32);
+                    tray::click(icon, press, x, y);
+                    self.hide_popup();
+                }
+            }
+            (Some(_), PopupSpot::Tile(t)) => self.panel_tile(t),
+            (Some(PopupKind::Calendar { month }), PopupSpot::Month(d)) => {
+                self.popup.kind = Some(PopupKind::Calendar { month: month + d });
+            }
+            (Some(PopupKind::Sound), PopupSpot::Output(n)) => {
+                if let Some(o) = self.mixer.outputs.get(n).cloned()
+                    && self.mixer.default.as_deref() != Some(&o.id)
+                {
+                    crate::log(&format!("action output {}", o.name));
+                    if self.qa {
+                        self.mixer.default = Some(o.id);
+                    } else {
+                        crate::mixer::set_output(&o.id);
+                        self.mixer_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
+                        self.sound_tick();
+                        self.status_tick();
+                    }
+                }
+            }
+            (Some(PopupKind::Power { .. }), PopupSpot::Power(n)) => {
+                use crate::platform::Power;
+                if let Some(p) = [Power::Lock, Power::SignOut, Power::Sleep, Power::Restart, Power::ShutDown].get(n).copied() {
+                    self.put_everything_away();
+                    crate::platform::power(p);
+                }
+            }
+            (Some(PopupKind::Sound), PopupSpot::AppMute(n)) => {
+                if let Some(a) = self.mixer.apps.get_mut(n) {
+                    a.muted = !a.muted;
+                    crate::log(&format!("action app-mute {} {}", a.name, if a.muted { "on" } else { "off" }));
+                    if !self.qa {
+                        crate::mixer::set_app_mute(&a.key, a.muted);
+                    }
+                }
+            }
+            _ => {}
+        }
+        self.popup.dirty = true;
+    }
+
+    /// Whether the pointer is off the dock it belongs to and off the pop-up.
+    pub fn pointer_left(&self) -> bool {
+        let mut p = POINT::default();
+        // SAFETY: reads the pointer position into a local.
+        unsafe {
+            let _ = GetCursorPos(&mut p);
+        }
+        let inside = |x: i32, y: i32, w: i32, h: i32, m: i32| p.x >= x - m && p.x < x + w + m && p.y >= y - m && p.y < y + h + m;
+        let on_popup = inside(self.popup.x, self.popup.y, self.popup.w, self.popup.h + 14, 0);
+        let on_bar = self.bars.get(self.popup.bar).is_some_and(|b| inside(b.x, b.y, b.w, b.h, 0));
+        !on_popup && !on_bar
+    }
+
+    pub fn launcher_menu(&mut self, r: usize, x: i32, y: i32) {
+        let Some(f) = self.launcher.rows.get(r).cloned() else { return };
+        let mut m = vec![with_icon(cmd::ADMIN, "Run as administrator", "shield")];
+        if let Some(e) = f.entry {
+            let pinned = self.pins.iter().any(|p| p.app_id.as_deref() == Some(self.entries[e].app_id.as_str()));
+            m.insert(0, if pinned { with_icon(cmd::PIN, "Unpin from dock", "pinOff") } else { with_icon(cmd::PIN, "Pin to dock", "pin") });
+            if self.entries[e].exe.is_some() {
+                m.push(with_icon(cmd::LOCATION, "Open file location", "folderOpen"));
+            }
+        }
+        let s = self.launcher.scale;
+        self.open_menu(x, y, false, s, m, MenuOn::LauncherRow(r));
+    }
+
+    /// The launcher's power button: the power panel just above it, its right edge on the
+    /// button's (`x`, `y`: the button's top right corner on the screen).
+    pub fn power_menu(&mut self, x: i32, y: i32) {
+        if self.popup.kind == Some(PopupKind::Power { back: false }) {
+            self.hide_popup();
+            return;
+        }
+        let s = self.launcher.scale;
+        let kind = PopupKind::Power { back: false };
+        let (w, h) = crate::view::popup_size(self, &kind, s);
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        crate::log("panel Power");
+        self.popup.kind = Some(kind);
+        self.popup.scale = s;
+        self.popup.hover = None;
+        (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (x - w, y - h - (8.0 * s) as i32, w, h);
+        crate::draw_popup_now(self);
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+        crate::start_panel_timer(self.main);
+    }
+}
+
+fn line(cmd: u32, text: &str) -> MenuLine {
+    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false }
+}
+
+fn with_icon(cmd: u32, text: &str, icon: &'static str) -> MenuLine {
+    MenuLine { icon: Some(icon), ..line(cmd, text) }
+}
+
+fn toggle(cmd: u32, text: &str, icon: &'static str, on: bool) -> MenuLine {
+    MenuLine { checked: on, toggle: true, ..with_icon(cmd, text, icon) }
+}
+
+fn sep() -> MenuLine {
+    line(0, "")
+}
+
+/// The full date, as Windows writes it for this user ("Tuesday, December 15, 2026").
+fn long_date() -> String {
+    use windows::Win32::Globalization::{DATE_LONGDATE, GetDateFormatEx};
+    let mut d = [0u16; 128];
+    // SAFETY: writes into a local buffer of the given size.
+    let n = unsafe { GetDateFormatEx(None, DATE_LONGDATE, None, None, Some(&mut d), None) };
+    String::from_utf16_lossy(&d[..(n.max(1) - 1) as usize])
+}
+
+/// Opens Explorer with a program's file selected.
+fn open_location(exe: &str) {
+    crate::log(&format!("action location {exe}"));
+    if !crate::qa() {
+        crate::platform::shell("explorer.exe", Some(&format!("/select,\"{exe}\"")), false);
+    }
+}
+
+/// The files an app opened lately (its jump list's Recent), as (name, path).
+fn recent_documents(app_id: Option<&str>) -> Vec<(String, String)> {
+    use windows::Win32::System::Com::*;
+    use windows::Win32::UI::Shell::Common::IObjectArray;
+    use windows::Win32::UI::Shell::*;
+    let Some(id) = app_id else { return Vec::new() };
+    if crate::qa() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    // SAFETY: COM objects created and released here; strings copied before they are freed.
+    unsafe {
+        let Ok(lists) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { return out };
+        if lists.SetAppID(&windows::core::HSTRING::from(id)).is_err() {
+            return out;
+        }
+        let Ok(arr) = lists.GetList::<IObjectArray>(ADLT_RECENT, 8) else { return out };
+        let n = arr.GetCount().unwrap_or(0);
+        for i in 0..n {
+            let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
+            let text = |k: SIGDN| -> Option<String> {
+                let p = item.GetDisplayName(k).ok()?;
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            };
+            if let (Some(name), Some(path)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_DESKTOPABSOLUTEPARSING)) {
+                out.push((name, path));
+            }
+        }
+    }
+    out
+}
+
+/// The work area (the screen less app bars) of the screen a point is on.
+fn work_area_at(x: i32, y: i32) -> RECT {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint};
+    let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+    // SAFETY: fills a local struct of the size it is given.
+    unsafe {
+        let m = MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST);
+        let _ = GetMonitorInfoW(m, &mut info);
+    }
+    info.rcWork
+}
