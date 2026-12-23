@@ -237,6 +237,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
 - Người dùng báo click trên dock bị trễ khi chạy `--qa`. Chưa đo; nghi do `view::step_weight` vẽ lại liên tục, chưa xác nhận.
+- Menu overflow của tray chỉ được tính lại kích thước, hoặc đóng, khi tray đổi. Nếu app, media hay trạng thái đổi lúc menu đang mở, danh sách có thể lệch với menu cho đến lần tray đổi kế tiếp. Suy từ code, chưa chạy để xác nhận.
 
 ## 8. Checklist Windows 11, theo ưu tiên
 
