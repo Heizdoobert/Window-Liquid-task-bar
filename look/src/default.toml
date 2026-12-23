@@ -21,6 +21,7 @@ margin_floating = 6
 margin_docked = 0
 button_gap = 4
 zone_gap = 12
+end_art = "none" # pixel art at both ends of the dock: "none" or "homestead"
 
 [radius]
 bar = 16

@@ -1,6 +1,7 @@
 //! Platform-free visual logic for `liquid-taskbar`. Lengths in the theme are DIPs; pictures
 //! and maps are made in physical pixels.
 
+pub mod decor;
 pub mod glass;
 pub mod mode;
 pub mod motion;

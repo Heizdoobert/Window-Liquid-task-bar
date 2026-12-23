@@ -523,6 +523,10 @@ Mark; Main-Post $M.Click $Spot.MediaPlay $Press.Left 300
 Check 'C12 the dock''s play button plays and pauses' (Logged 'action media toggle')
 Mark; Main-Post $M.Wheel $Spot.Volume 120
 Check 'B3 the wheel over volume changes it' (Logged 'action volume \+')
+Mark; Main-Post $M.Wheel $Spot.Media 120
+Check 'B15 the wheel up over what is playing turns that app up' ((Logged 'action app-volume Spotify \+2$') -and -not (Logged 'action volume '))
+Mark; Main-Post $M.Wheel $Spot.Media -120
+Check 'B16 the wheel down over what is playing turns that app down' ((Logged 'action app-volume Spotify -2$') -and -not (Logged 'action volume '))
 $s = State
 Check 'B4 the dock begins with Start, Search and Task View' ((@($s.spots | Select-Object -First 3) -join ',') -eq "$($Spot.Launcher),$($Spot.Search),$($Spot.TaskView)") "$(@($s.spots) -join ',')"
 Main-Post $M.Click $Spot.Launcher $Press.Left 600

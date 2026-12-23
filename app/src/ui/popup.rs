@@ -160,6 +160,8 @@ pub mod cmd {
     pub const DOCK_SETTINGS: u32 = 30;
     /// Show the dock over full-screen windows (videos, apps), not over games.
     pub const OVER_FULL_SCREEN: u32 = 31;
+    /// Starts `liquid-mini.exe`, when it is beside our own program.
+    pub const MINI_PLAYER: u32 = 32;
 
     pub const RECENT: u32 = 1000;
 }
@@ -238,14 +240,17 @@ impl App {
     }
 
     pub(super) fn bar_menu(&mut self, bar: usize, spot: Spot) {
-        let m = vec![
-            with_icon(cmd::TASK_MANAGER, "Task Manager", "activity"),
+        let mut m = vec![with_icon(cmd::TASK_MANAGER, "Task Manager", "activity")];
+        if mini_player().is_some() {
+            m.push(with_icon(cmd::MINI_PLAYER, "Mini player", "play"));
+        }
+        m.extend([
             sep(),
             toggle(cmd::AUTO_HIDE, "Always show the dock", "dock", !self.store.flag("autoHide")),
             with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
             sep(),
             with_icon(cmd::QUIT, "Quit Glassbar", "quit"),
-        ];
+        ]);
         self.show_menu(bar, spot, m, MenuOn::Bar);
     }
 
@@ -384,6 +389,11 @@ impl App {
             }
             (_, cmd::TASK_MANAGER) => {
                 if let Some(exe) = crate::controls::system_file("taskmgr.exe") {
+                    apps::launch(&Launch::Open(exe), false);
+                }
+            }
+            (_, cmd::MINI_PLAYER) => {
+                if let Some(exe) = mini_player() {
                     apps::launch(&Launch::Open(exe), false);
                 }
             }
@@ -1073,6 +1083,12 @@ fn toggle(cmd: u32, text: &str, icon: &'static str, on: bool) -> MenuLine {
 
 fn sep() -> MenuLine {
     line(0, "")
+}
+
+/// The mini player's program, if it is in the folder of the running one.
+fn mini_player() -> Option<String> {
+    let exe = std::env::current_exe().ok()?;
+    logic::beside(&exe, "liquid-mini.exe", |p| p.is_file())?.into_os_string().into_string().ok()
 }
 
 /// The full date, as Windows writes it for this user ("Tuesday, December 15, 2026").

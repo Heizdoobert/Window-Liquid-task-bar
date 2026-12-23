@@ -33,6 +33,8 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - **Nối `windows_on`, `combine`**: `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 129 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy.
 - **Gộp `wip/fix-glass`, `wip/monitor-trigger`, `wip/fix-overflow`, `wip/docs` vào `integrate`**, rồi dựng lại dock thì bỏ lần nhấn, lần kéo và pop-up đang mở (menu overflow cũng đóng khi dock của nó chưa được vẽ): sau mỗi lần gộp và sau sửa, `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0. Cuối cùng: 132 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy trong lượt này. Chưa kiểm trên Windows.
 
+- **Gộp `feat/media-wheel`, `feat/pixel-theme`, `feat/mini-player` và thêm mục menu "Mini player"** (chi tiết ở phần 6a): kết quả gate và QA ở phần 7.
+
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
 ### Kết quả trên Wine 10
@@ -233,8 +235,18 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 Đổi tên Glassbar; chạy và sửa tiếp `qa/*.ps1`; thêm đủ licence text của crate trước khi phát hành file exe.
 
+## 6a. Con lăn âm lượng, theme homestead, liquid-mini
+
+- **Con lăn trên "đang phát"**: chỉnh âm lượng của đúng app đó. Chưa thử với trình phát thật.
+- **Theme `homestead`** (`theme = "homestead"`): có sẵn trong app, thêm tranh pixel nông trại ở hai đầu dock. File `themes\homestead.toml` của người dùng không còn được đọc. Mới chỉ xem ở 96 dpi.
+- **`liquid-mini`** (crate `mini/`): cửa sổ nhỏ cho YouTube Music, đóng cửa sổ vẫn phát tiếp. Menu chuột phải của dock có mục "Mini player" khi `liquid-mini.exe` nằm cùng thư mục với exe đang chạy (`logic::beside`; `--qa` chỉ ghi log `action launch …`). Trình cài đặt không chép file này.
+  - Phải phát hành kèm `WebView2Loader.dll` (build tự đặt cạnh exe).
+  - Bộ nhớ khoảng 343 MB private khi mở YouTube Music: **không** nhẹ hơn một tab trình duyệt.
+  - Chưa kiểm: đăng nhập Google, bấm menu ở tray, vị trí cửa sổ khi dock đang chạy hoặc scale trên 100%.
+
 ## 7. Lỗi và rủi ro đã biết
 
+- **QA sau khi gộp ba branch và thêm mục "Mini player" (2026-12-24)**: build `--locked --release`, clippy `-D warnings`, test đều exit 0: 141 passed, 1 ignored (app) + 35 (`liquid-look`) + 8 (`liquid-mini`) + 6 (`liquid-taskband`). `qa\qa.ps1 -NoBuild` một lượt: 97 PASS, 1 FAIL trên 98 mục, không SKIP; X1 PASS. FAIL là F3: 13 thread (giới hạn 10), cao hơn các lượt trước (11 đến 12). Diff không thêm chỗ tạo thread nào; chưa rõ vì sao tăng. Chưa bấm mục "Mini player" lần nào (`qa.ps1` chỉ thấy nó trong menu).
 - Mọi mục còn mở ở phần 6.
 - Sign-out: nếu Explorer đã đóng trước khi app nhận `WM_ENDSESSION`, app không trả được auto-hide, và guard cũng bị Windows kết thúc. `taskbar.txt` còn đó, nên `--recover` (hoặc `--restore` chạy tay) ở lần đăng nhập sau sẽ trả lại.
 - `--recover` không chạy nếu file exe đã bị xóa hay chuyển chỗ, nếu policy tắt RunOnce, hoặc trong Safe Mode (value được giữ cho lần đăng nhập thường sau đó). Khi đó dùng `--restore`.
