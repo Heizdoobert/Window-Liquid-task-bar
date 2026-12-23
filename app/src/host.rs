@@ -811,10 +811,13 @@ fn make_bars(app: &mut App) {
     if app.keys_from != 0 {
         app.keys_gone();
     }
-    // A press, a drag and a pop-up name a dock and a button of the docks that go.
+    // A press, a drag and a pop-up name a dock and a button of the docks that go. A page of the
+    // control center stays: its own switches remake the docks.
     app.press = None;
     app.drag = None;
-    app.hide_popup();
+    if !app.popup.kind.as_ref().is_some_and(PopupKind::page) {
+        app.hide_popup();
+    }
     for b in app.bars.drain(..) {
         if b.appbar {
             appbar(b.hwnd, None);
@@ -856,6 +859,9 @@ fn make_bars(app: &mut App) {
             reserve(app, app.bars.len() - 1, true);
         }
     }
+    // The page's screen may have lost its dock.
+    app.popup.bar = app.popup.bar.min(app.bars.len().saturating_sub(1));
+    app.popup.dirty = true;
     // Each new dock's buttons, from the windows as they are now: they may be on other screens.
     app.read_windows();
     // The old docks' live glass went with them.
