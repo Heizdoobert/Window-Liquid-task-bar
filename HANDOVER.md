@@ -2,7 +2,7 @@
 
 Tài liệu này dành cho người (hoặc coding agent) tiếp tục dự án trên máy Windows mà chưa biết gì về nó.
 
-**Điều quan trọng nhất: phiên bản này chưa từng chạy trên Windows 11 thật.** Code chủ yếu được viết trên Linux và cross-build sang Windows; trên Windows mới chỉ build và chạy unit test (phần 2). Phần lớn mô tả hành vi dưới đây đến từ việc đọc code và báo cáo của các agent đã viết từng phần.
+**Điều quan trọng nhất: phiên bản này chưa được kiểm trên Windows 11 thật.** Code chủ yếu được viết trên Linux và cross-build sang Windows; trên Windows mới chỉ build, chạy unit test và được người dùng chạy thử với `--qa` (phần 2 và 7). Phần lớn mô tả hành vi dưới đây đến từ việc đọc code và báo cáo của các agent đã viết từng phần.
 
 **Mọi phần đã được gộp vào branch `integrate`.** `main` mới chỉ có `lt/taskband` (PR #1) và chưa có guard, phím khẩn cấp: đừng chạy thật bản `main`.
 
@@ -24,7 +24,8 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - Đã gộp vào `integrate`: `lt/shell` (`42667ce`), `lt/config` (`59b3acf`), `lt/tasks` (`aad5750`), `lt/taskband` (`7d31e29`), kịch bản `app` của harness (`b617523`), `lt/render` kèm bản sửa lỗi (`7c19349`, `d17b3e4`), `lt/dock` (`1536054`).
 - Kiểm tra trên Linux tại `6cc7468`, target `x86_64-pc-windows-gnu`: release build, clippy và build test cho Windows đều exit 0; test chạy trên Linux: 82 (app) + 27 (`liquid-look`) + 6 (`taskband`) passed. Test phía Windows chạy trên Wine 10: 105 passed, 0 failed, 1 ignored.
 - **Lần build đầu trên Windows** (Windows 11 build 26300, GNU host, rustc 1.100.1), tại `891c987`: `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0. Test: 108 passed, 1 ignored (`glassbar`, mục bỏ qua là `mixer::tests::reads_this_pc`) + 27 (`liquid-look`) + 6 (`liquid-taskband`) passed, 0 failed. `roundtrip` tự bỏ qua vì không đặt `LIQUID_TASKBAND_LIVE_TEST`. Sáu commit sửa lỗi từ `89b855f` đến `891c987` đều qua clippy riêng từng commit.
-- **App chưa được chạy lần nào** trên Windows, kể cả `--qa`; `qa\*.ps1` cũng chưa chạy. "Xong" trong tài liệu này nghĩa là xong phía code.
+- **Đợt sửa tiếp theo** (từ `cd67f35` đến `81656c3`): ở mỗi commit, `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0. Tại `81656c3`: 112 passed, 1 ignored (app) + 27 + 6 passed, 0 failed.
+- Người dùng đã chạy app với `--qa` và báo click bị trễ (phần 7). Chạy thường (không `--qa`) chưa có lần nào được ghi nhận; `qa\*.ps1` chưa chạy. "Xong" trong tài liệu này nghĩa là xong phía code.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -207,16 +208,16 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Vùng bóng không còn nhận click** (window region theo `layout::Frame::click_area`, đặt trong `host.rs` `limit_clicks`): chưa kiểm trên Windows (mục 22 phần 8). Region cũng cắt đuôi bóng (khoảng 3% alpha) phía trên lề 6 DIP. Commit `5cd8299`.
 - **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows. Commit `1f531c9`.
 - **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: chỉ parse, chưa chạy. Commit `891c987`.
-- **Công cụ của launcher mở bằng đường dẫn đầy đủ** (`platform::tool_path`, gắn khi dựng danh sách kết quả nên cả "Run as administrator" cũng dùng; công cụ không có trên máy thì không hiện): xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
-- **`preview.delay_ms`** (thời gian trỏ vào nút trước khi preview hiện): đã nối, xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
-- **Live glass lỗi được thử lại** bằng timer `T_BEHIND` sau 2, 4, 8, 16, 32 và 60 giây (`watch::again`), kể cả khi dock đứng yên; dock đang ẩn thì không. Sau 6 lần thì timer dừng (nguyên nhân cố định như màn hình HDR hay màn hình thuộc adapter khác), chỉ còn thử lại khi dock được vẽ lại vì việc khác, hoặc khi màn hình thay đổi. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
-- **`Taskband::install` lỗi được thử lại** thêm 6 lần (2 đến 60 giây, timer `T_BAND`), và một đợt mới khi Explorer khởi động lại; không thử trong `--qa`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
-- **`tray.show_all`** (không icon nào nằm sau mũi tên): đã nối; mở overflow cũng đọc tray qua `tray_changed`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
-- **Giữ focus bàn phím** khi nút tray, pin, ngôn ngữ nhập hoặc media đang được chọn biến mất: chuyển sang nút bên cạnh (`layout::refocus`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 110 passed, 1 ignored (app) + 27 + 6 passed.
-- **Icon tray không vừa dock nằm trong mũi tên** (review): overflow liệt kê icon ẩn và cả icon được ghim nhưng bị gập vì dock hẹp (`layout::overflow`, có test); menu tự đóng khi danh sách rỗng. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 111 passed, 1 ignored (app) + 27 + 6 passed.
-- **Focus bàn phím được giữ cả khi danh sách app đổi** (review): nút đang chọn đóng đi thì sang nút bên cạnh, bị gập vào menu More thì sang More (`layout::after_rebuild`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed.
-- **Live glass chập chờn không còn bị mở lại mỗi 2 giây** (review): chỉ tính lại từ đầu khi mất hình sau hơn 60 giây kể từ lần mở (`watch::lost_again`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed.
-- **Timer thử lại live glass có giới hạn** (review): `BEHIND_RETRIES` = 6. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed.
+- **Công cụ của launcher mở bằng đường dẫn đầy đủ** (`platform::tool_path`, gắn khi dựng danh sách kết quả nên cả "Run as administrator" cũng dùng; công cụ không có trên máy thì không hiện): xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `cd67f35`.
+- **`preview.delay_ms`** (thời gian trỏ vào nút trước khi preview hiện): đã nối, xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `f8aee56`.
+- **Live glass lỗi được thử lại** bằng timer `T_BEHIND` sau 2, 4, 8, 16, 32 và 60 giây (`watch::again`), kể cả khi dock đứng yên; dock đang ẩn thì không. Sau 6 lần thì timer dừng (nguyên nhân cố định như màn hình HDR hay màn hình thuộc adapter khác), chỉ còn thử lại khi dock được vẽ lại vì việc khác, hoặc khi màn hình thay đổi. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `12621d5`.
+- **`Taskband::install` lỗi được thử lại** thêm 6 lần (2 đến 60 giây, timer `T_BAND`), và một đợt mới khi Explorer khởi động lại; không thử trong `--qa`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `7e3d520`.
+- **`tray.show_all`** (không icon nào nằm sau mũi tên): đã nối; mở overflow cũng đọc tray qua `tray_changed`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `c60b413`.
+- **Giữ focus bàn phím** khi nút tray, pin, ngôn ngữ nhập hoặc media đang được chọn biến mất: chuyển sang nút bên cạnh (`layout::refocus`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 110 passed, 1 ignored (app) + 27 + 6 passed. Commit `e2fa119`.
+- **Icon tray không vừa dock nằm trong mũi tên** (review): overflow liệt kê icon ẩn và cả icon được ghim nhưng bị gập vì dock hẹp (`layout::overflow`, có test); menu tự đóng khi danh sách rỗng. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 111 passed, 1 ignored (app) + 27 + 6 passed. Commit `6773792`.
+- **Focus bàn phím được giữ cả khi danh sách app đổi** (review): nút đang chọn đóng đi thì sang nút bên cạnh, bị gập vào menu More thì sang More (`layout::after_rebuild`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed. Commit `c71dfab`.
+- **Live glass chập chờn không còn bị mở lại mỗi 2 giây** (review): chỉ tính lại từ đầu khi mất hình sau hơn 60 giây kể từ lần mở (`watch::lost_again`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed. Commit `40ba009`.
+- **Timer thử lại live glass có giới hạn** (review): `BEHIND_RETRIES` = 6. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed. Commit `81656c3`.
 
 ### E. Sau khi chạy ổn
 
@@ -235,6 +236,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - App đã lấy `ITaskbarList3` trước khi `Taskband` chạy có thể không gửi badge cho đến khi app đó khởi động lại.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
+- Người dùng báo click trên dock bị trễ khi chạy `--qa`. Chưa đo; nghi do `view::step_weight` vẽ lại liên tục, chưa xác nhận.
 
 ## 8. Checklist Windows 11, theo ưu tiên
 
