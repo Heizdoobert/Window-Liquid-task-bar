@@ -238,6 +238,9 @@ impl App {
         };
         self.hover = self.hover.and_then(|(b, s)| Some((b, spot(s)?)));
         self.press = self.press.and_then(|(b, s, x)| Some((b, spot(s)?, x)));
+        // The first dock's row as it was last laid out, by today's names (the keyboard's dock).
+        let row: Vec<(Spot, Option<Spot>)> = if self.pad.is_some() { self.bars.first().map(|b| b.hits.iter().map(|(s, _)| (*s, spot(*s))).collect()).unwrap_or_default() } else { Vec::new() };
+        let focus = self.pad.and_then(|p| row.iter().position(|(s, _)| *s == p));
         self.pad = self.pad.map(|s| spot(s).unwrap_or(Spot::Launcher));
         for b in &mut self.bars {
             b.hits = b.hits.iter().filter_map(|(s, r)| Some((spot(*s)?, *r))).collect();
@@ -251,6 +254,12 @@ impl App {
         };
         if gone {
             self.hide_popup();
+        }
+        // The focused button may be gone or no longer on the dock.
+        if let Some(at) = focus {
+            let old: Vec<Option<Spot>> = row.iter().map(|r| r.1).collect();
+            let new: Vec<Spot> = crate::view::bar_layout(self, 0).places.iter().map(|p| crate::view::spot_of(p.target)).collect();
+            self.pad = crate::layout::after_rebuild(&old, at, &new, Spot::More).or(self.pad);
         }
     }
 

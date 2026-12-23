@@ -214,6 +214,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **`tray.show_all`** (không icon nào nằm sau mũi tên): đã nối; mở overflow cũng đọc tray qua `tray_changed`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **Giữ focus bàn phím** khi nút tray, pin, ngôn ngữ nhập hoặc media đang được chọn biến mất: chuyển sang nút bên cạnh (`layout::refocus`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 110 passed, 1 ignored (app) + 27 + 6 passed.
 - **Icon tray không vừa dock nằm trong mũi tên** (review): overflow liệt kê icon ẩn và cả icon được ghim nhưng bị gập vì dock hẹp (`layout::overflow`, có test); menu tự đóng khi danh sách rỗng. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 111 passed, 1 ignored (app) + 27 + 6 passed.
+- **Focus bàn phím được giữ cả khi danh sách app đổi** (review): nút đang chọn đóng đi thì sang nút bên cạnh, bị gập vào menu More thì sang More (`layout::after_rebuild`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed.
 
 ### E. Sau khi chạy ổn
 

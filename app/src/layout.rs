@@ -477,6 +477,20 @@ pub fn overflow<T>(tray: impl IntoIterator<Item = (T, bool)>, shown: usize) -> V
     out
 }
 
+/// Where the keyboard goes when the buttons were rebuilt. `old` is the row before, each by what it
+/// is now (None: gone), `at` the focused one's place in it, `new` the row now. Itself if it is
+/// there; if it was folded into the menu, the menu; else the next of the old ones still there,
+/// the one before, the menu, the first.
+pub fn after_rebuild<T: Copy + PartialEq>(old: &[Option<T>], at: usize, new: &[T], more: T) -> Option<T> {
+    let stays = |t: &Option<T>| t.filter(|t| new.contains(t));
+    let menu = Some(more).filter(|m| new.contains(m));
+    match old.get(at).copied().flatten() {
+        Some(t) if new.contains(&t) => Some(t),
+        Some(_) if menu.is_some() => menu,
+        _ => old.get(at..).into_iter().flatten().find_map(stays).or_else(|| old.iter().take(at).rev().find_map(stays)).or(menu).or_else(|| new.first().copied()),
+    }
+}
+
 // ---------- What a button shows ----------
 
 pub use crate::badges::{Badge, Progress};
@@ -800,6 +814,20 @@ mod tests {
         assert_eq!(overflow(tray, 3), [2]);
         assert_eq!(overflow(tray, 1), [2, 3, 4]);
         assert_eq!(overflow(tray, 0), [1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn focus_after_a_rebuild() {
+        let old = [Some(1), Some(2), None, Some(4)];
+        // Still there, at its new name.
+        assert_eq!(after_rebuild(&old, 1, &[1, 2, 4], 9), Some(2));
+        // Folded into the menu.
+        assert_eq!(after_rebuild(&old, 1, &[1, 4, 9], 9), Some(9));
+        // Gone: the next one, then the one before.
+        assert_eq!(after_rebuild(&old, 2, &[1, 2, 4], 9), Some(4));
+        assert_eq!(after_rebuild(&old, 2, &[1, 2], 9), Some(2));
+        assert_eq!(after_rebuild(&old, 2, &[7, 9], 9), Some(9));
+        assert_eq!(after_rebuild(&old, 2, &[7], 9), Some(7));
     }
 
     #[test]
