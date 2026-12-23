@@ -29,6 +29,7 @@ mod store;
 mod taskbar;
 mod tasks;
 mod tray;
+mod traydata;
 mod ui;
 mod view;
 mod winkey;
