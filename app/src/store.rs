@@ -6,6 +6,7 @@
 //! file with a mistake in it is left alone.
 
 use crate::config::{self, Config, Edit};
+use liquid_look::themes::Themes;
 use crate::pins::Pin;
 use serde_json::{Map, Value, json};
 use std::io::{self, Write};
@@ -116,6 +117,19 @@ impl Store {
         s.disk_pins = s.config.pins.clone();
         s.show();
         s
+    }
+
+    /// Takes the settings' theme from the `themes` folder beside `config.toml`; what to tell
+    /// the user when it could not be taken.
+    pub fn load_theme(&self, themes: &mut Themes) -> Option<String> {
+        themes.load(&self.config.theme, |name| {
+            let file = self.file.with_file_name("themes").join(name);
+            match read(&file) {
+                Ok(Some(text)) => Ok(text),
+                Ok(None) => Err("there is no such file in the themes folder".into()),
+                Err(e) => Err(e.to_string()),
+            }
+        })
     }
 
     /// No `config.toml`: Glassbar's settings if it was used here, else the defaults.
@@ -464,6 +478,19 @@ mod tests {
         let mut last = None;
         look(&s.file, &mut last, &s.read, &|| ());
         s.reload()
+    }
+
+    #[test]
+    fn the_settings_theme_comes_from_the_themes_folder() {
+        let d = dir("theme");
+        std::fs::write(d.join("config.toml"), "theme = \"wide\"").unwrap();
+        let s = Store::open(&d);
+        let mut themes = Themes::default();
+        assert!(s.load_theme(&mut themes).unwrap().contains("wide.toml"));
+        std::fs::create_dir(d.join("themes")).unwrap();
+        std::fs::write(d.join("themes").join("wide.toml"), "[size.standard]\nbar = 52").unwrap();
+        assert_eq!(s.load_theme(&mut themes), None);
+        assert_eq!(themes.current().size.standard.bar, 52.0);
     }
 
     #[test]

@@ -3,11 +3,13 @@
 //! in `Metrics` are device-independent pixels; everything else is pixels, with the dock's top left
 //! corner at 0, 0.
 
+use crate::config::Size;
 use crate::draw::Rect;
 use crate::traydata::TrayId;
+use liquid_look::theme::Theme;
 use std::ops::Range;
 
-/// The dock's measures (device-independent pixels). A theme supplies them later.
+/// The dock's measures (device-independent pixels).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Metrics {
     pub bar_h: f32,
@@ -18,6 +20,8 @@ pub struct Metrics {
     /// Between the dock and the screen's edges.
     pub margin: f32,
     pub radius: f32,
+    /// A button's corners, docked or not.
+    pub button_radius: f32,
     /// Between buttons, and between the dock's end and its first button.
     pub gap: f32,
     /// Between the apps and the notification area.
@@ -30,9 +34,22 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0 };
+    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, button_radius: 12.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0 };
     pub const COMPACT: Metrics = Metrics { bar_h: 36.0, button: 32.0, icon: 16.0, small: 24.0, ..Metrics::STANDARD };
     pub const TOUCH: Metrics = Metrics { bar_h: 56.0, button: 48.0, icon: 28.0, small: 40.0, ..Metrics::STANDARD };
+
+    /// The measures a theme gives for the settings' `size` and `docked`. What a theme does not
+    /// hold (the notification buttons, the labels, the strip) comes from the size's constant.
+    pub fn from_theme(theme: &Theme, size: Size, docked: bool) -> Metrics {
+        let (base, of) = match size {
+            Size::Standard => (Metrics::STANDARD, &theme.size.standard),
+            Size::Compact => (Metrics::COMPACT, &theme.size.compact),
+            Size::Touch => (Metrics::TOUCH, &theme.size.touch),
+        };
+        let (l, r) = (&theme.layout, &theme.radius);
+        let (margin, radius) = if docked { (l.margin_docked, r.bar_docked) } else { (l.margin_floating, r.bar) };
+        Metrics { bar_h: of.bar, button: of.button, icon: of.icon, small: base.small.min(of.button), margin, radius, button_radius: r.button, gap: l.button_gap, zone_gap: l.zone_gap, ..base }
+    }
 
     /// The same sizes against the screen's edge instead of floating.
     pub const fn docked(self) -> Metrics {
@@ -530,8 +547,32 @@ mod tests {
     }
 
     #[test]
+    fn the_default_theme_gives_the_constants() {
+        let theme = Theme::default();
+        for (size, m) in [(Size::Standard, Metrics::STANDARD), (Size::Compact, Metrics::COMPACT), (Size::Touch, Metrics::TOUCH)] {
+            assert_eq!(Metrics::from_theme(&theme, size, false), m);
+            assert_eq!(Metrics::from_theme(&theme, size, true), m.docked());
+        }
+    }
+
+    #[test]
+    fn a_theme_changes_the_measures() {
+        let theme = Theme::from_toml("[size.compact]\nbar = 30\nbutton = 20\nicon = 12\n[layout]\nmargin_docked = 2\nbutton_gap = 1\nzone_gap = 3\n[radius]\nbar_docked = 5\nbutton = 7").unwrap();
+        let m = Metrics::from_theme(&theme, Size::Compact, true);
+        assert_eq!((m.bar_h, m.button, m.icon, m.small), (30.0, 20.0, 12.0, 20.0));
+        assert_eq!((m.margin, m.radius, m.button_radius, m.gap, m.zone_gap), (2.0, 5.0, 7.0, 1.0, 3.0));
+        assert_eq!(Metrics::from_theme(&theme, Size::Compact, false).margin, 6.0);
+    }
+
+    /// The largest spacing around the smallest buttons a theme may ask for.
+    fn extreme() -> Metrics {
+        let theme = Theme::from_toml("[size.compact]\nbar = 24\nbutton = 16\nicon = 8\n[layout]\nmargin_floating = 48\nbutton_gap = 48\nzone_gap = 96").unwrap();
+        Metrics::from_theme(&theme, Size::Compact, false)
+    }
+
+    #[test]
     fn nothing_outside_nothing_lost_nothing_overlaps() {
-        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked()];
+        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), extreme()];
         let mut seen = 0;
         for metrics in metrics {
             for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
