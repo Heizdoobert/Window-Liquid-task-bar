@@ -246,6 +246,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 ## 7. Lỗi và rủi ro đã biết
 
+- **QA sau khi gộp ba branch và thêm mục "Mini player" (2026-12-24)**: build `--locked --release`, clippy `-D warnings`, test đều exit 0: 141 passed, 1 ignored (app) + 35 (`liquid-look`) + 8 (`liquid-mini`) + 6 (`liquid-taskband`). `qa\qa.ps1 -NoBuild` một lượt: 97 PASS, 1 FAIL trên 98 mục, không SKIP; X1 PASS. FAIL là F3: 13 thread (giới hạn 10), cao hơn các lượt trước (11 đến 12). Diff không thêm chỗ tạo thread nào; chưa rõ vì sao tăng. Chưa bấm mục "Mini player" lần nào (`qa.ps1` chỉ thấy nó trong menu).
 - Mọi mục còn mở ở phần 6.
 - Sign-out: nếu Explorer đã đóng trước khi app nhận `WM_ENDSESSION`, app không trả được auto-hide, và guard cũng bị Windows kết thúc. `taskbar.txt` còn đó, nên `--recover` (hoặc `--restore` chạy tay) ở lần đăng nhập sau sẽ trả lại.
 - `--recover` không chạy nếu file exe đã bị xóa hay chuyển chỗ, nếu policy tắt RunOnce, hoặc trong Safe Mode (value được giữ cho lần đăng nhập thường sau đó). Khi đó dùng `--restore`.
