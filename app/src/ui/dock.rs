@@ -108,10 +108,6 @@ pub struct Bar {
     pub covered: bool,
     /// Auto-hide: the dock is out (the pointer reached its screen edge).
     pub out: bool,
-    /// A maximized window is in front on this screen while the dock is always shown: the dock
-    /// steps aside as with auto-hide (the pointer at the screen's edge brings it out) and gives
-    /// its reserved space to the window.
-    pub maxed: bool,
     /// The invisible window at the screen's edge: under the dock and its margin while it is up, so
     /// that clicks there are the dock's; a thin strip that brings it out while it is hidden.
     pub edge: Option<HWND>,
@@ -435,26 +431,7 @@ impl App {
         let over = self.store.flag("overFullScreen");
         let full = fg != 0 && !self.qa && (busy || (covers_screen(HWND(fg as *mut _)) && !(over && !game_window(HWND(fg as *mut _)))));
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
-        // A maximized program window in front, with the dock always shown: that screen's dock
-        // steps aside and the window gets the whole screen.
-        let always = !(self.store.flag("autoHide") && !self.qa);
-        let zoomed = if always && !full && fg != 0 && maximized_program(HWND(fg as *mut _), self.qa) { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
-        let mut edges = false;
-        for i in 0..self.bars.len() {
-            let maxed = zoomed == Some(self.bars[i].screen.handle);
-            if maxed != self.bars[i].maxed {
-                crate::log(&format!("dock {i} {}", if maxed { "steps aside for a maximized window" } else { "back: no maximized window in front" }));
-                let b = &mut self.bars[i];
-                b.maxed = maxed;
-                b.out = false;
-                if b.appbar {
-                    crate::reserve(self, i, !maxed);
-                }
-                self.place_bar(i);
-            }
-            edges |= self.hides(i);
-        }
-        crate::watch_edge(self.main, edges);
+        crate::watch_edge(self.main, self.hides());
         for i in 0..self.bars.len() {
             // A program that came forward may have put its topmost window over the edge strip.
             if let Some(e) = self.bars[i].edge.filter(|_| !self.bar_wanted(i)) {
@@ -471,22 +448,16 @@ impl App {
         }
     }
 
-    /// Whether a dock hides until the pointer brings it out: auto-hide, or a maximized window
-    /// in front on its screen.
-    pub fn hides(&self, i: usize) -> bool {
-        (self.store.flag("autoHide") && !self.qa) || self.bars.get(i).is_some_and(|b| b.maxed)
-    }
-
-    /// Whether any dock hides until the pointer brings it out.
-    pub fn any_hides(&self) -> bool {
-        (0..self.bars.len()).any(|i| self.hides(i))
+    /// Whether the docks hide until the pointer brings them out (auto-hide).
+    pub fn hides(&self) -> bool {
+        self.store.flag("autoHide") && !self.qa
     }
 
     /// Whether a dock should be up: always, or with auto-hide while the pointer brought it out,
     /// the launcher is open, or a panel or menu of it is. The launcher, a panel or a menu bring
     /// it up even over a full-screen program: they belong to it and would float alone.
     pub fn bar_wanted(&self, i: usize) -> bool {
-        let auto = self.hides(i);
+        let auto = self.hides();
         let b = &self.bars[i];
         let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
         let asked = self.launcher.open || panel || self.menu_on.is_some() || (i == 0 && self.pad.is_some());
@@ -496,7 +467,7 @@ impl App {
     /// Puts a dock where it belongs and shows or hides it. With auto-hide it slides out from the
     /// screen's edge and back (`slide_step`); otherwise it just shows.
     pub fn place_bar(&mut self, i: usize) {
-        let auto = self.hides(i);
+        let auto = self.hides();
         let show = self.bar_wanted(i);
         let b = &mut self.bars[i];
         if !auto || b.covered {
@@ -560,7 +531,7 @@ impl App {
         }
         if !visible {
             // Away: the strip at the screen's edge brings it out again (it was hidden while up).
-            let auto = self.hides(i);
+            let auto = self.hides();
             if let Some(e) = self.bars[i].edge
                 && auto
                 && !self.bars[i].covered
@@ -616,7 +587,7 @@ impl App {
 
     /// Auto-hide: puts docks away once the pointer is off them (and their pop-up).
     pub fn put_away_check(&mut self) -> bool {
-        if !self.any_hides() || self.launcher.open {
+        if !self.hides() || self.launcher.open {
             return self.bars.iter().any(|b| b.out);
         }
         let mut p = POINT::default();
@@ -627,9 +598,8 @@ impl App {
         let edge = crate::view::edge(self);
         let mut any = false;
         for i in 0..self.bars.len() {
-            let hides = self.hides(i);
             let b = &self.bars[i];
-            if !b.out || !hides {
+            if !b.out {
                 continue;
             }
             let bar = Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32);
@@ -1006,21 +976,6 @@ impl App {
         }
         self.bars.iter().position(|b| p.x >= b.screen.area.left && p.x < b.screen.area.right && p.y >= b.screen.area.top && p.y < b.screen.area.bottom).unwrap_or(0)
     }
-}
-
-/// A program's maximized window with a title bar (not ours, not the desktop's, not hidden).
-/// A QA run counts only its stand-ins.
-fn maximized_program(h: HWND, qa: bool) -> bool {
-    if shell_overlay(h) {
-        return false;
-    }
-    let class = crate::tasks::class_of(h);
-    let ours = if qa { class != "GlassbarStandin" } else { class.starts_with("Glassbar") };
-    if ours || matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "SofaNative") {
-        return false;
-    }
-    // SAFETY: reads a window's state and style.
-    unsafe { (GetWindowLongW(h, GWL_STYLE) as u32 & WS_CAPTION.0) == WS_CAPTION.0 && IsZoomed(h).as_bool() && IsWindowVisible(h).as_bool() }
 }
 
 /// Whether a window covers its whole screen (a full-screen game or video).

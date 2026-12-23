@@ -843,8 +843,7 @@ fn make_bars(app: &mut App) {
         // The dock draws its own glass (`liquid`): no system blur, no DWM corners or border.
         glass::plain(hwnd);
         let room = (size::ROOM * screen.scale) as i32;
-        // The strip that brings a hidden dock out (auto-hide, or stepped aside for a maximized
-        // window); shown only while the dock is down.
+        // The strip that brings a hidden dock out; shown only while the dock is down.
         let strip = view::bar_frame(app, &screen).edge_window(false);
         let edge = {
             let e = create(c.edge, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!(""));
@@ -856,9 +855,9 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
-            reserve(app, app.bars.len() - 1, true);
+            reserve(app, app.bars.len() - 1);
         }
     }
     // The page's screen may have lost its dock.
@@ -870,7 +869,7 @@ fn make_bars(app: &mut App) {
     show_in_captures(app);
     watch_moves(app);
     app.check_covered();
-    watch_edge(app.main, app.any_hides());
+    watch_edge(app.main, app.hides());
 }
 
 /// Dock `i`'s screen has a new scale: all that was sized or made for the old one is made again
@@ -900,8 +899,8 @@ fn rescale_bar(app: &mut App, i: usize) {
     b.dirty = true;
     show_in_captures(app);
     let b = &app.bars[i];
-    if b.appbar && !b.maxed {
-        reserve(app, i, true);
+    if b.appbar {
+        reserve(app, i);
     }
     app.check_room();
 }
@@ -939,13 +938,13 @@ fn clock_tick(app: &mut App) {
     }
 }
 
-/// Keeps a dock's strip free of maximized windows (`on`), or gives it to them.
-pub fn reserve(app: &App, i: usize, on: bool) {
+/// Keeps a dock's strip free of maximized windows.
+fn reserve(app: &App, i: usize) {
     let b = &app.bars[i];
     let f = view::bar_frame(app, &b.screen);
     let r = f.reserve_rect();
     let rc = RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 };
-    appbar(b.hwnd, on.then_some((f.edge, rc)));
+    appbar(b.hwnd, Some((f.edge, rc)));
 }
 
 /// Auto-hide: the pointer resting at the screen's edge by a hidden dock for 150 ms brings it out.
@@ -1599,7 +1598,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                     None => kill_timer(app.main, T_HOVER),
                 }
             }
-            if app.hides(i) {
+            if app.hides() {
                 set_timer(app.main, T_AUTOHIDE, 250);
             }
             Some(LRESULT(0))
@@ -1684,7 +1683,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         }
         WM_APPBAR => {
             match w.0 as u32 {
-                ABN_POSCHANGED if !app.bars[i].maxed => reserve(app, i, true),
+                ABN_POSCHANGED => reserve(app, i),
                 ABN_FULLSCREENAPP => app.check_covered(),
                 _ => {}
             }
@@ -1958,19 +1957,17 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
     }
     let main = MAIN.load(Ordering::SeqCst);
     if event == EVENT_OBJECT_LOCATIONCHANGE {
-        // Only the window in front matters: maximized or restored, or moved to another screen
-        // (`watch_moves`). Very frequent, so anything else leaves at once.
+        // Only the window in front matters: moved to another screen (`watch_moves`). Very
+        // frequent, so anything else leaves at once.
         // SAFETY: reads which window is in front.
         if unsafe { GetForegroundWindow() } != hwnd {
             return;
         }
-        // SAFETY: reads the window's state.
-        let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
-        let watch = (WATCH_ZOOM.load(Ordering::Relaxed), WATCH_SCREEN.load(Ordering::Relaxed));
-        let was_zoomed = ZOOMED.swap(zoomed, Ordering::Relaxed);
-        let (was_on, on) = if watch.1 { see_front_screen(hwnd) } else { (0, 0) };
-        if layout::move_matters(watch, (was_zoomed, was_on), (zoomed, on)) {
-            post(main, WM_REFRESH, 0);
+        if WATCH_SCREEN.load(Ordering::Relaxed) {
+            let (was_on, on) = see_front_screen(hwnd);
+            if was_on != on {
+                post(main, WM_REFRESH, 0);
+            }
         }
         return;
     }
@@ -1988,12 +1985,9 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
     post(main, WM_REFRESH, 0);
 }
 
-/// The window in front was maximized when last seen (`watch_moves`).
-static ZOOMED: AtomicBool = AtomicBool::new(false);
 /// The screen (`HMONITOR`) of the window in front when last seen (`watch_moves`).
 static FRONT_SCREEN: AtomicIsize = AtomicIsize::new(0);
-/// What the hook on windows moving is for (`layout::move_watch`).
-static WATCH_ZOOM: AtomicBool = AtomicBool::new(false);
+/// Whether the hook on windows moving is wanted (`layout::move_watch`).
 static WATCH_SCREEN: AtomicBool = AtomicBool::new(false);
 /// The hook on windows moving.
 static MOVE_HOOK: AtomicIsize = AtomicIsize::new(0);
@@ -2005,20 +1999,16 @@ fn see_front_screen(hwnd: HWND) -> (isize, isize) {
     (FRONT_SCREEN.swap(screen, Ordering::Relaxed), screen)
 }
 
-/// Watches for the window in front being maximized or restored (with the dock always shown, it
-/// steps aside for it) or going to another screen (with `windows_on = "same-monitor"`, it moves
-/// to that screen's dock). Windows moving is a busy event: watched only while one of them holds.
+/// Watches for the window in front going to another screen (with `windows_on = "same-monitor"`,
+/// it moves to that screen's dock). Windows moving is a busy event: watched only while needed.
 fn watch_moves(app: &App) {
-    let always_shown = !(app.store.flag("autoHide") && !app.qa);
-    let (zoom, screen) = layout::move_watch(always_shown, app.store.config().windows_on, app.bars.len());
-    WATCH_ZOOM.store(zoom, Ordering::Relaxed);
-    WATCH_SCREEN.store(screen, Ordering::Relaxed);
-    if screen {
+    let on = layout::move_watch(app.store.config().windows_on, app.bars.len());
+    WATCH_SCREEN.store(on, Ordering::Relaxed);
+    if on {
         // Again at every call: a new screen layout has new handles.
         // SAFETY: reads which window is in front.
         see_front_screen(unsafe { GetForegroundWindow() });
     }
-    let on = zoom || screen;
     let hook = MOVE_HOOK.load(Ordering::Relaxed);
     // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
     // removed with the handle it gave.
