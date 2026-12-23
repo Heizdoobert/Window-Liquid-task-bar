@@ -484,6 +484,31 @@ fn hdr(out: &IDXGIOutput) -> bool {
     out.cast::<IDXGIOutput6>().and_then(|o| unsafe { o.GetDesc1() }).is_ok_and(|d| d.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020)
 }
 
+/// The screen at `area` and the graphics adapter `luid` it hangs on, as they are now: a DXGI
+/// factory, and every adapter that came from it, keeps the list of screens it was made with.
+fn find_output(luid: LUID, area: RECT) -> Result<(IDXGIAdapter1, IDXGIOutput)> {
+    // SAFETY: DXGI objects created here and owned by the result.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let mut n = 0;
+        let adapter = loop {
+            let a = factory.EnumAdapters1(n)?;
+            if a.GetDesc1()?.AdapterLuid == luid {
+                break a;
+            }
+            n += 1;
+        };
+        let mut n = 0;
+        loop {
+            let o = adapter.EnumOutputs(n)?;
+            if o.GetDesc()?.DesktopCoordinates == area {
+                return Ok((adapter, o));
+            }
+            n += 1;
+        }
+    }
+}
+
 /// A duplication of one screen, on a device of its own.
 struct Duplication {
     dup: IDXGIOutputDuplication,
@@ -497,23 +522,7 @@ impl Duplication {
     fn open(adapter: LUID, area: RECT) -> Result<Duplication> {
         // SAFETY: DXGI/D3D objects created here and owned by the result.
         unsafe {
-            let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
-            let mut n = 0;
-            let adapter = loop {
-                let a = factory.EnumAdapters1(n)?;
-                if a.GetDesc1()?.AdapterLuid == adapter {
-                    break a;
-                }
-                n += 1;
-            };
-            let mut n = 0;
-            let output = loop {
-                let o = adapter.EnumOutputs(n)?;
-                if o.GetDesc()?.DesktopCoordinates == area {
-                    break o;
-                }
-                n += 1;
-            };
+            let (adapter, output) = find_output(adapter, area)?;
             if hdr(&output) {
                 return Err(Error::from(DXGI_ERROR_UNSUPPORTED));
             }
@@ -865,40 +874,33 @@ impl Gfx {
         if style.mode != GlassMode::Live || self.software {
             return None;
         }
-        // SAFETY: DXGI objects owned here.
-        unsafe {
-            let adapter = self.dxgi.GetAdapter().ok()?;
-            let luid = adapter.GetDesc().ok()?.AdapterLuid;
-            let mut i = 0;
-            while let Ok(out) = adapter.EnumOutputs(i) {
-                i += 1;
-                let Ok(d) = out.GetDesc() else { continue };
-                if d.DesktopCoordinates != area {
-                    continue;
-                }
-                if hdr(&out) {
-                    crate::log("HDR screen: using the wallpaper");
-                    return None;
-                }
-                let turns = match d.Rotation {
-                    DXGI_MODE_ROTATION_ROTATE90 => 1,
-                    DXGI_MODE_ROTATION_ROTATE180 => 2,
-                    DXGI_MODE_ROTATION_ROTATE270 => 3,
-                    _ => 0,
-                };
-                let want = native(area, turns, band);
-                let (tex, bitmap) = self.band_texture(want)?;
-                let watch = Arc::new(Watch {
-                    state: Mutex::new(WatchState { want, got: [0; 4], handle: 0, version: 0, lost: None }),
-                    ready: AtomicBool::new(false),
-                    stop: AtomicBool::new(false),
-                });
-                let (theirs, every, notify) = (watch.clone(), Duration::from_secs(1) / style.max_fps, self.notify);
-                let thread = std::thread::Builder::new().name("behind".into()).spawn(move || watch_screen(&theirs, luid, area, every, notify)).ok()?.thread().clone();
-                return Some(Behind { watch, thread, area, turns, scale: crate::glass::scale_at(area), band, tex, bitmap, version: 0, shared: None, has_frame: false, fresh: false });
-            }
-            None
+        // SAFETY: plain queries of DXGI objects owned here.
+        let (luid, out, rotation) = unsafe {
+            let luid = self.dxgi.GetAdapter().ok()?.GetDesc().ok()?.AdapterLuid;
+            let (_, out) = find_output(luid, area).ok()?;
+            let rotation = out.GetDesc().ok()?.Rotation;
+            (luid, out, rotation)
+        };
+        if hdr(&out) {
+            crate::log("HDR screen: using the wallpaper");
+            return None;
         }
+        let turns = match rotation {
+            DXGI_MODE_ROTATION_ROTATE90 => 1,
+            DXGI_MODE_ROTATION_ROTATE180 => 2,
+            DXGI_MODE_ROTATION_ROTATE270 => 3,
+            _ => 0,
+        };
+        let want = native(area, turns, band);
+        let (tex, bitmap) = self.band_texture(want)?;
+        let watch = Arc::new(Watch {
+            state: Mutex::new(WatchState { want, got: [0; 4], handle: 0, version: 0, lost: None }),
+            ready: AtomicBool::new(false),
+            stop: AtomicBool::new(false),
+        });
+        let (theirs, every, notify) = (watch.clone(), Duration::from_secs(1) / style.max_fps, self.notify);
+        let thread = std::thread::Builder::new().name("behind".into()).spawn(move || watch_screen(&theirs, luid, area, every, notify)).ok()?.thread().clone();
+        Some(Behind { watch, thread, area, turns, scale: crate::glass::scale_at(area), band, tex, bitmap, version: 0, shared: None, has_frame: false, fresh: false })
     }
 
     /// A texture for a strip of the duplicated picture and the Direct2D bitmap that reads it.
