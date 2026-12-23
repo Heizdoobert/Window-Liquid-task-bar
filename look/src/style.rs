@@ -75,6 +75,11 @@ impl Style {
         }
     }
 
+    /// Windows' high contrast is on: nothing is drawn for decoration.
+    pub fn high_contrast(&self) -> bool {
+        self.contrast.is_some()
+    }
+
     pub fn palette(&self) -> &Palette {
         match &self.contrast {
             Some((_, p)) => p,
@@ -237,6 +242,7 @@ mod tests {
         };
         let s = Style::new(Theme::default(), true, GlassMode::Live, 30, Some(c));
         assert_eq!(s.mode, GlassMode::Solid);
+        assert!(s.high_contrast());
         for (f, want) in [(Fill::None, 2), (Fill::Hover, 4), (Fill::Active, 4)] {
             for got in [s.text(f), s.text_dim(f), s.accent(f), s.paused(f), s.error(f)] {
                 assert_eq!(got, color(want));

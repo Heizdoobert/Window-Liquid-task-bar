@@ -8,7 +8,8 @@ use crate::draw::Rect;
 use crate::logic;
 use crate::taskgroup::{Combine, Show};
 use crate::traydata::TrayId;
-use liquid_look::theme::Theme;
+use liquid_look::decor;
+use liquid_look::theme::{EndArt, Theme};
 use std::ops::Range;
 
 /// The dock's measures (device-independent pixels).
@@ -33,10 +34,12 @@ pub struct Metrics {
     pub label_max: f32,
     /// The show-desktop strip at the far right.
     pub strip: f32,
+    /// Pixel art at both ends, where there is room to spare.
+    pub art: bool,
 }
 
 impl Metrics {
-    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, button_radius: 12.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0 };
+    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, button_radius: 12.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0, art: false };
     pub const COMPACT: Metrics = Metrics { bar_h: 36.0, button: 32.0, icon: 16.0, small: 24.0, ..Metrics::STANDARD };
     pub const TOUCH: Metrics = Metrics { bar_h: 56.0, button: 48.0, icon: 28.0, small: 40.0, ..Metrics::STANDARD };
 
@@ -50,7 +53,7 @@ impl Metrics {
         };
         let (l, r) = (&theme.layout, &theme.radius);
         let (margin, radius) = if docked { (l.margin_docked, r.bar_docked) } else { (l.margin_floating, r.bar) };
-        Metrics { bar_h: of.bar, button: of.button, icon: of.icon, small: base.small.min(of.button), margin, radius, button_radius: r.button, gap: l.button_gap, zone_gap: l.zone_gap, ..base }
+        Metrics { bar_h: of.bar, button: of.button, icon: of.icon, small: base.small.min(of.button), margin, radius, button_radius: r.button, gap: l.button_gap, zone_gap: l.zone_gap, art: l.end_art != EndArt::None, ..base }
     }
 
     /// The same sizes against the screen's edge instead of floating.
@@ -160,6 +163,16 @@ pub struct Layout {
     pub hidden: Vec<Target>,
     /// Notification icons still on the dock; the rest are behind the chevron.
     pub tray: usize,
+    pub art: Option<Art>,
+}
+
+/// Where the pixel art goes: whole pixels inside the dock, clear of every button.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Art {
+    pub left: Rect,
+    pub right: Rect,
+    /// Pixels to a cell of the sprites (`liquid_look::decor`).
+    pub scale: u32,
 }
 
 fn inside(r: &Rect, x: f32, y: f32) -> bool {
@@ -203,6 +216,40 @@ fn shown(items: &[ItemIn], k: usize) -> Vec<usize> {
 
 /// Places everything. Nothing is ever outside the dock, whatever its size.
 pub fn layout(i: &Input) -> Layout {
+    with_art(i).unwrap_or_else(|| place(i, (i.metrics.gap * i.scale).round()))
+}
+
+/// The layout with the art at both ends; None when it is off or anything would have to give way
+/// for it: a label, what is playing, a tray icon, a button or an app.
+fn with_art(i: &Input) -> Option<Layout> {
+    let m = &i.metrics;
+    let px = |v: f32| (v * i.scale).round();
+    let (w, h) = (i.w.max(0.0), i.h.max(0.0));
+    // In from the dock's end and edges, far enough to stay inside its rounded corners.
+    let pad = px(m.gap).max((0.3 * px(m.radius)).ceil());
+    let k = if m.art { decor::scale(h, pad) } else { 0 };
+    let (aw, ah) = ((decor::W * k) as f32, (decor::H * k) as f32);
+    let end = pad + aw + px(m.gap);
+    if k == 0 || w < 2.0 * end {
+        return None;
+    }
+    let mut l = place(i, end);
+    let has = |t: Target| l.places.iter().any(|p| p.target == t);
+    let labelled = |n: usize| l.places.iter().any(|p| p.target == Target::Item(n) && p.label);
+    let complete = l.hidden.is_empty()
+        && l.tray == i.tray.len()
+        && i.extras.iter().all(|&(t, _)| has(t))
+        && i.items.iter().enumerate().all(|(n, x)| x.label <= 0.0 || labelled(n));
+    if !complete {
+        return None;
+    }
+    let y = ((h - ah) / 2.0).floor();
+    l.art = Some(Art { left: Rect::new(pad, y, aw, ah), right: Rect::new(w - pad - aw, y, aw, ah), scale: k });
+    Some(l)
+}
+
+/// Places the buttons, `inner` pixels in from the dock's two ends.
+fn place(i: &Input, inner: f32) -> Layout {
     let m = &i.metrics;
     let px = |v: f32| (v * i.scale).round();
     let (w, h) = (i.w.max(0.0), i.h.max(0.0));
@@ -227,7 +274,7 @@ pub fn layout(i: &Input) -> Layout {
         v
     };
     // The width left for the start buttons and the apps.
-    let room_for = |right: &[(Target, f32)]| w - 2.0 * gap - if right.is_empty() { 0.0 } else { row(right, gap) + zone };
+    let room_for = |right: &[(Target, f32)]| w - 2.0 * inner - if right.is_empty() { 0.0 } else { row(right, gap) + zone };
     let each = button + gap;
     // Every app fits (a row of n buttons is n * each - gap).
     let everyone = |room: f32, start: usize, more: bool| (start + all + usize::from(more)) as f32 * each - gap <= room;
@@ -288,8 +335,8 @@ pub fn layout(i: &Input) -> Layout {
 
     let cw = row(&centre, gap);
     let rw = row(&right, gap);
-    let stop = if right.is_empty() { w - gap } else { w - gap - rw - zone };
-    let left = gap.min(((w - cw) / 2.0).max(0.0));
+    let stop = if right.is_empty() { w - inner } else { w - inner - rw - zone };
+    let left = inner.min(((w - cw) / 2.0).max(0.0));
     // Centred, moved over for the notification area; when full, from the dock's very start.
     let from = if hidden.is_empty() { ((w - cw) / 2.0).floor().min(stop - cw).max(left) } else { left };
 
@@ -301,7 +348,7 @@ pub fn layout(i: &Input) -> Layout {
         Edge::Top => (-margin, h + margin),
     };
     let mut places: Vec<Place> = Vec::new();
-    for (zone, x0) in [(&centre, from), (&right, w - gap - rw)] {
+    for (zone, x0) in [(&centre, from), (&right, w - inner - rw)] {
         let mut x = x0;
         for &(target, width) in zone {
             let hit = Rect::new(x - gap / 2.0, hit_y, width + gap, hit_h);
@@ -310,14 +357,14 @@ pub fn layout(i: &Input) -> Layout {
         }
     }
     // At the dock's ends the click area goes on to the screen's edge and corner.
-    if let Some(p) = places.first_mut().filter(|p| p.rect.x <= gap) {
+    if let Some(p) = places.first_mut().filter(|p| p.rect.x <= inner) {
         p.hit.w += p.hit.x + margin;
         p.hit.x = -margin;
     }
-    if let Some(p) = places.last_mut().filter(|p| p.rect.right() >= w - gap) {
+    if let Some(p) = places.last_mut().filter(|p| p.rect.right() >= w - inner) {
         p.hit.w = w + margin - p.hit.x;
     }
-    Layout { places, hidden, tray }
+    Layout { places, hidden, tray, art: None }
 }
 
 /// Where a dock and its window go on a screen.
@@ -852,6 +899,92 @@ mod tests {
         assert!(seen > 10_000);
     }
 
+    fn arty(metrics: Metrics) -> Metrics {
+        Metrics { art: true, ..metrics }
+    }
+
+    fn meet(a: Rect, b: Rect) -> bool {
+        a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+    }
+
+    #[test]
+    fn the_theme_turns_the_art_on() {
+        let theme = Theme::from_toml("[layout]\nend_art = \"homestead\"").unwrap();
+        for size in [Size::Standard, Size::Compact, Size::Touch] {
+            assert!(Metrics::from_theme(&theme, size, false).art);
+            assert!(!Metrics::from_theme(&Theme::default(), size, false).art);
+        }
+    }
+
+    #[test]
+    fn art_gives_way_before_anything_and_overlaps_nothing() {
+        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), extreme()];
+        let (mut shown, mut gone) = (0, 0);
+        for metrics in metrics {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                for width in (1..80).map(|n| n as f32 * 49.0).chain([1920.0, 2560.0, 3840.0, 7680.0]) {
+                    for n in [0, 1, 3, 8, 20, 60] {
+                        for (tray, media, label) in [(0, false, 0.0), (4, true, 0.0), (4, false, 90.0), (30, true, 500.0)] {
+                            let case = |metrics| {
+                                let mut c = Case { metrics, tray, media, ..Case::new(width, scale, n) };
+                                c.items.iter_mut().for_each(|i| i.label = label * scale);
+                                (c.run(), c.frame().bar)
+                            };
+                            let ((bare, bar), (l, _)) = (case(metrics), case(arty(metrics)));
+                            let why = || format!("{metrics:?} x{scale} {width}px {n} apps tray {tray} media {media} label {label}: {l:?}");
+                            let Some(art) = l.art else {
+                                assert_eq!(l, bare, "{}", why());
+                                gone += 1;
+                                continue;
+                            };
+                            shown += 1;
+                            // Everything the bare dock has is still there, at the same width.
+                            let kept = |l: &Layout| l.places.iter().map(|p| (p.target, p.rect.w, p.label)).collect::<Vec<_>>();
+                            assert_eq!((kept(&l), &l.hidden, l.tray), (kept(&bare), &bare.hidden, bare.tray), "{}", why());
+                            assert!(l.hidden.is_empty() && l.tray == tray, "{}", why());
+                            for r in [art.left, art.right] {
+                                assert!(r.x >= 0.0 && r.y >= 0.0 && r.right() <= bar.w && r.bottom() <= bar.h, "outside: {}", why());
+                                assert_eq!((r.w, r.h), ((decor::W * art.scale) as f32, (decor::H * art.scale) as f32));
+                                assert_eq!([r.x, r.y], [r.x.round(), r.y.round()], "between pixels: {}", why());
+                                assert!(l.places.iter().all(|p| !meet(r, p.rect)), "under a button: {}", why());
+                            }
+                            assert!(art.left.right() <= art.right.x, "{}", why());
+                            for q in l.places.windows(2) {
+                                assert!(q[0].rect.right() <= q[1].rect.x && q[0].hit.right() <= q[1].hit.x, "overlap: {}", why());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(shown > 1000 && gone > 1000, "{shown} {gone}");
+    }
+
+    #[test]
+    fn art_shows_on_a_wide_dock_and_the_corners_still_click() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let reach = 6.0 * scale;
+            let c = Case { metrics: arty(Metrics::STANDARD), ..Case::new(1920.0 * scale, scale, 5) };
+            let (l, b) = (c.run(), c.frame().bar);
+            assert!(l.art.is_some(), "x{scale}");
+            assert_eq!(l.hit(b.w + reach - 1.0, b.h + reach - 1.0), Some(Target::ShowDesktop), "x{scale}");
+            // Packed against the left art, the first button still has the corner.
+            let widths = (600..(1900.0 * scale) as u32).map(|w| w as f32);
+            let mut packed = 0;
+            for width in widths {
+                let c = Case { metrics: arty(Metrics::STANDARD), ..Case::new(width, scale, 8) };
+                let l = c.run();
+                let Some(art) = l.art else { continue };
+                let first = l.places[0];
+                if first.rect.x == art.left.right() + (4.0 * scale).round() {
+                    assert_eq!(l.hit(1.0 - reach, c.frame().bar.h + reach - 1.0), Some(Target::Start), "x{scale} {width}");
+                    packed += 1;
+                }
+            }
+            assert!(packed > 0, "x{scale}");
+        }
+    }
+
     #[test]
     fn apps_are_centred_and_the_strip_is_at_the_end() {
         let l = Case::new(1920.0, 1.0, 5).run();
@@ -1092,7 +1225,7 @@ mod tests {
 
     #[test]
     fn room_comes_from_the_width_and_is_exactly_what_fits() {
-        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked()];
+        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), arty(Metrics::STANDARD), arty(Metrics::COMPACT), arty(Metrics::TOUCH)];
         let tray = [TrayId::Window(1, 0), TrayId::Window(1, 1)];
         for metrics in metrics {
             for scale in [1.0f32, 1.25, 1.5, 2.0] {

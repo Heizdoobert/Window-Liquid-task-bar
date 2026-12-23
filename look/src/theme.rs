@@ -47,6 +47,15 @@ pub struct Layout {
     pub margin_docked: f32,
     pub button_gap: f32,
     pub zone_gap: f32,
+    pub end_art: EndArt,
+}
+
+/// The pixel art at both ends of the dock (`decor.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EndArt {
+    None,
+    Homestead,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -349,6 +358,7 @@ mod tests {
             ("glass = 3", "glass"),
             ("[glass]\nindex = \"x\"", "glass.index"),
             ("[dark]\naccent = \"#12345\"", "dark.accent"),
+            ("[layout]\nend_art = \"castle\"", "layout.end_art"),
             ("[motion]\nentrance = [0, 1]", "motion.entrance"),
         ] {
             let msg = Theme::from_toml(text).unwrap_err().to_string();

@@ -1,0 +1,4 @@
+# Homestead: the default look with farm pixel art at both ends of the dock.
+
+[layout]
+end_art = "homestead"
