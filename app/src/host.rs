@@ -651,7 +651,6 @@ fn poll_behind(app: &mut App) {
         }
         match app.gfx.behind_poll(x) {
             Ok(true) => {
-                b.behind_failures = 0;
                 if !std::mem::replace(&mut b.glass_seen, true) {
                     log("live glass first picture");
                 }
@@ -664,8 +663,9 @@ fn poll_behind(app: &mut App) {
             Err(e) => {
                 log(&format!("live glass lost: {e}"));
                 b.behind = None;
+                let lasted = std::time::Duration::from_secs_f64((now() - b.behind_tried).max(0.0) / 1000.0);
+                b.behind_failures = liquid_look::watch::lost_again(b.behind_failures, lasted);
                 b.behind_tried = now();
-                b.behind_failures = b.behind_failures.saturating_add(1);
                 // The draw this asks for sets the timer for the next try (`open_behind`).
                 b.dirty = true;
                 lost = true;

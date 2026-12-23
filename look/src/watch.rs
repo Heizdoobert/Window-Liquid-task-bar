@@ -33,6 +33,17 @@ pub fn again(n: u32) -> Duration {
     backoff(Duration::from_secs(2), n, Duration::from_secs(60))
 }
 
+/// The failures in a row of the live glass after it is lost, `lasted` after it was opened, with
+/// `n` before. Only one that held for more than a minute starts over: a screen that gives a
+/// picture and drops it again keeps backing off.
+pub fn lost_again(n: u32, lasted: Duration) -> u32 {
+    if lasted > Duration::from_secs(60) {
+        1
+    } else {
+        n.saturating_add(1)
+    }
+}
+
 /// `first`, doubled `n` times, at most `most`.
 fn backoff(first: Duration, n: u32, most: Duration) -> Duration {
     first.saturating_mul(2u32.saturating_pow(n)).min(most)
@@ -188,6 +199,8 @@ mod tests {
             [0, 1, 2, 3, 4, 5, 99].map(again),
             [2, 4, 8, 16, 32, 60, 60].map(s)
         );
+        assert_eq!([0, 3].map(|n| lost_again(n, s(60))), [1, 4]);
+        assert_eq!(lost_again(5, s(61)), 1);
         // The last failure is not followed by a pause.
         assert!(RETRY * (GIVE_UP - 1) > FRAME_WAIT + s(1));
     }
