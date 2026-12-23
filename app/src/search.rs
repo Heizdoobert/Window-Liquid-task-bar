@@ -232,7 +232,7 @@ pub fn sum(q: &str) -> Option<f64> {
     if s.is_empty() || !s.iter().any(|c| "+-*/^%(".contains(*c)) || !s.iter().all(|c| c.is_ascii_digit() || "+-*/^%().".contains(*c)) {
         return None;
     }
-    let mut p = Parser { s, i: 0 };
+    let mut p = Parser { s, i: 0, depth: 0 };
     let v = p.expr()?;
     (p.i == p.s.len() && v.is_finite()).then_some(v)
 }
@@ -240,7 +240,11 @@ pub fn sum(q: &str) -> Option<f64> {
 struct Parser {
     s: Vec<char>,
     i: usize,
+    /// How deep in brackets and powers it is: pasted text must not run out of stack.
+    depth: u32,
 }
+
+const MAX_DEPTH: u32 = 64;
 
 impl Parser {
     fn peek(&self) -> Option<char> {
@@ -268,24 +272,30 @@ impl Parser {
         }
         Some(v)
     }
+    /// (Every way back into the parser goes through here: brackets and powers.)
     fn power(&mut self) -> Option<f64> {
-        let base = self.unary()?;
+        if self.depth == MAX_DEPTH {
+            return None;
+        }
+        self.depth += 1;
+        let mut v = self.unary()?;
         if self.peek() == Some('^') {
             self.i += 1;
-            let e = self.power()?;
-            return Some(base.powf(e));
+            v = v.powf(self.power()?);
         }
-        Some(base)
+        self.depth -= 1;
+        Some(v)
     }
     fn unary(&mut self) -> Option<f64> {
-        if self.peek() == Some('-') {
+        let mut sign = 1.0;
+        while self.peek() == Some('-') {
             self.i += 1;
-            return Some(-self.unary()?);
+            sign = -sign;
         }
         if self.peek() == Some('+') {
             self.i += 1;
         }
-        self.atom()
+        Some(sign * self.atom()?)
     }
     fn atom(&mut self) -> Option<f64> {
         if self.peek() == Some('(') {
@@ -372,6 +382,19 @@ mod tests {
         let rows = find("2+2", &[], &[], "");
         assert_eq!(rows[0].kind, Kind::Sum);
         assert_eq!(rows[0].name, "2+2 = 4");
+    }
+
+    #[test]
+    fn long_pasted_text_does_not_run_out_of_stack() {
+        let n = 200_000;
+        assert_eq!(sum(&"(".repeat(n)), None);
+        assert_eq!(sum(&"2^".repeat(n)), None);
+        assert_eq!(sum(&format!("{}1", "-".repeat(n))), Some(1.0));
+        assert_eq!(sum(&format!("{}1", "1+".repeat(n))), Some(n as f64 + 1.0), "long but flat");
+        assert_eq!(sum(&format!("{}1+1{}", "(".repeat(50), ")".repeat(50))), Some(2.0));
+        assert_eq!(sum("2^3^2"), Some(512.0));
+        assert_eq!(sum("--3+-2"), Some(1.0));
+        assert_eq!(sum("-2^2"), Some(4.0), "as before");
     }
 
     #[test]

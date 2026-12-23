@@ -105,7 +105,7 @@ function Fingerprint {
   $parts -join '|'
 }
 
-# Messages (WM_APP + n, as main.rs numbers them) and the dock's spot codes (ui::Spot).
+# Messages (WM_APP + n, as host.rs numbers them) and the dock's spot codes (ui::Spot).
 $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x8000 + 63; Drag = 0x8000 + 64;
         Popup = 0x8000 + 65; State = 0x8000 + 66; Wheel = 0x8000 + 67; Row = 0x8000 + 68; WinNum = 0x8000 + 69;
         Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }

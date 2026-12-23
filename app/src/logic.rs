@@ -1,0 +1,113 @@
+//! Decisions that need nothing from Windows, so their tests run on any system.
+
+/// `v` kept between `lo` and `hi`. When they cross (a pop-up wider than its screen), `lo` wins:
+/// the left or top edge stays in view. (`clamp` panics then.)
+pub fn fit(v: i32, lo: i32, hi: i32) -> i32 {
+    v.min(hi).max(lo)
+}
+
+/// Where the thing at `i` of the `old` list is in the `new` one, by its key. None when it is gone.
+pub fn follow<K: PartialEq>(old: &[K], new: &[K], i: usize) -> Option<usize> {
+    let key = old.get(i)?;
+    if new.get(i) == Some(key) {
+        return Some(i);
+    }
+    new.iter().position(|k| k == key)
+}
+
+/// Moves `from` to where `to` is in `order`, the order running apps were dragged into. `shown`
+/// is what the dock shows now, in order: apps not dragged before join `order` first. Apps
+/// closed since keep their places for when they open again.
+pub fn reorder(order: &mut Vec<String>, shown: &[String], from: &str, to: &str) {
+    for k in shown {
+        if !order.contains(k) {
+            order.push(k.clone());
+        }
+    }
+    let at = |k: &str| order.iter().position(|o| o == k);
+    if let (Some(f), Some(t)) = (at(from), at(to)) {
+        let k = order.remove(f);
+        order.insert(t, k);
+    }
+}
+
+/// Where `key` comes in `order`; one never dragged comes after all that were.
+pub fn place(order: &[String], key: &str) -> usize {
+    order.iter().position(|o| o == key).unwrap_or(usize::MAX)
+}
+
+/// The drive or network share a path is on: `D:\`, `\\server\share\`.
+fn root(path: &str) -> Option<String> {
+    if let Some(unc) = path.strip_prefix(r"\\") {
+        let mut parts = unc.split('\\').filter(|p| !p.is_empty());
+        return Some(format!(r"\\{}\{}\", parts.next()?, parts.next()?));
+    }
+    let b = path.as_bytes();
+    (b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\').then(|| path[..3].to_owned())
+}
+
+/// Whether a program was removed. One on a drive that is not there now (unplugged, locked, a
+/// share out of reach) was not: it comes back with the drive.
+pub fn removed(path: &str, exists: impl Fn(&str) -> bool) -> bool {
+    !exists(path) && root(path).is_none_or(|r| exists(&r))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_popup_wider_than_its_screen_keeps_its_left_edge() {
+        assert_eq!(fit(500, 8, 900), 500);
+        assert_eq!(fit(-40, 8, 900), 8);
+        assert_eq!(fit(1000, 8, 900), 900);
+        // 1080 wide screen, 1400 wide previews: the limits cross.
+        assert_eq!(fit(-160, 8, 1080 - 8 - 1400), 8);
+        assert_eq!(fit(-2000, -1920 + 8, -8 - 2500), -1912, "a screen left of the main one");
+    }
+
+    #[test]
+    fn an_index_follows_its_app() {
+        let old = ["a", "b", "c"];
+        assert_eq!(follow(&old, &["b", "c"], 2), Some(1));
+        assert_eq!(follow(&old, &["x", "a", "b", "c"], 0), Some(1));
+        assert_eq!(follow(&old, &["a", "c"], 1), None, "not the app now in its place");
+        assert_eq!(follow(&old, &["a"], 7), None);
+        assert_eq!(follow(&["a", "a"], &["a", "a"], 1), Some(1), "twins keep their places");
+    }
+
+    #[test]
+    fn dragged_apps_keep_their_order() {
+        let keys = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        let mut order = Vec::new();
+        let sorted = |order: &[String], now: &str| {
+            let mut v = keys(now);
+            v.sort_by_key(|k| place(order, k));
+            v.concat()
+        };
+        assert_eq!(sorted(&order, "abc"), "abc", "nothing dragged");
+        reorder(&mut order, &keys("abc"), "c", "a");
+        assert_eq!(sorted(&order, "abc"), "cab");
+        reorder(&mut order, &keys("cab"), "c", "b");
+        assert_eq!(sorted(&order, "abc"), "abc", "to the right");
+        reorder(&mut order, &keys("abc"), "c", "a");
+        assert_eq!(sorted(&order, "abde"), "abde", "new apps go last, as they opened");
+        assert_eq!(sorted(&order, "abdec"), "cabde", "one opened again takes its place back");
+        reorder(&mut order, &keys("abde"), "e", "a");
+        assert_eq!(sorted(&order, "abde"), "eabd");
+        reorder(&mut order, &keys("abde"), "e", "zz");
+        assert_eq!(sorted(&order, "abde"), "eabd", "nowhere to go");
+    }
+
+    #[test]
+    fn only_a_program_missing_from_a_present_drive_was_removed() {
+        let there = |have: &'static [&'static str]| move |p: &str| have.contains(&p);
+        assert!(!removed(r"C:\a.exe", there(&[r"C:\", r"C:\a.exe"])));
+        assert!(removed(r"C:\a.exe", there(&[r"C:\"])));
+        assert!(!removed(r"E:\games\a.exe", there(&[r"C:\"])), "unplugged");
+        assert!(!removed(r"\\nas\apps\a.exe", there(&[r"C:\"])), "share out of reach");
+        assert!(removed(r"\\nas\apps\a.exe", there(&[r"\\nas\apps\"])));
+        assert!(removed("a.exe", there(&[r"C:\"])));
+        assert!(removed("é:", there(&[])), "odd text does not panic");
+    }
+}
