@@ -550,7 +550,7 @@ impl App {
     pub fn media_changed(&mut self) {
         let now = self.media.snapshot();
         if now != self.playing {
-            self.playing = now;
+            self.keep_focus(|app| app.playing = now);
             self.dirty_bars();
             self.popup.dirty = true;
             self.fit_panel();

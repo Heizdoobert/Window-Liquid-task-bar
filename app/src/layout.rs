@@ -447,6 +447,21 @@ pub fn first_of_tray(order: &[Target]) -> Option<Target> {
     order.iter().copied().find(|t| matches!(t, Chevron | Tray(_) | Input | Net | Volume | Battery | Control | Clock | Notifications))
 }
 
+/// The buttons changed from `old` to `new` with the keyboard on `focus`: it stays if it is still
+/// there, else goes to the next of the old ones still there, else the one before. A focus that
+/// was already gone goes to the notification area. None when `new` is empty.
+pub fn refocus(old: &[Target], new: &[Target], focus: Option<Target>) -> Option<Target> {
+    if let Some(f) = focus.filter(|f| new.contains(f)) {
+        return Some(f);
+    }
+    let stays = |t: &&Target| new.contains(*t);
+    match focus.and_then(|f| old.iter().position(|t| *t == f)) {
+        Some(at) => old[at..].iter().find(stays).or_else(|| old[..at].iter().rev().find(stays)).copied(),
+        None => first_of_tray(new),
+    }
+    .or_else(|| new.first().copied())
+}
+
 // ---------- What a button shows ----------
 
 pub use crate::badges::{Badge, Progress};
@@ -744,6 +759,24 @@ mod tests {
         assert_eq!(next_app(&order, None, true), Some(More));
         assert_eq!(next_app(&[Start], None, false), None);
         assert_eq!(first_of_tray(&order), Some(Chevron));
+    }
+
+    #[test]
+    fn focus_goes_to_a_neighbour() {
+        use Target::*;
+        let t = |n| Tray(TrayId::Window(1, n));
+        let old = [Start, Chevron, t(0), t(1), t(2), Net];
+        // Still there: it stays.
+        assert_eq!(refocus(&old, &old, Some(t(1))), Some(t(1)));
+        // Gone or gone behind the arrow: the next one, then the one before.
+        assert_eq!(refocus(&old, &[Start, Chevron, t(0), t(2), Net], Some(t(1))), Some(t(2)));
+        assert_eq!(refocus(&old, &[Start, Chevron, t(0)], Some(t(1))), Some(t(0)));
+        assert_eq!(refocus(&old, &[Start, Net], Some(t(1))), Some(Net));
+        // Gone before the change, or nothing of the old left.
+        assert_eq!(refocus(&old, &[Start, Net], Some(t(9))), Some(Net));
+        assert_eq!(refocus(&old, &[Start, Net], None), Some(Net));
+        assert_eq!(refocus(&old, &[Clock], Some(t(1))), Some(Clock));
+        assert_eq!(refocus(&old, &[], Some(t(1))), None);
     }
 
     #[test]

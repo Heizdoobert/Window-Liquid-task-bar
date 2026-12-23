@@ -42,6 +42,20 @@ impl App {
         (order, on)
     }
 
+    /// Runs `change`, which may take buttons off the dock: the focus ring moves to a neighbour
+    /// when its own button goes.
+    pub(super) fn keep_focus(&mut self, change: impl FnOnce(&mut Self)) {
+        if self.pad.is_none() {
+            return change(self);
+        }
+        let (old, on) = self.key_order();
+        change(self);
+        let (new, _) = self.key_order();
+        if let Some(t) = layout::refocus(&old, &new, on) {
+            self.pad = Some(view::spot_of(t));
+        }
+    }
+
     /// Win+T: the keyboard goes to the first app's button, or on to the next (`back`: with Shift,
     /// the one before).
     pub fn focus_apps(&mut self, back: bool) {

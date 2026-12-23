@@ -212,6 +212,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Live glass lỗi được thử lại** sau 2, 4, 8, 16, 32 rồi mỗi 60 giây (`watch::again`, timer `T_BEHIND`), kể cả khi dock đứng yên; dock đang ẩn thì không. Trên màn hình HDR mở live glass không được, nên dock nay vẽ lại khoảng mỗi phút một lần (suy từ code, chưa đo). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **`Taskband::install` lỗi được thử lại** thêm 6 lần (2 đến 60 giây, timer `T_BAND`), và một đợt mới khi Explorer khởi động lại; không thử trong `--qa`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **`tray.show_all`** (không icon nào nằm sau mũi tên): đã nối; mở overflow cũng đọc tray qua `tray_changed`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
+- **Giữ focus bàn phím** khi nút tray, pin, ngôn ngữ nhập hoặc media đang được chọn biến mất: chuyển sang nút bên cạnh (`layout::refocus`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 110 passed, 1 ignored (app) + 27 + 6 passed.
 
 ### E. Sau khi chạy ổn
 
@@ -231,7 +232,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
 - Dock hẹp (nhiều app, màn hình nhỏ), nhất là khi `tray.show_all` bật: icon tray có thể không nằm trên dock mà cũng không nằm trong mũi tên (overflow). Suy từ code, chưa chạy để xác nhận.
-- Còn mở: nếu icon tray đang giữ focus bàn phím biến mất, vòng focus mất theo (`ui/reach.rs`).
 
 ## 8. Checklist Windows 11, theo ưu tiên
 

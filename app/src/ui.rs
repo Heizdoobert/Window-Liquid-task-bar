@@ -184,6 +184,10 @@ impl App {
     }
 
     pub fn tray_changed(&mut self) {
+        self.keep_focus(Self::read_tray);
+    }
+
+    fn read_tray(&mut self) {
         self.tray = tray::icons();
         // `tray.show_all`: none waits behind the arrow. These are copies, so turning it off
         // brings Windows' own choice back with the next read.
@@ -208,7 +212,8 @@ impl App {
         // QA: the made-up status keeps the volume and mute the run set (C5, C7).
         let s = if self.qa { Status { volume: self.status.volume, ..Status::qa() } } else { Status::read() };
         if s != self.status {
-            self.status = s;
+            // The battery's and the input language's buttons come and go with it.
+            self.keep_focus(|app| app.status = s);
             self.dirty_bars();
         }
     }
