@@ -355,7 +355,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
             }
         }
         None => {
-            app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, room, w, h), 1.0);
+            app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, 0.0, w, room + h), 1.0);
         }
     }
     let l = bar_layout(app, i);

@@ -24,6 +24,7 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - Đã gộp vào `integrate`: `lt/shell` (`42667ce`), `lt/config` (`59b3acf`), `lt/tasks` (`aad5750`), `lt/taskband` (`7d31e29`), kịch bản `app` của harness (`b617523`), `lt/render` kèm bản sửa lỗi (`7c19349`, `d17b3e4`), `lt/dock` (`1536054`).
 - Kiểm tra trên Linux tại `6cc7468`, target `x86_64-pc-windows-gnu`: release build, clippy và build test cho Windows đều exit 0; test chạy trên Linux: 82 (app) + 27 (`liquid-look`) + 6 (`taskband`) passed. Test phía Windows chạy trên Wine 10: 105 passed, 0 failed, 1 ignored.
 - **Lần build đầu trên Windows** (Windows 11 build 26300, GNU host, rustc 1.100.1), tại `891c987`: `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0. Test: 108 passed, 1 ignored (`glassbar`, mục bỏ qua là `mixer::tests::reads_this_pc`) + 27 (`liquid-look`) + 6 (`liquid-taskband`) passed, 0 failed. `roundtrip` tự bỏ qua vì không đặt `LIQUID_TASKBAND_LIVE_TEST`. Sáu commit sửa lỗi từ `89b855f` đến `891c987` đều qua clippy riêng từng commit.
+- **Sau dọn C4 và render bước 5** (cùng máy, GNU host): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0: 108 passed, 1 ignored (`glassbar`) + 27 (`liquid-look`) + 6 (`liquid-taskband`) passed; `roundtrip` tự bỏ qua. App không được chạy.
 - **App chưa được chạy lần nào** trên Windows, kể cả `--qa`; `qa\*.ps1` cũng chưa chạy. "Xong" trong tài liệu này nghĩa là xong phía code.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
@@ -185,7 +186,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 - **B12 (còn một phần).** `view::metrics` luôn trả `Metrics::STANDARD` (dock nổi, cỡ standard); cần đọc `size` và `docked` (cùng D7). `bar_frame` và `bar_layout` cũng luôn dùng `Edge::Bottom` (khóa `edge`).
 - **C4 (còn phần nhìn).** Theme sáng và high contrast chưa từng được nhìn thấy.
-- **Render bước 5.** Nối `liquid::picture` và phần bóng.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
 - **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all`.
 - **Live glass lỗi** chỉ được thử mở lại sau 60 giây (`host.rs`, `behind_tried`).
@@ -210,6 +210,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows. Commit `1f531c9`.
 - **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: chỉ parse, chưa chạy. Commit `891c987`.
 - **C4 (dọn code).** Đã xóa `view::TINT` và tham số thừa của `glass::make_glass`, `gfx::Look`, `gfx::Warp` và hai tham số của `draw_glass`, `view::step_weight`, `SWELL`, `Shape::swell`/`at`, `liquid::swell_maps`, `rest_maps`, các trường con trỏ/sức nặng của `Bar` và mục `weight` trong QA state. Di chuột trên dock không còn vẽ lại mỗi lần chuột nhúc nhích hay mỗi 15 ms (nghi là nguyên nhân lag khi bấm, chưa xác nhận vì chưa chạy app). `view::glass_surface` giữ lại có chủ ý: là phần dự phòng của launcher và pop-up. Các check D12 đến D16 trong `qa\qa.ps1` và phần quay hiệu ứng phồng (`docs/demo.webp`) trong `qa\media.ps1` đã bỏ; hai script mới chỉ được parse. `CLAUDE.md` và `PRODUCT.md` còn nhắc tới hiệu ứng cũ.
+- **Render bước 5.** Kính wallpaper/solid vẽ bằng `liquid::picture` cho cả cửa sổ (cao `h + room`), nên có bóng ở phần trên dock như live mode. Window region (`limit_clicks`) không đổi, vẫn cắt đuôi bóng phía trên lề 6 DIP ở cả hai chế độ. Chưa kiểm trên Windows (mục 23 phần 8).
 
 ### E. Sau khi chạy ổn
 
@@ -260,6 +261,7 @@ Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI.
 20. [ ] Jump list (file gần đây) trong menu chuột phải; kéo đổi chỗ nút.
 21. [ ] `glass.mode = "live"`: đổi theme sáng, high contrast, kiểm chữ còn đọc được.
 22. [ ] Cửa sổ snap: mép dưới có bị vùng bóng của dock chiếm click không.
+23. [ ] `glass.mode` wallpaper và solid: bóng phía trên dock đúng, kính không lệch dọc so với wallpaper; di chuột và bấm trên dock không còn lag.
 
 ## 9. Quyết định thiết kế
 

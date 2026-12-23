@@ -672,8 +672,9 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
         return;
     }
     let s = b.screen.scale;
-    let px = liquid::compose(bd, b.x, b.y, b.w.max(0) as usize, b.h.max(0) as usize, view::DOCK_R * s, s);
-    let (w, h) = (b.w as u32, b.h as u32);
+    // The whole window: the shadow falls into the room above the dock.
+    let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
+    let px = liquid::picture(bd, b.x, b.y - b.room, w as usize, h as usize, &view::dock_shape(b), s);
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
 }

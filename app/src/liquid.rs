@@ -294,8 +294,3 @@ pub fn bend_scale(s: f32) -> f32 {
 pub fn picture(b: &Backdrop, wx: i32, wy: i32, ww: usize, wh: usize, shape: &Shape, s: f32) -> Vec<u8> {
     wallpaper::compose(b, (wx, wy), &shape.pane(ww, wh, s), &style())
 }
-
-/// `picture` for a pane that fills its window (no room for a shadow).
-pub fn compose(b: &Backdrop, wx: i32, wy: i32, w: usize, h: usize, radius: f32, s: f32) -> Vec<u8> {
-    picture(b, wx, wy, w, h, &Shape::new(0.0, w as f32, h as f32, radius, s, true), s)
-}
