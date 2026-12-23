@@ -34,8 +34,8 @@ each screen. It does what the taskbar does, faster, and nothing else.
   the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
   a full-screen window.
 - **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
-- **Part of Windows from the first second.** A sign-in task starts Glassbar with the desktop, not
-  after the other start-up apps. If Windows' Start menu opens all the same (a program run as
+- **Part of Windows from the first second.** With Start with Windows on, a Run key entry starts
+  Glassbar at sign-in. If Windows' Start menu opens all the same (a program run as
   administrator is in front), the launcher takes its place.
 - **Small and quiet.** One native executable, no web engine, no background services, no
   telemetry. Hidden: no CPU and a few MB of memory in use; the screen is looked at only while

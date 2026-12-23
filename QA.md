@@ -21,11 +21,17 @@ A release passes all of these:
    while Glassbar runs, maximized windows use the whole screen with auto-hide (or stop above
    the dock without it), tray icons come to Glassbar,
    Win opens the launcher with the keyboard, Esc closes it, Win+E still opens File Explorer,
-   the launcher replaces Windows' Start menu when that opens anyway, the sign-in task, a second
+   the launcher replaces Windows' Start menu when that opens anyway, a second
    start at sign-in, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
    again at the end.
 
+`qa\desktop.ps1` still reads `%APPDATA%\glassbar\glassbar.json` and checks a sign-in task; both are
+gone (settings are in `%APPDATA%\liquid-taskbar\config.toml`, start with Windows is a Run key). Fix
+the script before trusting it.
+
 ## Results
+
+The results below are from the original Glassbar, not from liquid-taskbar.
 
 ### 1.0.0, 2026-12-23
 
