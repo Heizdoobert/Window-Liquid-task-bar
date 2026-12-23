@@ -21,7 +21,7 @@ use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Imaging::*;
 use windows::Win32::System::Com::*;
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, PostMessageW};
 use windows::core::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
@@ -32,6 +32,7 @@ pub use crate::draw::{Align, Color, Fit, Rect};
 use crate::draw::{PathSink, Pt, icon_path_data, walk_path};
 use liquid_look::mode::GlassMode;
 use liquid_look::screen::{Edges, to_native, upright};
+use liquid_look::watch::{self, Change};
 
 /// Direct2D's form of a rectangle.
 trait D2dRect {
@@ -516,6 +517,10 @@ struct Duplication {
     context: ID3D11DeviceContext,
     /// The texture handed over, and the strip it was made for.
     out: Option<(Edges, ID3D11Texture2D, IDXGIKeyedMutex)>,
+    /// A copy of the strip the processor can read, and the strip it was made for.
+    probe: Option<(Edges, ID3D11Texture2D)>,
+    /// The strip handed over last, as a number; None when it was not worked out.
+    hash: Option<u64>,
 }
 
 impl Duplication {
@@ -530,29 +535,74 @@ impl Duplication {
             D3D11CreateDevice(&adapter, D3D_DRIVER_TYPE_UNKNOWN, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, None, D3D11_SDK_VERSION, Some(&mut d3d), None, Some(&mut context))?;
             let (d3d, context) = (d3d.ok_or_else(|| Error::from(E_FAIL))?, context.ok_or_else(|| Error::from(E_FAIL))?);
             let dup = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&d3d)?;
-            Ok(Duplication { dup, d3d, context, out: None })
+            Ok(Duplication { dup, d3d, context, out: None, probe: None, hash: None })
         }
     }
 
-    /// Waits for the next frame and hands its strip over when something in it changed (or `all`).
-    /// True when it did.
-    fn step(&mut self, watch: &Watch, all: bool) -> Result<bool> {
+    /// Waits for the next frame and hands its strip over when it looks different, or is not the
+    /// one `shown`. True when it did. `screen`: its place on the desktop and its rotation.
+    fn step(&mut self, watch: &Watch, shown: Option<Edges>, screen: (RECT, u8)) -> Result<bool> {
         // SAFETY: the frame is released before returning.
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut res: Option<IDXGIResource> = None;
-            self.dup.AcquireNextFrame(250, &mut info, &mut res)?;
-            // 0: only the pointer moved (or the duplication's empty first frame).
+            self.dup.AcquireNextFrame(watch::FRAME_WAIT.as_millis() as u32, &mut info, &mut res)?;
+            // (Read after the wait: the strip wanted may have changed during it.)
             let want = watch.state().want;
-            let done = if info.LastPresentTime != 0 && (all || frame_touches(&self.dup, &info, want)) { self.hand_over(watch, want, res.as_ref()) } else { Ok(false) };
-            drop(res);
+            let change = if info.LastPresentTime == 0 {
+                Change::None // only the pointer moved (or the duplication's empty first frame)
+            } else if shown != Some(want) {
+                Change::Theirs
+            } else {
+                watch::judge(changed(&self.dup, &info).as_deref(), want, || own_windows(screen))
+            };
+            let done = self.take(watch, want, change, res);
             self.dup.ReleaseFrame()?;
             done
         }
     }
 
-    fn hand_over(&mut self, watch: &Watch, want: Edges, frame: Option<&IDXGIResource>) -> Result<bool> {
+    fn take(&mut self, watch: &Watch, want: Edges, change: Change, frame: Option<IDXGIResource>) -> Result<bool> {
         let Some(frame) = frame else { return Ok(false) };
+        let hash = match change {
+            Change::None => return Ok(false),
+            Change::Theirs => None,
+            Change::Ours => {
+                let hash = self.hash_strip(want, &frame.cast()?)?;
+                if self.hash == Some(hash) {
+                    return Ok(false);
+                }
+                Some(hash)
+            }
+        };
+        self.hand_over(watch, want, &frame.cast()?)?;
+        self.hash = hash;
+        Ok(true)
+    }
+
+    fn hash_strip(&mut self, want: Edges, frame: &ID3D11Texture2D) -> Result<u64> {
+        let mut desc = strip_desc(want, D3D11_RESOURCE_MISC_FLAG(0));
+        (desc.Usage, desc.BindFlags, desc.CPUAccessFlags) = (D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ.0 as u32);
+        // SAFETY: textures of our own device; the rows are read while the texture is mapped, and
+        // the slice ends with the last row's pixels.
+        unsafe {
+            if self.probe.as_ref().is_none_or(|(r, _)| *r != want) {
+                let mut tex: Option<ID3D11Texture2D> = None;
+                self.d3d.CreateTexture2D(&desc, None, Some(&mut tex))?;
+                self.probe = tex.map(|t| (want, t));
+            }
+            let Some((_, tex)) = &self.probe else { return Err(Error::from(E_FAIL)) };
+            self.context.CopySubresourceRegion(tex, 0, 0, 0, 0, frame, 0, Some(&texture_box(want)));
+            let mut map = D3D11_MAPPED_SUBRESOURCE::default();
+            self.context.Map(tex, 0, D3D11_MAP_READ, 0, Some(&mut map))?;
+            let (pitch, row, rows) = (map.RowPitch as usize, desc.Width as usize * 4, desc.Height as usize);
+            let hash = watch::hash_rows(std::slice::from_raw_parts(map.pData.cast::<u8>(), pitch * (rows - 1) + row), pitch, row, rows);
+            self.context.Unmap(tex, 0);
+            Ok(hash)
+        }
+    }
+
+    fn hand_over(&mut self, watch: &Watch, want: Edges, frame: &ID3D11Texture2D) -> Result<()> {
         // SAFETY: textures of our own device; the mutex is held around the copy, and `watch.ready`
         // is false, so the UI thread is not reading.
         unsafe {
@@ -563,9 +613,9 @@ impl Duplication {
                 let tex = tex.ok_or_else(|| Error::from(E_FAIL))?;
                 self.out = Some((want, tex.clone(), tex.cast()?));
             }
-            let Some((_, tex, mutex)) = &self.out else { return Ok(false) };
+            let Some((_, tex, mutex)) = &self.out else { return Err(Error::from(E_FAIL)) };
             mutex.AcquireSync(0, 1000)?;
-            self.context.CopySubresourceRegion(tex, 0, 0, 0, 0, &frame.cast::<ID3D11Texture2D>()?, 0, Some(&texture_box(want)));
+            self.context.CopySubresourceRegion(tex, 0, 0, 0, 0, frame, 0, Some(&texture_box(want)));
             mutex.ReleaseSync(0)?;
             let mut s = watch.state();
             if new {
@@ -573,36 +623,36 @@ impl Duplication {
                 s.version += 1;
             }
             s.got = want;
-            Ok(true)
+            Ok(())
         }
     }
 }
 
 /// The `behind` thread. `every`: the shortest time between two looks at the screen; changes in
 /// between add up in the next frame's rectangles, so none is missed.
-fn watch_screen(watch: &Watch, adapter: LUID, area: RECT, every: Duration, notify: isize) {
+fn watch_screen(watch: &Watch, adapter: LUID, screen: (RECT, u8), every: Duration, notify: isize) {
     let publish = || {
         watch.ready.store(true, Ordering::Release);
         crate::post(notify, WM_BEHIND, 0);
     };
     let mut dup: Option<Duplication> = None;
-    let mut failures = 0;
+    // In a row: failures, and refusals because of the lock screen.
+    let (mut failures, mut denied) = (0, 0);
     let mut shown: Option<Edges> = None;
     while !watch.stopped() {
         if watch.ready.load(Ordering::Acquire) {
             std::thread::park();
             continue;
         }
-        let want = watch.state().want;
         let step = match &mut dup {
             Some(d) => {
-                let r = d.step(watch, shown != Some(want));
+                let r = d.step(watch, shown, screen);
                 if r.as_ref().map_or_else(|e| e.code() == DXGI_ERROR_WAIT_TIMEOUT, |_| true) {
-                    failures = 0;
+                    (failures, denied) = (0, 0);
                 }
                 r
             }
-            None => Duplication::open(adapter, area).map(|d| {
+            None => Duplication::open(adapter, screen.0).map(|d| {
                 dup = Some(d);
                 // Whatever changed meanwhile is not in the new duplication's rectangles.
                 shown = None;
@@ -622,46 +672,63 @@ fn watch_screen(watch: &Watch, adapter: LUID, area: RECT, every: Duration, notif
             // The lock screen or an administrator prompt: until it goes, there is nothing to show.
             Err(e) if e.code() == E_ACCESSDENIED || e.code() == DXGI_ERROR_SESSION_DISCONNECTED => {
                 dup = None;
-                std::thread::park_timeout(Duration::from_secs(1));
+                std::thread::park_timeout(watch::denied(denied));
+                denied += 1;
             }
             Err(e) => {
                 // Lost to a display change, a full-screen program or the driver: open it again.
                 dup = None;
                 failures += 1;
-                if failures == 6 {
+                if failures == watch::GIVE_UP {
                     watch.state().lost = Some(e.code());
                     publish();
                     return;
                 }
-                std::thread::park_timeout(Duration::from_millis(300));
+                std::thread::park_timeout(watch::RETRY);
             }
         }
     }
 }
 
-/// Whether a duplicated frame changed anything inside `band` (its own pixels).
-fn frame_touches(dup: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO, band: Edges) -> bool {
+/// The rectangles a duplicated frame changed (its own pixels), None when Windows does not say.
+fn changed(dup: &IDXGIOutputDuplication, info: &DXGI_OUTDUPL_FRAME_INFO) -> Option<Vec<Edges>> {
     let n = info.TotalMetadataBufferSize;
     if n == 0 {
-        return true;
+        return None;
     }
-    let hit = |r: &RECT| r.left < band[2] && r.right > band[0] && r.top < band[3] && r.bottom > band[1];
     let mut rects = vec![RECT::default(); (n as usize / std::mem::size_of::<RECT>()) + 1];
-    let mut used = 0u32;
+    let mut moves = vec![DXGI_OUTDUPL_MOVE_RECT::default(); (n as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()) + 1];
+    let (mut dirty, mut moved) = (0u32, 0u32);
     // SAFETY: buffers sized from the frame's metadata size.
     unsafe {
-        if dup.GetFrameDirtyRects(n, rects.as_mut_ptr(), &mut used).is_err() {
-            return true;
-        }
-        if rects[..used as usize / std::mem::size_of::<RECT>()].iter().any(hit) {
-            return true;
-        }
-        let mut moves = vec![DXGI_OUTDUPL_MOVE_RECT::default(); (n as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()) + 1];
-        if dup.GetFrameMoveRects(n, moves.as_mut_ptr(), &mut used).is_err() {
-            return true;
-        }
-        moves[..used as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>()].iter().any(|m| hit(&m.DestinationRect))
+        dup.GetFrameDirtyRects(n, rects.as_mut_ptr(), &mut dirty).ok()?;
+        dup.GetFrameMoveRects(n, moves.as_mut_ptr(), &mut moved).ok()?;
     }
+    rects.truncate(dirty as usize / std::mem::size_of::<RECT>());
+    moves.truncate(moved as usize / std::mem::size_of::<DXGI_OUTDUPL_MOVE_RECT>());
+    Some(rects.iter().chain(moves.iter().map(|m| &m.DestinationRect)).map(edges).collect())
+}
+
+/// This process's visible windows, in the duplicated picture of the screen (`area`, `turns`).
+fn own_windows((area, turns): (RECT, u8)) -> Vec<Edges> {
+    unsafe extern "system" fn add(h: HWND, data: LPARAM) -> BOOL {
+        // SAFETY: `data` is the Vec below, alive for the enumeration; plain queries of a window.
+        unsafe {
+            let list = &mut *(data.0 as *mut Vec<RECT>);
+            let (mut pid, mut r) = (0u32, RECT::default());
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid == std::process::id() && IsWindowVisible(h).as_bool() && GetWindowRect(h, &mut r).is_ok() {
+                list.push(r);
+            }
+        }
+        TRUE
+    }
+    let mut list: Vec<RECT> = Vec::new();
+    // SAFETY: the callback writes into `list`, which outlives the call.
+    unsafe {
+        let _ = EnumWindows(Some(add), LPARAM((&mut list as *mut Vec<RECT>) as isize));
+    }
+    list.into_iter().map(|r| native(area, turns, r)).collect()
 }
 
 /// Where the desktop rectangle `band` lies in the duplicated picture of the screen `area`.
@@ -899,7 +966,7 @@ impl Gfx {
             stop: AtomicBool::new(false),
         });
         let (theirs, every, notify) = (watch.clone(), Duration::from_secs(1) / style.max_fps, self.notify);
-        let thread = std::thread::Builder::new().name("behind".into()).spawn(move || watch_screen(&theirs, luid, area, every, notify)).ok()?.thread().clone();
+        let thread = std::thread::Builder::new().name("behind".into()).spawn(move || watch_screen(&theirs, luid, (area, turns), every, notify)).ok()?.thread().clone();
         Some(Behind { watch, thread, area, turns, scale: crate::glass::scale_at(area), band, tex, bitmap, version: 0, shared: None, has_frame: false, fresh: false })
     }
 
