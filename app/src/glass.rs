@@ -84,14 +84,52 @@ fn corners(hwnd: HWND, corner: DWM_WINDOW_CORNER_PREFERENCE, border: u32) {
     }
 }
 
-/// Leaves a window out of screen captures, its own live glass included, or lets it back in.
-/// Only live glass needs it, and it hides the window from screenshots and screen sharing: turn
-/// it on before opening the capture, and off as soon as the mode is no longer live. False when
-/// Windows refused: live glass would then show itself, so treat the capture as lost.
-#[allow(dead_code)] // until `main.rs` calls it on a mode change
-pub fn hide_from_capture(hwnd: HWND, hide: bool) -> bool {
-    // SAFETY: a display setting on our own window.
-    unsafe { SetWindowDisplayAffinity(hwnd, if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }).is_ok() }
+/// Leaves our windows out of screen captures, their own live glass included, or lets them back
+/// in. Pass every window that shows live glass, hidden ones too. It also keeps them out of
+/// screenshots and screen sharing, so: on before `Gfx::behind_open`, off once no `Behind` is
+/// left. Cheap when nothing changes.
+///
+/// False when Windows refused (all are then let back in): live glass would show itself, so treat
+/// the capture as lost.
+#[allow(dead_code)] // until the host calls it
+pub fn hide_from_capture(windows: &[HWND], hide: bool) -> bool {
+    let want = if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+    let mut changed = false;
+    for &hwnd in windows {
+        let mut now = 0;
+        // SAFETY: a display setting on our own window.
+        unsafe {
+            if GetWindowDisplayAffinity(hwnd, &mut now).is_ok() && now == want.0 {
+                continue;
+            }
+            if SetWindowDisplayAffinity(hwnd, want).is_err() {
+                if hide {
+                    hide_from_capture(windows, false);
+                }
+                return false;
+            }
+        }
+        changed = true;
+    }
+    if hide && changed {
+        // The desktop is put together without them only from its next frame on, and the glass's
+        // first picture (`Gfx::behind_seed`) is taken right after this.
+        // SAFETY: waits for that frame.
+        let _ = unsafe { DwmFlush() };
+    }
+    true
+}
+
+/// Asks for WM_WTSSESSION_CHANGE messages (`liquid_look::watch::session_away`) for `hwnd`, or
+/// ends that, which must be done before the window goes. False when Windows refused.
+#[allow(dead_code)] // until the host calls it
+pub fn watch_session(hwnd: HWND, on: bool) -> bool {
+    // Declared here: the `windows` crate has them in a feature nothing else needs.
+    windows::core::link!("wtsapi32.dll" "system" fn WTSRegisterSessionNotification(hwnd: HWND, flags: u32) -> BOOL);
+    windows::core::link!("wtsapi32.dll" "system" fn WTSUnRegisterSessionNotification(hwnd: HWND) -> BOOL);
+    const NOTIFY_FOR_THIS_SESSION: u32 = 0;
+    // SAFETY: wtsapi32's documented functions, given our own window.
+    unsafe { if on { WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) } else { WTSUnRegisterSessionNotification(hwnd) }.as_bool() }
 }
 
 /// What the system asks of the look.

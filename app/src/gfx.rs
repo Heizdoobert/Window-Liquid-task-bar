@@ -225,6 +225,9 @@ pub struct Gfx {
     notify: isize,
     /// Drawn by the processor (WARP): no graphics driver, or it keeps failing.
     software: bool,
+    /// The session is locked or disconnected: no screen is watched. Set it from
+    /// `liquid_look::watch::session_away`, and drop every `Behind` when it turns true.
+    pub away: bool,
 }
 
 /// What is made on the graphics device, and lost with it.
@@ -831,6 +834,7 @@ impl Gfx {
                 fx: HashMap::new(),
                 notify: h,
                 software,
+                away: false,
             })
         }
     }
@@ -946,12 +950,12 @@ impl Gfx {
     // ---------- What is behind a window ----------
 
     /// Starts watching the screen whose desktop rectangle is `area`, keeping the strip `band`
-    /// (screen pixels) of it. None when the glass is not live, or cannot be on this screen: it
+    /// (screen pixels) of it. None when the glass is not live, the session is away, or it cannot be on this screen: it
     /// belongs to another graphics adapter, or shows HDR, whose brightness the 8-bit copy loses.
     /// The caller falls back to the wallpaper.
     pub fn behind_open(&self, area: RECT, band: RECT) -> Option<Behind> {
         let style = crate::liquid::style();
-        if style.mode != GlassMode::Live || self.software {
+        if style.mode != GlassMode::Live || self.software || self.away {
             return None;
         }
         // SAFETY: plain queries of DXGI objects owned here.
