@@ -42,8 +42,8 @@ each screen. It does what the taskbar does, faster, and nothing else.
   the dock is up.
 - **Always gives the taskbar back.** On quitting, on uninstall, and if Glassbar is killed or
   keeps crashing (a guard process restores it; after a single crash it starts Glassbar again).
-  Signing out with Glassbar set to start with Windows leaves the taskbar on auto-hide, so it
-  does not flash up at the next sign-in.
+  Signing out and shutting down give it back too, so it can show for a moment at the next
+  sign-in.
 
 ## On purpose, not in Glassbar
 

@@ -148,45 +148,6 @@ pub fn retry_secs(failed: u32) -> u64 {
     if failed < 60 { 1 } else { 30 }
 }
 
-/// What to do for a guard process to be running.
-#[derive(Debug, PartialEq, Eq)]
-pub enum GuardStep {
-    Refuse,
-    Keep,
-    Start,
-}
-
-/// `stopped`: ended for good (signing out). `ended`: whether the guard we know has ended, if
-/// that could be told.
-pub fn guard_step(stopped: bool, ended: Option<bool>) -> GuardStep {
-    match (stopped, ended) {
-        (true, _) => GuardStep::Refuse,
-        (false, Some(false)) => GuardStep::Keep,
-        (false, _) => GuardStep::Start,
-    }
-}
-
-/// What WM_ENDSESSION asks for.
-#[derive(Debug, PartialEq, Eq)]
-pub enum EndSession {
-    /// Shutting down was called off: carry on.
-    Stay,
-    /// Quit, the taskbar left on auto-hide: Glassbar starts again at sign-in.
-    KeepHidden,
-    /// Quit, the taskbar given back.
-    Restore,
-}
-
-/// From the message's parameters. `starts_again`: Windows starts Glassbar at sign-in.
-pub fn end_session(wparam: usize, lparam: isize, starts_again: bool) -> EndSession {
-    const CLOSEAPP: isize = 1; // only this program is closed, for an update: nobody signs out
-    match (wparam != 0, lparam & CLOSEAPP != 0 || !starts_again) {
-        (false, _) => EndSession::Stay,
-        (true, true) => EndSession::Restore,
-        (true, false) => EndSession::KeepHidden,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,20 +309,7 @@ mod tests {
     }
 
     #[test]
-    fn the_guard_is_started_when_it_is_not_known_to_run() {
-        assert_eq!(guard_step(false, Some(false)), GuardStep::Keep);
-        assert_eq!(guard_step(false, Some(true)), GuardStep::Start);
-        assert_eq!(guard_step(false, None), GuardStep::Start);
-        assert_eq!(guard_step(true, Some(false)), GuardStep::Refuse);
+    fn the_guard_slows_down_but_never_gives_up() {
         assert_eq!((retry_secs(0), retry_secs(60), retry_secs(u32::MAX)), (1, 30, 30));
-    }
-
-    #[test]
-    fn the_end_of_the_session() {
-        assert_eq!(end_session(0, 0, true), EndSession::Stay);
-        assert_eq!(end_session(1, 0, true), EndSession::KeepHidden);
-        assert_eq!(end_session(1, 0x8000_0000, true), EndSession::KeepHidden, "signing out");
-        assert_eq!(end_session(1, 0, false), EndSession::Restore);
-        assert_eq!(end_session(1, 1, true), EndSession::Restore, "closed for an update");
     }
 }

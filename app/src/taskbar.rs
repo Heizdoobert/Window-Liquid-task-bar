@@ -7,13 +7,13 @@
 //! Uninstall, from the panic hotkey (`panic_restore`), and from the `--guard` process, which
 //! outlives a Glassbar that crashed or was ended from Task Manager. While the file is missing
 //! nothing here hides the taskbar again: someone gave it back.
-//! At sign-out, when Glassbar starts with Windows, it is not given back (`KEEP_TASKBAR` in
-//! host.rs): Windows then signs in with the taskbar already on auto-hide, so it never flashes up.
+//! At sign-out too, even when Glassbar starts with Windows: another program can still stop the
+//! sign-out, and the session then goes on without Glassbar.
 //!
 //! The rules are in `rescue.rs`, with tests. A named mutex keeps one process from hiding while
 //! another gives back.
 
-use crate::rescue::{self, AfterExit, EndSession, GuardStep, Restored, Stock};
+use crate::rescue::{self, AfterExit, Restored, Stock};
 use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ const STATE_FILE: &str = "taskbar.txt";
 /// Set for a Glassbar its guard started again after a crash, and so for that one's guard.
 const RESTARTED: &str = "GLASSBAR_RESTARTED";
 
-/// The panic hotkey was pressed: this process hides nothing any more.
+/// The panic hotkey was pressed, or the session is ending: this process hides nothing any more.
 static GIVEN_BACK: AtomicBool = AtomicBool::new(false);
 /// The state file, once `hide` was called.
 static FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -210,22 +210,13 @@ pub fn hide_again() {
     }
 }
 
-/// WM_ENDSESSION: does what the taskbar needs before the message is answered, as Windows may end
-/// the process right after. The caller quits unless the answer is `Stay`, and on `KeepHidden`
-/// does not call `restore` on its way out. `starts_again`: `install::autostart()`.
-pub fn end_session(data: &Path, wparam: usize, lparam: isize, starts_again: bool) -> EndSession {
-    let what = rescue::end_session(wparam, lparam, starts_again);
-    match what {
-        EndSession::Stay => {}
-        EndSession::KeepHidden => stop_guard(),
-        EndSession::Restore => {
-            GIVEN_BACK.store(true, Ordering::SeqCst);
-            // Once: Windows waits five seconds at most. The guard has the rest.
-            try_restore(data, Duration::ZERO);
-        }
-    }
-    crate::log(&format!("session ending: {what:?}"));
-    what
+/// The session is ending: gives the taskbar back before WM_ENDSESSION is answered, as Windows may
+/// end the process right after. The caller then quits.
+pub fn end_session(data: &Path) {
+    GIVEN_BACK.store(true, Ordering::SeqCst);
+    // Once: Windows waits five seconds at most. What is left is for the way out, the guard and
+    // the next sign-in (`recover`).
+    crate::log(&format!("session ending: {:?}", try_restore(data, Duration::ZERO)));
 }
 
 fn restore_once(data: &Path) -> Restored {
@@ -305,10 +296,9 @@ struct Guard {
     child: Option<Child>,
     /// A thread waits for it to end.
     watched: bool,
-    stopped: bool,
 }
 
-static GUARD: Mutex<Guard> = Mutex::new(Guard { child: None, watched: false, stopped: false });
+static GUARD: Mutex<Guard> = Mutex::new(Guard { child: None, watched: false });
 
 fn guard_slot() -> MutexGuard<'static, Guard> {
     GUARD.lock().unwrap_or_else(|e| e.into_inner())
@@ -329,32 +319,21 @@ fn spawn_guard(pid: u32) -> std::io::Result<Child> {
 pub fn start_guard() -> bool {
     let mut g = guard_slot();
     let ended = g.child.as_mut().and_then(|c| c.try_wait().ok()).map(|code| code.is_some());
-    match rescue::guard_step(g.stopped, ended) {
-        GuardStep::Refuse => return false,
-        GuardStep::Keep => {}
-        GuardStep::Start => match spawn_guard(std::process::id()) {
+    // Not known to run counts as ended.
+    if ended != Some(false) {
+        match spawn_guard(std::process::id()) {
             Ok(c) => g.child = Some(c),
             Err(e) => {
                 crate::log(&format!("guard: {e}"));
                 g.child = None;
                 return false;
             }
-        },
+        }
     }
     if !g.watched {
         g.watched = std::thread::Builder::new().name("guard".into()).spawn(watch_guard).is_ok();
     }
     true
-}
-
-/// Ends the guard for good, without it giving the taskbar back (signing out with
-/// `KEEP_TASKBAR`).
-pub fn stop_guard() {
-    let mut g = guard_slot();
-    g.stopped = true;
-    if let Some(mut c) = g.child.take() {
-        let _ = c.kill();
-    }
 }
 
 fn watch_guard() {
@@ -366,7 +345,8 @@ fn watch_guard() {
             unsafe {
                 WaitForSingleObject(HANDLE(h.as_raw_handle()), INFINITE);
             }
-            if guard_slot().stopped {
+            // Nothing is hidden any more (signing out ends the guard too).
+            if GIVEN_BACK.load(Ordering::SeqCst) {
                 return;
             }
             crate::log("the guard ended: starting it again");
@@ -375,9 +355,10 @@ fn watch_guard() {
         if since.elapsed() < Duration::from_secs(5) {
             std::thread::sleep(Duration::from_secs(2));
         }
-        if !start_guard() && guard_slot().stopped {
+        if GIVEN_BACK.load(Ordering::SeqCst) {
             return;
         }
+        start_guard();
     }
 }
 

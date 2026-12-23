@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, gfx, glass, install, liquid, logic, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::{apps, gfx, glass, install, liquid, logic, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
 use crate::messages::*;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
@@ -43,8 +43,6 @@ static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static START: OnceLock<std::time::Instant> = OnceLock::new();
 static MAIN: AtomicIsize = AtomicIsize::new(0);
-/// The session is ending and Glassbar starts with Windows: the taskbar stays on auto-hide.
-static KEEP_TASKBAR: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -1450,12 +1448,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
         // Answered here, not through the app: it may be busy (or not made yet), and the default
         // would destroy the window but leave Glassbar running with the taskbar hidden. After
         // WM_ENDSESSION Windows may end the process at once, so the taskbar is seen to first.
-        if msg == WM_ENDSESSION && !qa() {
-            // The folder `run` gives `taskbar::hide` outside QA.
-            match taskbar::end_session(&store::data_dir(), w.0, l.0, install::autostart()) {
-                rescue::EndSession::Stay => return LRESULT(0),
-                rescue::EndSession::KeepHidden => KEEP_TASKBAR.store(true, Ordering::SeqCst),
-                rescue::EndSession::Restore => {}
+        if msg == WM_ENDSESSION {
+            if w.0 == 0 {
+                return LRESULT(0); // shutting down was called off
+            }
+            if !qa() {
+                // The folder `run` gives `taskbar::hide` outside QA.
+                taskbar::end_session(&store::data_dir());
             }
         }
         // SAFETY: ends the message loop, and any menu's own loop before it.
@@ -2034,7 +2033,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     unsafe {
         let _ = DestroyWindow(tray_host);
     }
-    if !qa && !KEEP_TASKBAR.load(Ordering::SeqCst) {
+    if !qa {
         taskbar::restore(&data);
     }
     if let Some(app) = app.as_mut() {
