@@ -125,7 +125,7 @@ cargo clippy --locked --workspace --all-targets
 
 - Trên Windows, `cargo test` chạy thêm nhiều test mà Linux bỏ qua.
 - `taskband/tests/roundtrip.rs` luôn tự bỏ qua (in lý do, exit 0), trừ khi `LIQUID_TASKBAND_LIVE_TEST` đúng bằng `1`, để không chiếm taskbar thật. Chỉ đặt biến này trên Wine hoặc máy dùng rồi bỏ; `tools/harness/run.sh tests` đã tự đặt.
-- `qa\qa.ps1` và `qa\desktop.ps1` đã cập nhật theo app hiện tại (`config.toml` trong `%APPDATA%\liquid-taskbar`, Run key thay sign-in task) nhưng mới chỉ được parse, chưa chạy lần nào. `QA.md` vẫn mô tả Glassbar gốc.
+- `qa\qa.ps1` và `qa\desktop.ps1` đã cập nhật theo app hiện tại (`config.toml` trong `%APPDATA%\liquid-taskbar`, Run key thay sign-in task) `desktop.ps1` mới chỉ được parse, chưa chạy lần nào; về `qa.ps1` xem mục 7. `QA.md` vẫn mô tả Glassbar gốc.
 - App hoặc guard còn chạy sẽ khóa `glassbar.exe`, khiến link thất bại. Thoát app trước khi build lại.
 - Khi taskbar đang ẩn, value RunOnce trỏ tới đúng file exe đang chạy. Sau khi mất điện hoặc bị kill, đừng xóa hay chuyển file đó (kể cả `cargo clean`) trước khi taskbar trở lại.
 - Phần lớn `QA.md`, `PRODUCT.md`, `CLAUDE.md`, cùng `docs/screenshots/` và `docs/demo.webp`, là của Glassbar gốc. Số liệu và ảnh trong đó không áp dụng cho phiên bản này.
@@ -210,7 +210,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Test roundtrip của `taskband` an toàn mặc định**: chỉ chạy khi có `LIQUID_TASKBAND_LIVE_TEST=1`, và tiến trình Explorer giả luôn bị kết thúc kể cả khi test hỏng (`Drop`). Commit `916c649`.
 - **Vùng bóng không còn nhận click** (window region theo `layout::Frame::click_area`, đặt trong `host.rs` `limit_clicks`): chưa kiểm trên Windows (mục 22 phần 8). Region cũng cắt đuôi bóng (khoảng 3% alpha) phía trên lề 6 DIP. Commit `5cd8299`.
 - **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows. Commit `1f531c9`.
-- **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: chỉ parse, chưa chạy. Commit `891c987`.
+- **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: lúc commit chỉ parse, chưa chạy. Commit `891c987`.
 - **Công cụ của launcher mở bằng đường dẫn đầy đủ** (`platform::tool_path`, gắn khi dựng danh sách kết quả nên cả "Run as administrator" cũng dùng; công cụ không có trên máy thì không hiện): xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `cd67f35`.
 - **`preview.delay_ms`** (thời gian trỏ vào nút trước khi preview hiện): đã nối, xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `f8aee56`.
 - **Live glass lỗi được thử lại** bằng timer `T_BEHIND` sau 2, 4, 8, 16, 32 và 60 giây (`watch::again`), kể cả khi dock đứng yên; dock đang ẩn thì không. Sau 6 lần thì timer dừng (nguyên nhân cố định như màn hình HDR hay màn hình thuộc adapter khác), chỉ còn thử lại khi dock được vẽ lại vì việc khác, hoặc khi màn hình thay đổi. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `12621d5`.
@@ -240,7 +240,8 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Với `--log`, tooltip của tray và giá trị đã copy được ghi vào log. Xem lại log trước khi chia sẻ.
 - App đã lấy `ITaskbarList3` trước khi `Taskband` chạy có thể không gửi badge cho đến khi app đó khởi động lại.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
-- Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
+- Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn (lượt chạy đầu đã gặp, xem dòng dưới).
+- Lượt `qa\qa.ps1` đầu tiên (2026-12-24): 90 PASS, 6 FAIL. Đã sửa script: S3 chờ 120 s; D6, D8, B13, L2 (và D4, D5) báo SKIP khi Windows từ chối đổi foreground; C2 chờ file được ghi; F1 giới hạn 90 MB khi dock đang hiện; lỗi giữa chừng vẫn tắt app. Mới chỉ parse, chưa chạy lại.
 - Người dùng báo click trên dock bị trễ khi chạy `--qa`. Chưa đo; nghi do `view::step_weight` vẽ lại liên tục, chưa xác nhận.
 - Menu overflow của tray chỉ được tính lại kích thước, hoặc đóng, khi tray đổi. Nếu app, media hay trạng thái đổi lúc menu đang mở, danh sách có thể lệch với menu cho đến lần tray đổi kế tiếp. Suy từ code, chưa chạy để xác nhận.
 - File theme trong `themes\` không được theo dõi: sửa nó chỉ có tác dụng khi giá trị một thiết lập trong `config.toml` đổi (ví dụ đổi `theme` sang `default`, lưu, rồi đổi lại) hoặc khi khởi động lại app. Lưu lại mà không đổi giá trị nào thì không đủ.
