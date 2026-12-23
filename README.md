@@ -134,15 +134,32 @@ but none has been checked in a normal run.**
 | --- | --- | --- |
 | `size` | `"standard"`, `"compact"`, `"touch"` | Size of the dock and its buttons |
 | `docked` | `false`, `true` | Attached to the screen edge instead of floating |
-| `theme` | `"default"` or a file name | A theme file in `%APPDATA%\liquid-taskbar\themes\` |
+| `theme` | `"default"`, `"homestead"` or a file name | `homestead` adds farm pixel art at both ends of the dock. Another name is a theme file in `%APPDATA%\liquid-taskbar\themes\` |
 | `edge` | `"bottom"`, `"top"` | The screen edge of the dock |
 | `combine` | `"always"`, `"when-full"`, `"never"` | When an app's windows share one button |
 | `windows_on` | `"all"`, `"same-monitor"` | Which windows each screen's dock lists |
 | `preview.delay_ms` | `400`, from 0 to 2000 | Time over a button before its preview shows |
 | `tray.show_all` | `false`, `true` | Show every tray icon, none behind the arrow |
 
+`homestead` is built in, so your own `themes\homestead.toml` is no longer read. The theme has only
+been seen at 96 dpi.
+
 `preview.delay_ms` is the key `delay_ms` under `[preview]`, and `tray.show_all` is `show_all` under
 `[tray]`.
+
+### Wheel volume
+
+Turning the mouse wheel over what is playing on the dock changes that app's volume. It has not been
+tried with a real player.
+
+### Mini player
+
+`liquid-mini.exe` is a small YouTube Music window that keeps playing when it is closed. When it is
+in the same folder as `glassbar.exe`, the dock's right-click menu has **Mini player**, which starts
+it. It must ship with `WebView2Loader.dll` beside it; the build puts that file next to the program.
+It is not lighter than a browser tab: about 343 MB of private memory with YouTube Music. Not
+checked: Google sign-in, clicks in its tray menu, and where its window goes with the dock running
+or above 100% scale. The installer does not copy it.
 
 <a id="getting-the-windows-taskbar-back"></a>
 

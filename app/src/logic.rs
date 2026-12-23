@@ -1,5 +1,7 @@
 //! Decisions that need nothing from Windows, so their tests run on any system.
 
+use std::path::{Path, PathBuf};
+
 /// `v` kept between `lo` and `hi`. When they cross (a pop-up wider than its screen), `lo` wins:
 /// the left or top edge stays in view. (`clamp` panics then.)
 pub fn fit(v: i32, lo: i32, hi: i32) -> i32 {
@@ -25,6 +27,11 @@ pub fn reorder(order: &mut Vec<String>, shown: &[String], from: &str, to: &str) 
 /// Where `key` comes in `order`; one never dragged comes after all that were.
 pub fn place(order: &[String], key: &str) -> usize {
     order.iter().position(|o| o == key).unwrap_or(usize::MAX)
+}
+
+/// The file `name` in the folder of the program `exe`, if it is there.
+pub fn beside(exe: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    Some(exe.parent()?.join(name)).filter(|p| exists(p))
 }
 
 /// The drive or network share a path is on: `D:\`, `\\server\share\`.
@@ -53,6 +60,15 @@ pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_beside_ours_is_offered_only_when_it_is_there() {
+        let there = Path::new("apps").join("liquid-mini.exe");
+        let exe = Path::new("apps").join("glassbar.exe");
+        assert_eq!(beside(&exe, "liquid-mini.exe", |p| p == there), Some(there.clone()));
+        assert_eq!(beside(&exe, "liquid-mini.exe", |_| false), None);
+        assert_eq!(beside(Path::new(""), "liquid-mini.exe", |_| true), None);
+    }
 
     #[test]
     fn a_popup_wider_than_its_screen_keeps_its_left_edge() {
