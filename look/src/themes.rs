@@ -1,17 +1,36 @@
-//! Which theme is in force. `default` is built in; any other name is a file in the themes
-//! folder. A file that cannot be read or has a mistake leaves the last good theme in use.
+//! Which theme is in force. `default` and `homestead` are built in; any other name is a file
+//! in the themes folder. A file that cannot be read or has a mistake leaves the last good theme in use.
 //! The caller reads the file, so nothing here touches the disk.
 
 use crate::theme::Theme;
 
-/// The file name a theme's name stands for; None for `default`, which is built in.
-pub fn file_of(name: &str) -> Option<String> {
-    let stem = match name.rsplit_once('.') {
+const HOMESTEAD: &str = include_str!("homestead.toml");
+
+fn stem_of(name: &str) -> &str {
+    match name.rsplit_once('.') {
         Some((stem, ext)) if ext.eq_ignore_ascii_case("toml") => stem,
         _ => name,
-    };
+    }
+}
+
+/// The theme of that name that comes with the program.
+fn built_in(name: &str) -> Option<Theme> {
+    let stem = stem_of(name);
     // Windows file names ignore case.
-    (!stem.eq_ignore_ascii_case("default")).then(|| format!("{stem}.toml"))
+    if stem.eq_ignore_ascii_case("default") {
+        Some(Theme::default())
+    } else if stem.eq_ignore_ascii_case("homestead") {
+        Some(Theme::from_toml(HOMESTEAD).expect("homestead.toml is checked by tests"))
+    } else {
+        None
+    }
+}
+
+/// The file name a theme's name stands for; None for a built-in one.
+pub fn file_of(name: &str) -> Option<String> {
+    built_in(name)
+        .is_none()
+        .then(|| format!("{}.toml", stem_of(name)))
 }
 
 /// The last theme that loaded; the built-in one until then.
@@ -26,17 +45,18 @@ impl Themes {
     }
 
     /// Takes the theme called `name` (a plain file name, as the settings check it). `read` gets
-    /// the file name and gives its text, or why it cannot; it is not called for `default`.
+    /// the file name and gives its text, or why it cannot; it is not called for a built-in theme.
     /// Returns what to tell the user when the theme could not be taken.
     pub fn load(
         &mut self,
         name: &str,
         read: impl FnOnce(&str) -> Result<String, String>,
     ) -> Option<String> {
-        let Some(file) = file_of(name) else {
-            self.good = Theme::default();
+        if let Some(theme) = built_in(name) {
+            self.good = theme;
             return None;
-        };
+        }
+        let file = format!("{}.toml", stem_of(name));
         let loaded = read(&file).and_then(|text| {
             // Notepad may put a byte order mark first.
             Theme::from_toml(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())
@@ -56,6 +76,7 @@ impl Themes {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::EndArt;
 
     const WIDE: &str = "[size.standard]\nbar = 52";
 
@@ -65,7 +86,7 @@ mod tests {
 
     #[test]
     fn names_become_file_names() {
-        for built_in in ["default", "Default", "default.toml", "DEFAULT.TOML"] {
+        for built_in in ["default", "Default", "default.toml", "DEFAULT.TOML", "homestead", "Homestead.TOML"] {
             assert_eq!(file_of(built_in), None, "{built_in}");
         }
         for (name, file) in [
@@ -86,6 +107,20 @@ mod tests {
         assert_eq!(t.load("wide", |_| Ok(WIDE.into())), None);
         assert_eq!(t.load("default", |_| panic!("read")), None);
         assert_eq!(t.current(), &Theme::default());
+    }
+
+    #[test]
+    fn homestead_is_built_in_and_adds_only_the_end_art() {
+        let mut t = Themes::default();
+        for name in ["homestead", "HomeStead.toml"] {
+            assert_eq!(t.load(name, |_| panic!("read")), None);
+            assert_eq!(t.current().layout.end_art, EndArt::Homestead);
+        }
+        let mut plain = t.current().clone();
+        plain.layout.end_art = EndArt::None;
+        assert_eq!(plain, Theme::default());
+        assert_eq!(t.load("default", |_| panic!("read")), None);
+        assert_eq!(t.current().layout.end_art, EndArt::None);
     }
 
     #[test]

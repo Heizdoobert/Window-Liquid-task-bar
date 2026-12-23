@@ -105,7 +105,8 @@ pub fn centered(r: Rect, side: f32) -> Rect {
 /// The dock's measures, from the theme and the settings' `size` and `docked`.
 pub fn metrics(app: &App) -> Metrics {
     let c = app.store.config();
-    Metrics::from_theme(app.themes.current(), c.size, c.docked)
+    let m = Metrics::from_theme(app.themes.current(), c.size, c.docked);
+    Metrics { art: m.art && !crate::liquid::style().high_contrast(), ..m }
 }
 
 /// The screen edge the docks are on.
@@ -385,6 +386,9 @@ pub fn draw_bar(app: &mut App, i: usize) {
         }
     }
     let l = bar_layout(app, i);
+    if let Some(art) = l.art {
+        draw_art_ends(app, art, inset);
+    }
     let m = metrics(app);
     let round = m.button_radius * s;
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
@@ -429,6 +433,21 @@ pub fn draw_bar(app: &mut App, i: usize) {
     }
     let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).collect();
     uia::publish(app.bars[i].hwnd, "Taskbar", elements);
+}
+
+/// The pixel art at the dock's two ends, one picture pixel to a screen pixel.
+fn draw_art_ends(app: &mut App, art: layout::Art, inset: f32) {
+    use liquid_look::decor;
+    let k = art.scale;
+    for (side, sprite, r) in [("left", &decor::LEFT, art.left), ("right", &decor::RIGHT, art.right)] {
+        // Docks on screens of other scales share the pictures, so the scale is in the name.
+        let key = format!("decor:{side}:{k}");
+        // Gone after the graphics were made again.
+        if !app.gfx.has_raw(&key) {
+            app.gfx.put_raw(&key, decor::W * k, decor::H * k, &decor::render(sprite, k));
+        }
+        app.gfx.raw(&key, Rect::new(r.x, r.y + inset, r.w, r.h), 1.0);
+    }
 }
 
 /// An app's button: its icon (and label), and what its state says about it.
