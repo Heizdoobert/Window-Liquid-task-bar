@@ -16,7 +16,6 @@ fn defaults() -> Map<String, Value> {
             "autoHide": true,
             "allDisplays": true,
             "overFullScreen": false,
-            "launchAtLogin": true,
             "webSearch": "https://www.bing.com/search?q=%s"
         },
         "pins": [],

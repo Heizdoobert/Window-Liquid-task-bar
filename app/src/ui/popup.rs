@@ -373,11 +373,13 @@ impl App {
                 crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
             }
             (_, cmd::AUTOSTART) => {
-                let on = !self.store.flag("launchAtLogin");
-                self.store.set("launchAtLogin", Value::Bool(on));
-                self.store.flush();
                 if !self.qa {
-                    std::thread::spawn(move || crate::install::set_autostart(on));
+                    let main = self.main.0 as isize;
+                    std::thread::spawn(move || {
+                        crate::install::set_autostart(!crate::install::autostart());
+                        // The switch shows what is set now: draw it again.
+                        crate::post(main, crate::controls::WM_CONTROLS, 0);
+                    });
                 }
             }
             (_, cmd::WEB_OFF) => {
@@ -505,9 +507,10 @@ impl App {
     /// The radios, network name or brightness changed (`controls`).
     pub fn controls_changed(&mut self) {
         let c = crate::controls::snapshot();
+        // Also sent when Start with Windows changed, which is not in the snapshot.
+        self.popup.dirty = true;
         if c != self.controls {
             self.controls = c;
-            self.popup.dirty = true;
             self.fit_panel();
         }
     }

@@ -1826,7 +1826,7 @@ pub fn main() -> std::process::ExitCode {
     }
     if install::is_setup() && !qa_run {
         loop {
-            match install::install(VERSION, true) {
+            match install::install(VERSION, install::autostart()) {
                 Ok(target) => {
                     let _ = std::process::Command::new(&target).spawn();
                     return std::process::ExitCode::SUCCESS;
@@ -2004,10 +2004,6 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
             log(&format!("dropped {} duplicate or missing pins", n - app.pins.len()));
             app.save_pins();
         }
-    }
-    if !qa && app.store.flag("launchAtLogin") != install::autostart() && install::installed_exe().exists() {
-        let on = app.store.flag("launchAtLogin");
-        std::thread::spawn(move || install::set_autostart(on));
     }
     // The sign-in task can start Glassbar before Explorer has its taskbar. Glassbar's tray window
     // must come after it, and there is nothing to hide until then.

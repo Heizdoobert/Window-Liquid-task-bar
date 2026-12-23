@@ -426,7 +426,7 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
             crate::ui::setting::ALWAYS_SHOW => !app.store.flag("autoHide"),
             crate::ui::setting::ALL_DISPLAYS => app.store.flag("allDisplays"),
             crate::ui::setting::OVER_FULL_SCREEN => app.store.flag("overFullScreen"),
-            _ => app.store.flag("launchAtLogin"),
+            _ => !app.qa && crate::install::autostart(),
         };
         let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
         let hovered = hover == Some(PopupSpot::Setting(n));
