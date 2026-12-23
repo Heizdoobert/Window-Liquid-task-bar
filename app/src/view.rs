@@ -145,18 +145,10 @@ pub fn spot_of(t: Target) -> Spot {
 /// Where everything on dock `i` goes, left to right.
 pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     let s = app.scale(i);
-    let (m, edge) = (metrics(app), edge(app));
-    let Some(bar) = app.bars.get(i).map(|b| bar_frame(app, &b.screen).bar) else { return Layout::default() };
-    let small = (m.small * s).round();
-
-    let mut start = vec![Target::Start, Target::Search, Target::TaskView];
-    if app.sofa.is_some() {
-        start.push(Target::Sofa);
-    }
-
+    let m = metrics(app);
     let labels = app.store.flag("taskbarLabels");
     let dock = app.dock(i);
-    let names: Vec<String> = app.items[dock.clone()].iter().map(|it| if labels { it.name.clone() } else { String::new() }).collect();
+    let names: Vec<String> = dock.clone().map(|n| if labels { app.caption(n) } else { String::new() }).collect();
     let items: Vec<ItemIn> = dock.clone().zip(&names).map(|(n, name)| ItemIn { label: if labels { app.gfx.measure(name, m.label_text * s, 400).0 } else { 0.0 }, active: app.active_window(n).is_some() }).collect();
 
     // What is playing: art and title, then play/pause.
@@ -164,7 +156,26 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     if let Some(p) = app.playing.clone() {
         let tw = app.gfx.measure(&p.title, 13.0 * s, 500).0.max(app.gfx.measure(&p.artist, 11.0 * s, 400).0).min(MEDIA_TEXT_W * s);
         extras.push((Target::Media, (tw + (4.0 + 28.0 + 8.0 + 4.0) * s).ceil()));
-        extras.push((Target::MediaPlay, small));
+        extras.push((Target::MediaPlay, (m.small * s).round()));
+    }
+    with_input(app, i, &items, &extras, layout::layout).unwrap_or_default().items_from(dock.start)
+}
+
+/// How many app buttons dock `i` has room for (`layout::app_room`).
+pub fn app_room(app: &mut App, i: usize) -> usize {
+    with_input(app, i, &[], &[], layout::app_room).unwrap_or(0)
+}
+
+/// Dock `i` as the layout takes it, with these apps and media buttons. None without that dock.
+fn with_input<R>(app: &mut App, i: usize, items: &[ItemIn], extras: &[(Target, f32)], f: impl FnOnce(&layout::Input) -> R) -> Option<R> {
+    let s = app.scale(i);
+    let (m, edge) = (metrics(app), edge(app));
+    let bar = app.bars.get(i).map(|b| bar_frame(app, &b.screen).bar)?;
+    let small = (m.small * s).round();
+
+    let mut start = vec![Target::Start, Target::Search, Target::TaskView];
+    if app.sofa.is_some() {
+        start.push(Target::Sofa);
     }
 
     let (time, date) = (app.status.time.clone(), app.status.date.clone());
@@ -183,7 +194,7 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     end.extend([(Target::Clock, clock.ceil()), (Target::Notifications, small), (Target::ShowDesktop, (m.strip * s).round())]);
 
     let tray: Vec<TrayId> = app.tray.iter().filter(|t| t.promoted).map(|t| t.id()).collect();
-    layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge, metrics: m, start: &start, items: &items, extras: &extras, tray: &tray, tray_hidden: app.tray.len() > tray.len(), end: &end }).items_from(dock.start)
+    Some(f(&layout::Input { w: bar.w, h: bar.h, scale: s, edge, metrics: m, start: &start, items, extras, tray: &tray, tray_hidden: app.tray.len() > tray.len(), end: &end }))
 }
 
 pub fn area(r: &RECT) -> Rect {
@@ -231,7 +242,7 @@ fn describe(app: &App, bar: usize, t: Target, hidden: usize) -> (String, String)
         Target::Search => ("Search", String::new()),
         Target::TaskView => ("Task view", String::new()),
         Target::Sofa => ("Sofa", if app.sofa_windows.is_empty() { String::new() } else { "open".into() }),
-        Target::Item(n) => (app.items.get(n).map_or("", |it| it.name.as_str()), item_state(app, bar, n).words()),
+        Target::Item(n) => return (app.caption(n), item_state(app, bar, n).words()),
         Target::More => ("More", format!("{hidden} hidden")),
         Target::Media => ("Now playing", app.playing.as_ref().map(|p| if p.artist.is_empty() { p.title.clone() } else { format!("{}, {}", p.title, p.artist) }).unwrap_or_default()),
         Target::MediaPlay => (if app.playing.as_ref().is_some_and(|p| p.playing) { "Pause" } else { "Play" }, String::new()),
@@ -276,7 +287,7 @@ fn bar_elements(app: &App, i: usize, l: &Layout) -> Vec<(Target, Element)> {
     for p in &l.places {
         let key = match p.target {
             // (A pin's own key is its place among the pins, which changes.)
-            Target::Item(n) => app.items.get(n).map(|it| format!("item:{}", it.icon_key)).unwrap_or_default(),
+            Target::Item(n) => app.items.get(n).zip(app.id_of(n)).map(|(it, id)| id.key(&it.icon_key)).unwrap_or_default(),
             t => format!("{t:?}"),
         };
         let (name, status) = describe(app, i, p.target, l.hidden.len());
@@ -435,7 +446,7 @@ fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on
         draw_icon(app, "app", ir, paint::dim(on), s);
     }
     if label {
-        app.gfx.text(&it.name, slot.right(), r.y + (r.h - 16.0 * s) / 2.0, r.right() - slot.right() - m.gap * s, m.label_text * s, 400, paint::text(on), Align::Left, 1, 0.0);
+        app.gfx.text(&app.caption(n), slot.right(), r.y + (r.h - 16.0 * s) / 2.0, r.right() - slot.right() - m.gap * s, m.label_text * s, 400, paint::text(on), Align::Left, 1, 0.0);
     }
     match &st.badge {
         Badge::None => {}

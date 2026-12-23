@@ -217,7 +217,8 @@ fn config_changed(app: &mut App) {
     }
     app.pins = saved_pins(app);
     app.look_for_pins();
-    app.rebuild();
+    // Read again too: with `windows_on`, a window's screen matters from now on.
+    app.windows_changed();
     winkey::set_own_launcher(app.store.config().own_launcher);
     status::set_clock_format(&app.store.config().clock_format);
     clock_tick(app);
@@ -841,7 +842,7 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1, true);
         }
@@ -884,6 +885,7 @@ fn rescale_bar(app: &mut App, i: usize) {
     if b.appbar && !b.maxed {
         reserve(app, i, true);
     }
+    app.check_room();
 }
 
 /// Watches the screen's edge (`edge_poll`) while a dock hides, and only then.
@@ -1555,11 +1557,10 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             if let Some((bar, id)) = app.drag.clone() {
                 if bar == i
                     && let Some(d) = app.item(bar, &id)
-                    && let Some(to) = app.drag_slot_at(i, x as f32)
+                    && let Some(to) = app.drag_slot_at(x as f32)
                     && to != d
                 {
                     app.move_item(d, to);
-                    app.drag = app.id_of(to).map(|id| (bar, id));
                 }
                 app.dirty_bars();
                 return Some(LRESULT(0));

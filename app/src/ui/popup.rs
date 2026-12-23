@@ -344,7 +344,7 @@ impl App {
         match (on, c) {
             (Some(MenuOn::Item(id)), cmd::OPEN_NEW | cmd::ADMIN | cmd::PIN | cmd::CLOSE | cmd::LOCATION | cmd::RECENT..) => {
                 if let Some(i) = self.item(self.popup.bar, &id) {
-                    self.item_command(i, c);
+                    self.item_command(&id, i, c);
                 }
             }
             (Some(MenuOn::LauncherRow(r)), cmd::PIN) => {
@@ -442,12 +442,12 @@ impl App {
     }
 
     /// A command of a button's own menu (`item_menu`).
-    fn item_command(&mut self, i: usize, c: u32) {
+    fn item_command(&mut self, id: &ButtonId, i: usize, c: u32) {
         match c {
             cmd::OPEN_NEW => self.open_new(i, false),
             cmd::ADMIN => self.open_new(i, true),
             cmd::PIN => self.toggle_pin(i),
-            cmd::CLOSE => self.close_item(i),
+            cmd::CLOSE => self.close_item(self.popup.bar, id),
             cmd::LOCATION => {
                 if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
                     open_location(&exe);

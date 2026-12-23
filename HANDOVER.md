@@ -30,6 +30,7 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - **Nối `theme`, `size`, `docked`** (đọc lúc khởi động và mỗi khi một thiết lập trong `config.toml` đổi; `size`, `docked` hoặc số đo của theme đổi thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 30 (`liquid-look`) + 6 (`liquid-taskband`). App không được chạy.
 - **Nối `edge`** (`"top"` hoặc `"bottom"`, lúc khởi động và khi đổi trong `config.toml`; đổi cạnh thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy.
 - **Danh sách nút riêng cho từng dock** (`Bar::items`, chưa đổi hành vi: mọi dock vẫn hiện mọi cửa sổ, gộp theo app): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 124 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy.
+- **Nối `windows_on`, `combine`**: `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 129 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -131,8 +132,7 @@ cargo clippy --locked --workspace --all-targets
 
 Khóa trong `config.toml` (mẫu và giá trị mặc định ở `app/src/config.rs`, `TEMPLATE`):
 
-- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`, `tray.show_all`, `size`, `docked`, `theme`, `edge`.
-- Đọc và kiểm tra được nhưng chưa có tác dụng: `windows_on`, `combine` (D7).
+- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`, `tray.show_all`, `size`, `docked`, `theme`, `edge`, `windows_on`, `combine`.
 
 Cross-build từ Linux: `cargo zigbuild --locked --release --target x86_64-pc-windows-gnu`.
 
@@ -190,7 +190,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 - **C4 (còn phần nhìn).** Theme sáng và high contrast chưa từng được nhìn thấy.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
-- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`). Phần không dùng Win32 cho `combine`, `windows_on` đã có trong `app/src/layout.rs` (`app_room`, `combining`, `showing`), có test, **chưa nối**.
 
 ### Đã xong
 
@@ -204,6 +203,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **C1 đến C3, C5 đến C11, C13, C14, C16** (vẽ theo sự kiện, đổi look, mất GPU, màn hình đổi, khóa máy, loại khỏi capture, các lỗi review): `7c19349`, `d17b3e4`. `glass.mode` mặc định `wallpaper`; giữ vậy cho đến khi C5 đến C8 được kiểm trên Windows.
 - **D1 đến D3** (tray trên thread riêng, `ButtonId`, jump list): `aad5750`.
 - **D4, D5, D6, D8** (config theo dõi file, status theo thông báo, `own_launcher`, giữ pin khi đích vắng mặt): `59b3acf`, `1536054`.
+- **D7** (`windows_on`, `combine`): mỗi dock có danh sách nút riêng (`Bar::items` là phần của nó trong `App::items`), áp dụng lúc khởi động và khi lưu `config.toml`. Nút của một cửa sổ mang tiêu đề cửa sổ đó (nhãn, UI Automation); menu của nó chỉ đóng cửa sổ đó. `when-full` chia lại nút khi chỗ trống đổi vì tray, đồng hồ, pin, ngôn ngữ nhập hoặc scale (`App::check_room`, gửi `WM_REFRESH`). Kéo nút dời cả app (`taskgroup::drop_slot`). Xong code, chưa kiểm trên Windows (mục 28 và 29 phần 8). **Còn thiếu:** cửa sổ được chuyển sang màn hình khác mà không kèm sự kiện nào khác thì `same-monitor` chưa cập nhật ngay; phần kích hoạt đó làm ở nhánh `wip/monitor-trigger`.
 - **D9, D10** (nối `taskband/`, vẽ badge và progress; một bản crate `windows`): `7d31e29`, `1536054`, `6cc7468`.
 - **`--qa` không còn đụng bàn phím hay luồng nhập**: `platform::focus` chỉ ghi log `action focus-tap` thay cho cú gõ Alt, và không `AttachThreadInput` (`logic::joins_input`, có test). Chưa kiểm trên Windows. Commit `89b855f`.
 - **C12** (`status::watch` đăng ký thêm `GUID_POWER_SAVING_STATUS`, nên bật tắt battery saver gửi `WM_POWERBROADCAST`): xong code, chưa kiểm trên Windows (mục 13 phần 8). Commit `714f42c`.
@@ -279,6 +279,8 @@ Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI.
 25. [ ] `theme`: đặt file trong `%APPDATA%\liquid-taskbar\themes\`, đổi `theme` khi app đang chạy; tên file không có hoặc nội dung sai thì hiện hộp báo lỗi và giữ theme cũ.
 26. [ ] `edge = "top"`: app bar giữ dải trên cùng, cửa sổ phóng to nằm dưới dock; auto-hide trượt lên khỏi màn hình và hiện lại khi trỏ vào mép trên; dock tránh sang bên khi có cửa sổ phóng to. Menu, preview, panel, launcher, nút nguồn mở xuống dưới và nằm trong màn hình. Kính docked có viền ở mép dưới.
 27. [ ] Đổi `edge` giữa `bottom` và `top` khi app đang chạy (cả auto-hide, nhiều màn hình, màn hình xếp dọc): không còn dải app bar cũ; `bottom` giống như trước.
+28. [ ] `windows_on = "same-monitor"` với hai màn hình (cần nhánh `wip/monitor-trigger`): mỗi dock chỉ hiện cửa sổ trên màn hình của nó, pin hiện ở cả hai. Chuyển cửa sổ bằng cách kéo và bằng Win+Shift+mũi tên: nút sang dock kia ngay, thử cả khi auto-hide bật và tắt. Hover, menu, preview, kéo nút trên dock thứ hai đúng nút; Win+số và phím mũi tên theo dock của màn hình chính. Rút một màn hình: cửa sổ của nó về dock còn lại.
+29. [ ] `combine` (`always`, `when-full`, `never`) đổi khi app đang chạy: tiêu đề cửa sổ trên từng nút (với `taskbar_labels`), badge, nháy, thu nhỏ và "Close window" chỉ của cửa sổ đó; `when-full` gộp lại khi hết chỗ và tách ra khi có chỗ, kể cả khi số icon tray đổi; kéo một app có nhiều nút không nhảy qua lại.
 
 ## 9. Quyết định thiết kế
 

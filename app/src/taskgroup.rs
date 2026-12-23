@@ -14,6 +14,26 @@ pub enum ButtonId {
     Window(isize),
 }
 
+impl ButtonId {
+    /// What the button is called: its window's title for a window with a button of its own, else
+    /// (and while a window has no title) its app's name.
+    pub fn caption<'a>(&self, title: &'a str, app: &'a str) -> &'a str {
+        match self {
+            ButtonId::Window(_) if !title.trim().is_empty() => title,
+            _ => app,
+        }
+    }
+
+    /// What assistive programs know the button by, however its name and place change. Windows of
+    /// one app share the app's icon (`icon`), so they go by the window.
+    pub fn key(&self, icon: &str) -> String {
+        match self {
+            ButtonId::App(_) => format!("item:{icon}"),
+            ButtonId::Window(w) => format!("window:{w}"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Window {
     pub hwnd: isize,
@@ -136,6 +156,46 @@ pub fn find_on(buttons: &[Button], dock: &Range<usize>, id: &ButtonId) -> Option
 /// Where the button at `i` of `old` is now on its dock, whose part of `new` is `dock`.
 pub fn follow(old: &[Button], i: usize, new: &[Button], dock: &Range<usize>) -> Option<usize> {
     find_on(new, dock, &old.get(i)?.id)
+}
+
+/// The windows a menu made for `id` closes, on the dock with these buttons. An app's are all it
+/// has there, though they may have come apart since; a window's own button means that window only,
+/// though it may stand behind its app's button by now.
+pub fn windows_of(dock: &[Button], id: &ButtonId) -> Vec<isize> {
+    let all = dock.iter().filter(|b| !matches!(id, ButtonId::App(g) if b.group != *g)).flat_map(|b| b.windows.iter().copied());
+    all.filter(|w| !matches!(id, ButtonId::Window(own) if own != w)).collect()
+}
+
+/// Which button the one dragged (`from`) takes the place of with the pointer at `x`. `row`: the
+/// buttons drawn on its dock, left to right, each with its left and right edge. An app moves as a
+/// whole, past whole apps, and only among pins or among the others. It moves once it would be
+/// under the pointer in the new place: moving at the first touch of a wider app would have the
+/// pointer over that app again, and the two would change places with every step of the mouse.
+pub fn drop_slot(buttons: &[Button], row: &[(usize, f32, f32)], from: usize, x: f32) -> Option<usize> {
+    let me = buttons.get(from)?;
+    // Each app's first button and edges.
+    let mut apps: Vec<(&Button, usize, f32, f32)> = Vec::new();
+    for &(n, left, right) in row {
+        let Some(b) = buttons.get(n).filter(|b| b.pin.is_some() == me.pin.is_some()) else { continue };
+        match apps.last_mut().filter(|a| a.0.group == b.group) {
+            Some(a) => a.3 = right,
+            None => apps.push((b, n, left, right)),
+        }
+    }
+    let at = apps.iter().position(|a| a.0.group == me.group)?;
+    let w = apps[at].3 - apps[at].2;
+    let right = apps[at + 1..].iter().rev().find(|a| x >= a.2.max(a.3 - w));
+    right.or_else(|| apps[..at].iter().find(|a| x < a.3.min(a.2 + w))).map(|a| a.1)
+}
+
+/// What the dragged button is after its app moved, on the dock with these buttons. `pin`: the
+/// place its pin moved to. Two pins of one program trade their ids when they trade places.
+pub fn dragged(dock: &[Button], id: ButtonId, pin: Option<usize>) -> ButtonId {
+    let mine = |b: &&Button| b.pin == pin;
+    if pin.is_none() || find(dock, &id).map(|i| &dock[i]).filter(mine).is_some() {
+        return id;
+    }
+    dock.iter().find(mine).map_or(id, |b| b.id.clone())
 }
 
 #[cfg(test)]
@@ -264,6 +324,76 @@ mod tests {
         let (before, after) = (on(10), on(20));
         assert_eq!(before.concat(), after.concat());
         assert_ne!(before.map(|b| b.len()), after.map(|b| b.len()), "so each dock's part is compared too");
+    }
+
+    #[test]
+    fn a_split_button_is_called_by_its_window() {
+        assert_eq!(app("a").caption("Notes.txt", "Notepad"), "Notepad");
+        assert_eq!(W(1).caption("Notes.txt", "Notepad"), "Notes.txt");
+        assert_eq!(W(1).caption(" ", "Notepad"), "Notepad");
+        assert_eq!([app("a").key("i"), W(1).key("i"), W(2).key("i")], ["item:i", "window:1", "window:2"]);
+    }
+
+    #[test]
+    fn closing_means_what_the_menu_was_made_for() {
+        let w = [win(1, 1, "a"), win(2, 1, "b"), win(3, 1, "a")];
+        let (one, split) = (lay(&[], &w, Show::All, Combine::Always), lay(&[], &w, Show::All, Combine::Never));
+        for dock in [&one, &split] {
+            assert_eq!(windows_of(dock, &app("a")), [1, 3]);
+            assert_eq!(windows_of(dock, &W(3)), [3], "never the app's other windows");
+            assert_eq!(windows_of(dock, &W(9)), [0; 0]);
+        }
+    }
+
+    /// Each button's edges, for buttons of these widths side by side.
+    fn row(widths: &[f32]) -> Vec<(usize, f32, f32)> {
+        let mut x = 0.0;
+        widths.iter().enumerate().map(|(n, w)| (n, x, { x += w; x })).collect()
+    }
+
+    #[test]
+    fn a_dragged_app_goes_past_whole_apps() {
+        // a, b with three windows, c: ten wide each.
+        let w = [win(1, 1, "a"), win(2, 1, "b"), win(3, 1, "b"), win(4, 1, "b"), win(5, 1, "c")];
+        let b = lay(&["p"], &w, Show::All, Combine::Never);
+        let r = row(&[10.0; 6]);
+        let to = |from, x| drop_slot(&b, &r, from, x);
+        assert_eq!([to(1, 15.0), to(1, 25.0), to(1, 39.0)], [None; 3], "not past all of b yet");
+        assert_eq!([to(1, 41.0), to(1, 99.0)], [Some(2), Some(5)]);
+        assert_eq!([to(3, 25.0), to(3, 45.0)], [None; 2], "over its own app");
+        assert_eq!([to(3, 55.0), to(3, 15.0)], [Some(5), Some(1)]);
+        assert_eq!([to(5, 35.0), to(5, 25.0), to(5, 1.0)], [None, Some(2), Some(1)]);
+        assert_eq!([to(0, 55.0), to(9, 5.0)], [None; 2], "a pin stays among the pins");
+    }
+
+    #[test]
+    fn a_dragged_app_stays_where_it_went() {
+        // Two apps of any width: once moved, the same pointer does not move it back.
+        let w = [win(1, 1, "a"), win(2, 1, "b")];
+        let b = lay(&[], &w, Show::All, Combine::Always);
+        for (a, c) in [(10.0, 10.0), (10.0, 40.0), (40.0, 10.0)] {
+            for x in 0..60 {
+                let x = x as f32;
+                if drop_slot(&b, &row(&[a, c]), 0, x).is_some() {
+                    assert_eq!(drop_slot(&b, &row(&[c, a]), 1, x), None, "{a} right past {c} at {x}");
+                }
+                if drop_slot(&b, &row(&[c, a]), 1, x).is_some() {
+                    assert_eq!(drop_slot(&b, &row(&[a, c]), 0, x), None, "{a} left past {c} at {x}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_drag_keeps_its_button() {
+        // Two pins of one program: `p` and `p#2` trade ids when they trade places.
+        let two = lay(&["p", "p"], &[], Show::All, Combine::Always);
+        assert_eq!(dragged(&two, app("p"), Some(1)), app("p#2"));
+        assert_eq!(dragged(&two, app("p#2"), Some(0)), app("p"));
+        // One of a pinned app's windows stays the one dragged; so does an app without a pin.
+        let split = lay(&["q", "p"], &[win(1, 1, "p"), win(2, 1, "p"), win(3, 1, "a")], Show::All, Combine::Never);
+        assert_eq!(dragged(&split, W(2), Some(1)), W(2));
+        assert_eq!(dragged(&split, W(3), None), W(3));
     }
 
     #[test]

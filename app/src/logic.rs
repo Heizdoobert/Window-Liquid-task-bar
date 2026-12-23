@@ -85,6 +85,12 @@ mod tests {
         assert_eq!(sorted(&order, "abde"), "eabd");
         reorder(&mut order, &keys("abde"), "e", "zz");
         assert_eq!(sorted(&order, "abde"), "eabd", "nowhere to go");
+        // Apps with a button for each window: their keys come more than once.
+        let mut order = Vec::new();
+        reorder(&mut order, &keys("aabbbc"), "a", "b");
+        assert_eq!(order, keys("bac"));
+        reorder(&mut order, &keys("bbbaac"), "b", "b");
+        assert_eq!(order, keys("bac"));
     }
 
     #[test]

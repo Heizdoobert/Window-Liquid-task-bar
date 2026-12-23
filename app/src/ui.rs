@@ -188,6 +188,7 @@ impl App {
 
     pub fn tray_changed(&mut self) {
         self.keep_focus(Self::read_tray);
+        self.check_room();
     }
 
     fn read_tray(&mut self) {
@@ -222,6 +223,7 @@ impl App {
             // The battery's and the input language's buttons come and go with it.
             self.keep_focus(|app| app.status = s);
             self.dirty_bars();
+            self.check_room();
         }
     }
 
