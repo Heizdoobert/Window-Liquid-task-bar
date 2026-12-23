@@ -31,7 +31,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1   # installed
 ```
 
 `glassbar.exe` flags: `--log` (`%TEMP%\glassbar.log`), `--qa`, `--uninstall [--quiet]`,
-`--restore` (gives Windows' taskbar back), `--signin` (a start with Windows: quiet if the dock is up), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--scan <cache>`
+`--restore` (gives Windows' taskbar back), `--signin` (a start with Windows: quiet if the dock is up), `--live-glass` (QA mode with the live glass), and the internal `--guard <pid>`, `--recover` (run by a RunOnce entry at the sign-in after a power loss), `--scan <cache>`
 and `--standin <name> [--aumid <id>] [--tray] [--icon <exe>]` (a made-up program window for QA). Named
 `Glassbar-Setup-*.exe` (anything containing "setup"), the same file installs itself.
 
@@ -95,7 +95,8 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
   Run key, shortcut, Installed apps entry and the taskbar before and after.
 - **Always give the taskbar back.** `taskbar::hide` writes the earlier state to
   `taskbar.txt` before changing anything; `restore` runs on quit, `--restore`, uninstall and
-  from the guard. Never hide Explorer's windows any other way.
+  from the guard, and at the end of the session. A RunOnce entry (`--recover`) covers power loss.
+  Never hide Explorer's windows any other way.
 - **Start-up order.** Keyboard hook, guard, then hiding the taskbar, then everything slow. The
   sign-in task can start Glassbar before Explorer has a taskbar: `taskbar::wait`. Anything tied
   to Explorer's process is set again when `TaskbarCreated` says it restarted.

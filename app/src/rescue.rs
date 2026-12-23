@@ -39,6 +39,9 @@ pub trait Stock {
     fn hide(&self);
     /// Shows it with this setting; true once it is seen to be so.
     fn show(&self, state: u32) -> bool;
+    /// Has Windows run `--recover` once at the next sign-in, or no longer. A help only: when it
+    /// fails, hiding and giving back go on without it.
+    fn recover_at_sign_in(&self, on: bool);
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -101,6 +104,8 @@ pub fn hide(bar: &impl Stock, file: &Path) -> bool {
     if !bar.present() || !save(file, || bar.state()) {
         return false;
     }
+    // Each time: Windows removes the entry before it runs it.
+    bar.recover_at_sign_in(true);
     bar.hide();
     true
 }
@@ -114,7 +119,11 @@ pub fn may_hide_again(given_back: bool, guarded: bool, file: &Path) -> bool {
 /// Gives the taskbar back; the saved setting goes only when that is seen to have worked.
 pub fn restore(bar: &impl Stock, file: &Path) -> Restored {
     let before = match read(file) {
-        Ok(None) => return if unhide(bar) { Restored::NotHidden } else { Restored::NotYet },
+        Ok(None) if unhide(bar) => {
+            bar.recover_at_sign_in(false);
+            return Restored::NotHidden;
+        }
+        Ok(None) => return Restored::NotYet,
         Ok(Some(s)) => Some(s),
         Err(_) => None,
     };
@@ -129,6 +138,7 @@ pub fn restore(bar: &impl Stock, file: &Path) -> Restored {
     if !bar.show(before) {
         return Restored::NotYet;
     }
+    bar.recover_at_sign_in(false);
     if remove(file) { Restored::Done } else { Restored::FileStuck }
 }
 
@@ -140,6 +150,18 @@ fn unhide(bar: &impl Stock) -> bool {
 /// Removes the saved setting; true when it is gone.
 pub fn remove(file: &Path) -> bool {
     std::fs::remove_file(file).is_ok() || matches!(file.try_exists(), Ok(false))
+}
+
+/// Whether a taskbar may still have to be given back: there is a saved setting, readable or not.
+pub fn pending(file: &Path) -> bool {
+    !matches!(read(file), Ok(None))
+}
+
+/// The command line Windows runs at the next sign-in. `None` when it cannot be written down: a
+/// path that is not Unicode, or a line over the 260 characters Windows allows.
+pub fn recover_command(exe: &Path) -> Option<String> {
+    let line = format!("\"{}\" --recover", exe.to_str().filter(|p| !p.is_empty())?);
+    (line.encode_utf16().count() < 260).then_some(line)
 }
 
 /// How long the guard waits before it tries again. After a minute of the taskbar not staying it
@@ -159,6 +181,8 @@ mod tests {
         state: Cell<u32>,
         visible: Cell<bool>,
         answers: Cell<bool>,
+        /// Entry for the next sign-in.
+        entry: Cell<bool>,
     }
     impl Stock for Fake {
         fn present(&self) -> bool {
@@ -171,6 +195,7 @@ mod tests {
             self.visible.get()
         }
         fn hide(&self) {
+            assert!(self.entry.get(), "the entry comes first");
             self.state.set(1);
             self.visible.set(false);
         }
@@ -181,9 +206,12 @@ mod tests {
             }
             self.answers.get()
         }
+        fn recover_at_sign_in(&self, on: bool) {
+            self.entry.set(on);
+        }
     }
     fn bar(state: u32) -> Fake {
-        Fake { present: Cell::new(true), state: Cell::new(state), visible: Cell::new(true), answers: Cell::new(true) }
+        Fake { present: Cell::new(true), state: Cell::new(state), visible: Cell::new(true), answers: Cell::new(true), entry: Cell::new(false) }
     }
     fn file(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("glassbar-rescue-{name}-{}", std::process::id()));
@@ -306,6 +334,43 @@ mod tests {
         assert!(!may_hide_again(false, false, &f));
         assert!(!may_hide_again(true, true, &f));
         assert!(remove(&f) && remove(&f));
+    }
+
+    #[test]
+    fn the_sign_in_entry_is_there_while_the_taskbar_is_hidden() {
+        let f = file("entry");
+        let b = bar(0);
+        assert!(!pending(&f));
+        b.present.set(false);
+        assert!(!hide(&b, &f) && !b.entry.get(), "nothing hidden, no entry");
+        b.present.set(true);
+        assert!(hide(&b, &f) && b.entry.get() && pending(&f));
+        // Signed in after a power cut: Windows took the entry away, and Glassbar came first.
+        b.entry.set(false);
+        assert!(hide(&b, &f) && b.entry.get(), "written again");
+        assert_eq!(saved(&f), Some(0), "the setting from before Glassbar");
+        b.answers.set(false);
+        assert_eq!(restore(&b, &f), Restored::NotYet);
+        assert!(b.entry.get(), "kept until the taskbar is seen to be back");
+        b.answers.set(true);
+        assert_eq!(restore(&b, &f), Restored::Done);
+        assert!(!b.entry.get() && !pending(&f));
+        // The other order: given back first, then a new Glassbar hides it.
+        assert!(hide(&b, &f) && b.entry.get());
+        assert_eq!(saved(&f), Some(0));
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(restore(&b, &f), Restored::NotHidden);
+        assert!(!b.entry.get(), "no entry left behind when the file is lost");
+    }
+
+    #[test]
+    fn the_sign_in_command_is_quoted_and_short_enough() {
+        let line = recover_command(Path::new("C:\\My Programs\\Glassbar.exe"));
+        assert_eq!(line.as_deref(), Some("\"C:\\My Programs\\Glassbar.exe\" --recover"));
+        let extra = "\"\" --recover".len();
+        assert!(recover_command(Path::new(&"\u{1ea1}".repeat(259 - extra))).is_some(), "characters, not bytes");
+        assert!(recover_command(Path::new(&"a".repeat(260 - extra))).is_none());
+        assert!(recover_command(Path::new("")).is_none());
     }
 
     #[test]

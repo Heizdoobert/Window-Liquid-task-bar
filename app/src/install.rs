@@ -7,12 +7,14 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use windows::Win32::Foundation::ERROR_FILE_NOT_FOUND;
 use windows::Win32::System::Com::*;
 use windows::Win32::System::Registry::*;
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::*;
 
 const RUN: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_ONCE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
 const APPROVED: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Glassbar";
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -86,12 +88,12 @@ pub fn is_setup() -> bool {
     this_exe().file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("setup"))
 }
 
-fn set_string(key: HKEY, name: &str, value: &str) {
+fn set_string(key: HKEY, name: &str, value: &str) -> bool {
     let wide: Vec<u16> = value.encode_utf16().chain(Some(0)).collect();
     // SAFETY: the byte slice covers the whole NUL-terminated string.
     unsafe {
         let bytes = std::slice::from_raw_parts(wide.as_ptr().cast::<u8>(), wide.len() * 2);
-        let _ = RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(bytes));
+        RegSetValueExW(key, &HSTRING::from(name), None, REG_SZ, Some(bytes)).is_ok()
     }
 }
 
@@ -172,6 +174,29 @@ fn set_run_key(on: bool) {
         }
     }
     close(key);
+}
+
+/// Has Windows run this program with `--recover` once at the next sign-in, or no longer
+/// (`taskbar::recover`).
+pub fn recover_at_sign_in(on: bool) -> std::result::Result<(), String> {
+    if crate::host::qa() {
+        return Ok(());
+    }
+    let line = if on { Some(crate::rescue::recover_command(&this_exe()).ok_or("this program's path is too long")?) } else { None };
+    let key = open_key(RUN_ONCE, true).ok_or("the RunOnce key does not open")?;
+    // SAFETY: our own value, in a key open until `close`.
+    let ok = unsafe {
+        match &line {
+            // On disk before the taskbar is hidden: this is for power loss.
+            Some(line) => set_string(key, "Glassbar", line) && RegFlushKey(key).is_ok(),
+            None => {
+                let r = RegDeleteValueW(key, w!("Glassbar"));
+                r.is_ok() || r == ERROR_FILE_NOT_FOUND
+            }
+        }
+    };
+    close(key);
+    if ok { Ok(()) } else { Err("the RunOnce key cannot be changed".into()) }
 }
 
 /// Whether Windows starts Glassbar at sign-in: this is the setting itself, there is no copy.
@@ -266,6 +291,7 @@ pub fn uninstall() -> std::result::Result<(), Failure> {
         return Err(Failure::Error("Windows' taskbar did not come back, so nothing was removed. Close any other program that hides it, or restart Windows Explorer from Task Manager, then try again.".into()));
     }
     set_autostart(false);
+    let _ = recover_at_sign_in(false);
     if let Some(key) = open_key(APPROVED, true) {
         // SAFETY: deleting our own value.
         unsafe {

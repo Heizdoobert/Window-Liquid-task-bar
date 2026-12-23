@@ -1769,6 +1769,10 @@ pub fn main() -> std::process::ExitCode {
         taskbar::guard(pid, &store::data_dir(), MAIN_CLASS);
         return std::process::ExitCode::SUCCESS;
     }
+    if has("--recover") {
+        taskbar::recover(&store::data_dir(), MAIN_CLASS);
+        return std::process::ExitCode::SUCCESS;
+    }
     if has("--restore") {
         taskbar::restore(&store::data_dir());
         return std::process::ExitCode::SUCCESS;

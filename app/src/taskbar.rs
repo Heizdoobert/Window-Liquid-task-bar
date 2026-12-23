@@ -10,6 +10,9 @@
 //! At sign-out too, even when Glassbar starts with Windows: another program can still stop the
 //! sign-out, and the session then goes on without Glassbar.
 //!
+//! While it is hidden a RunOnce entry has Windows run `--recover` at the next sign-in, for when all
+//! of that was cut short (power loss). Nothing else relies on that entry.
+//!
 //! The rules are in `rescue.rs`, with tests. A named mutex keeps one process from hiding while
 //! another gives back.
 
@@ -128,6 +131,11 @@ impl Stock for Explorer {
                 return false;
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    fn recover_at_sign_in(&self, on: bool) {
+        if let Err(e) = crate::install::recover_at_sign_in(on) {
+            crate::log(&format!("the entry for the next sign-in: {e}"));
         }
     }
 }
@@ -425,5 +433,28 @@ pub fn guard(pid: u32, data: &Path, main_class: PCWSTR) {
             }
         }
         std::thread::sleep(Duration::from_secs(rescue::retry_secs(failed)));
+    }
+}
+
+/// `--recover`, run by Windows once at sign-in when the last session ended with the taskbar hidden:
+/// does the guard's work (nothing while a Glassbar runs).
+pub fn recover(data: &Path, main_class: PCWSTR) {
+    let file = data.join(STATE_FILE);
+    if !rescue::pending(&file) {
+        return;
+    }
+    if wait(Duration::from_secs(120)) {
+        guard(0, data, main_class);
+    }
+    if !rescue::pending(&file) {
+        return;
+    }
+    // Still hidden, by a Glassbar that started first (Windows may have removed the entry it wrote,
+    // to run this), or there was no taskbar: the entry is needed again. Later, as a program run
+    // from that key should not write to it while Windows is still going through it.
+    std::thread::sleep(Duration::from_secs(30));
+    let _turn = Turn::take();
+    if rescue::pending(&file) {
+        Explorer.recover_at_sign_in(true);
     }
 }
