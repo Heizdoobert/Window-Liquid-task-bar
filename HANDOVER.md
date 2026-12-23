@@ -18,13 +18,13 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật lại phần 2 và phần 6 của file này trong cùng commit.
 
-Thứ tự merge đề xuất, build và test sau mỗi bước:
+Thứ tự merge đề xuất, build và test sau mỗi bước. Các conflict ghi dưới đây lấy từ việc merge thử từng branch riêng vào `lt/taskband`; khi merge lần lượt có thể có thêm:
 
 1. `lt/taskband`: nền cho các phần còn lại (gồm cả `lt/core`).
-2. `lt/shell`, rồi làm ngay phần 6A. Merge thử chỉ conflict ở `main.rs`: giữ bản ngắn của core, thêm `keys` và `rescue` vào danh sách module thuần logic trong `lib.rs`. Sau đó thử kill, crash, sign-out và uninstall.
-3. `lt/config`, rồi `lt/tasks`: khi merge thử riêng từng branch vào `lt/core`, mỗi branch chỉ conflict ở `main.rs`. `lt/config` đổi thư mục dữ liệu, nên phải mang theo `taskbar.txt` đang có.
-4. `lt/render`. Để `wallpaper` làm glass mode mặc định cho tới khi sửa xong C5 đến C8.
-5. `lt/dock`: nhiều conflict nhất.
+2. `lt/shell`, rồi làm ngay phần 6A. Conflict ở `main.rs`: giữ bản ngắn của core, thêm `keys` và `rescue` vào danh sách module thuần logic trong `lib.rs`. Sau đó thử kill, crash, sign-out và uninstall.
+3. `lt/config`, rồi `lt/tasks`: `lt/config` conflict ở `main.rs`, `store.rs` (bỏ `launchAtLogin`) và `Cargo.lock`; `lt/tasks` conflict ở `main.rs`. `lt/config` đổi thư mục dữ liệu, nên phải mang theo `taskbar.txt` đang có.
+4. `lt/render`: conflict ở `Cargo.toml` (giữ cả `look` và `taskband` trong `members`) và `Cargo.lock`. Để `wallpaper` làm glass mode mặc định cho tới khi sửa xong C5 đến C8.
+5. `lt/dock`: conflict ở `main.rs`, nhưng cần nối nhiều nhất (phần 6B).
 
 Mỗi phần nằm trên một branch riêng, đều tách từ `b48ae25`, trừ `lt/taskband`:
 
