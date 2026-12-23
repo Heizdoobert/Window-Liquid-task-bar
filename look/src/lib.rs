@@ -7,5 +7,6 @@ pub mod motion;
 pub mod screen;
 pub mod style;
 pub mod theme;
+pub mod themes;
 pub mod wallpaper;
 pub mod watch;
