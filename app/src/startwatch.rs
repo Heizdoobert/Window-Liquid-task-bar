@@ -6,13 +6,11 @@
 //! its launcher, closes Start, and sets the hook again. Only events: nothing is polled.
 //! Windows' search (Win+S) and the Win+X menu are not Start, and are left alone.
 
+use crate::messages::WM_START_SHOWN;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::Win32::System::Com::*;
 use windows::Win32::UI::Shell::*;
 use windows::core::*;
-
-/// Posted to the UI: Windows' Start menu is on screen.
-pub const WM_START_SHOWN: u32 = 0x8000 + 42;
 
 #[implement(IAppVisibilityEvents)]
 struct Events {

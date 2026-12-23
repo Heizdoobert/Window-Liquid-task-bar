@@ -6,6 +6,7 @@
 pub mod draw;
 pub mod keys;
 pub mod logic;
+pub mod messages;
 pub mod rescue;
 pub mod search;
 pub mod store;

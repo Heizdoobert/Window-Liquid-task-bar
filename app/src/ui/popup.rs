@@ -358,7 +358,7 @@ impl App {
                 let on = !self.store.flag("autoHide");
                 self.store.set("autoHide", Value::Bool(on));
                 self.store.flush();
-                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+                crate::post(self.main.0 as isize, crate::messages::WM_SCREENS, 0);
             }
             (_, cmd::OVER_FULL_SCREEN) => {
                 let on = !self.store.flag("overFullScreen");
@@ -370,7 +370,7 @@ impl App {
                 let on = !self.store.flag("allDisplays");
                 self.store.set("allDisplays", Value::Bool(on));
                 self.store.flush();
-                crate::post(self.main.0 as isize, crate::WM_SCREENS, 0);
+                crate::post(self.main.0 as isize, crate::messages::WM_SCREENS, 0);
             }
             (_, cmd::AUTOSTART) => {
                 if !self.qa {
@@ -378,7 +378,7 @@ impl App {
                     std::thread::spawn(move || {
                         crate::install::set_autostart(!crate::install::autostart());
                         // The switch shows what is set now: draw it again.
-                        crate::post(main, crate::controls::WM_CONTROLS, 0);
+                        crate::post(main, crate::messages::WM_CONTROLS, 0);
                     });
                 }
             }

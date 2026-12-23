@@ -6,12 +6,10 @@
 //! A QA run never touches the radios or the screens: it logs `action …` and shows made-up
 //! values.
 
+use crate::messages::WM_CONTROLS;
 use std::sync::Mutex;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
-
-/// WM_APP + 31: the radios, the network name or the brightness changed.
-pub const WM_CONTROLS: u32 = 0x8000 + 31;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Controls {

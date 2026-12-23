@@ -9,13 +9,11 @@ use std::sync::{Arc, Mutex};
 use windows::Foundation::TypedEventHandler;
 use windows::Media::Control::*;
 use windows::Storage::Streams::{DataReader, IInputStream};
+use crate::messages::WM_MEDIA;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::Interface;
-
-/// WM_APP + 30: what is playing changed.
-pub const WM_MEDIA: u32 = 0x8000 + 30;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NowPlaying {

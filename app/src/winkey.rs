@@ -17,6 +17,7 @@
 //! there the Start menu opens, and `startwatch` puts the launcher in its place when it is on.
 
 use crate::keys::{Action, Keys, Mods};
+use crate::messages::{WM_DOCKFOCUS, WM_REARM, WM_WINKEY, WM_WINNUM};
 use crate::platform::GLASSBAR_MARK;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -26,22 +27,12 @@ use windows::Win32::System::Threading::{GetCurrentThread, GetCurrentThreadId, Se
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-/// Posted to the UI: open or close Glassbar's launcher.
-pub const WM_WINKEY: u32 = 0x8000 + 40;
-/// Posted to the UI: Win + a number; wparam for `keys::NumberKey::decode` (without modifiers just
-/// the number, 1 to 10).
-pub const WM_WINNUM: u32 = 0x8000 + 41;
-/// Posted to the UI: keyboard focus to the dock; wparam one of `FOCUS_*`.
-pub const WM_DOCKFOCUS: u32 = 0x8000 + 43;
 /// Win+T: the first (or next) button.
 pub const FOCUS_BUTTONS: usize = 0;
 /// Win+Shift+T: the last (or previous) button.
 pub const FOCUS_BUTTONS_BACK: usize = 1;
 /// Win+B: the tray.
 pub const FOCUS_TRAY: usize = 2;
-
-/// Posted to the hook's thread: set the hook again.
-const REARM: u32 = 0x8000 + 1;
 
 const MASK_KEY: u16 = 0xE8;
 
@@ -144,7 +135,7 @@ pub fn start(target: isize) -> Option<std::thread::JoinHandle<()>> {
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     match msg.message {
-                        REARM => {
+                        WM_REARM => {
                             if let Some(old) = h.take() {
                                 let _ = UnhookWindowsHookEx(old);
                             }
@@ -173,7 +164,7 @@ pub fn rearm() {
     if id != 0 {
         // SAFETY: posting to the hook's own thread.
         unsafe {
-            let _ = PostThreadMessageW(id, REARM, WPARAM(0), LPARAM(0));
+            let _ = PostThreadMessageW(id, WM_REARM, WPARAM(0), LPARAM(0));
         }
     }
 }

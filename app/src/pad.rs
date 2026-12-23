@@ -13,6 +13,7 @@
 //!
 //! QA runs start neither: their checks post `WM_PAD` themselves.
 
+use crate::messages::WM_PAD;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 use windows::Win32::Devices::DeviceAndDriverInstallation::*;
@@ -21,9 +22,6 @@ use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDL
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, ReadFile};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::core::{PCSTR, PCWSTR, w};
-
-/// A controller button was pressed (or a held direction repeats): wparam is one of the bits below.
-pub const WM_PAD: u32 = 0x8000 + 32;
 
 pub const GUIDE: u32 = 1;
 pub const A: u32 = 2;

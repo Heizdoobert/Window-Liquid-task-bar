@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use crate::{apps, controls, gfx, glass, install, liquid, logic, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::messages::*;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -21,39 +22,6 @@ use windows::core::*;
 
 pub const MAIN_CLASS: PCWSTR = w!("Glassbar");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-// Messages Glassbar posts itself (WM_APP + n).
-const WM_REFRESH: u32 = 0x8000 + 20;
-const WM_DRAW: u32 = 0x8000 + 21;
-const WM_ICONS: u32 = 0x8000 + 22;
-const WM_TRAY: u32 = 0x8000 + 23;
-pub const WM_SCREENS: u32 = 0x8000 + 24;
-const WM_SCANNED: u32 = 0x8000 + 25;
-const WM_TASKBAR_SHOWN: u32 = 0x8000 + 26;
-const WM_APPBAR: u32 = 0x8000 + 27;
-const WM_SECOND: u32 = 0x8000 + 28;
-/// Start pressed while a menu was open: the menu, pop-up and dock go away.
-const WM_PUT_AWAY: u32 = 0x8000 + 29;
-/// A dock's screen may have a new scale.
-const WM_DPI: u32 = 0x8000 + 33;
-// QA only.
-const WM_QA_WIN: u32 = 0x8000 + 60;
-const WM_QA_CLICK: u32 = 0x8000 + 61;
-const WM_QA_HOVER: u32 = 0x8000 + 62;
-const WM_QA_CMD: u32 = 0x8000 + 63;
-const WM_QA_DRAG: u32 = 0x8000 + 64;
-const WM_QA_POPUP: u32 = 0x8000 + 65;
-const WM_QA_STATE: u32 = 0x8000 + 66;
-const WM_QA_WHEEL: u32 = 0x8000 + 67;
-const WM_QA_ROW: u32 = 0x8000 + 68;
-const WM_QA_WINNUM: u32 = 0x8000 + 69;
-const WM_QA_DESKTOP: u32 = 0x8000 + 70;
-/// QA: a button held down on the first dock (w = 1) or let go (w = 0): the liquid drop
-/// squashes.
-const WM_QA_POINT: u32 = 0x8000 + 71;
-/// Stand-in programs: their tray icon's callback, and "flash now".
-const WM_STANDIN_TRAY: u32 = 0x8000 + 80;
-const WM_STANDIN_FLASH: u32 = 0x8000 + 81;
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -975,7 +943,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             draw_all(app);
             Some(LRESULT(0))
         }
-        gfx::WM_IMAGE => {
+        WM_IMAGE => {
             if app.gfx.take_decoded() {
                 app.dirty_bars();
                 app.launcher.dirty = true;
@@ -987,11 +955,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             app.icons_ready();
             Some(LRESULT(0))
         }
-        media::WM_MEDIA => {
+        WM_MEDIA => {
             app.media_changed();
             Some(LRESULT(0))
         }
-        controls::WM_CONTROLS => {
+        WM_CONTROLS => {
             app.controls_changed();
             Some(LRESULT(0))
         }
@@ -1047,12 +1015,12 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             }
             Some(LRESULT(0))
         }
-        winkey::WM_WINKEY | WM_QA_WIN | WM_SECOND => {
+        WM_WINKEY | WM_QA_WIN | WM_SECOND => {
             app.toggle_launcher(None);
             qa_state(app, msg);
             Some(LRESULT(0))
         }
-        startwatch::WM_START_SHOWN => {
+        WM_START_SHOWN => {
             winkey::rearm();
             if app.start_shown() {
                 START_STEP.set(0);
@@ -1060,7 +1028,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             }
             Some(LRESULT(0))
         }
-        pad::WM_PAD => {
+        WM_PAD => {
             app.pad_button(w.0 as u32);
             Some(LRESULT(0))
         }
@@ -1068,7 +1036,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             app.put_everything_away();
             Some(LRESULT(0))
         }
-        winkey::WM_WINNUM | WM_QA_WINNUM => {
+        WM_WINNUM | WM_QA_WINNUM => {
             let n = w.0.saturating_sub(1);
             if n < app.items.len() {
                 app.hide_popup();
@@ -1815,7 +1783,12 @@ pub fn main() -> std::process::ExitCode {
             match install::uninstall() {
                 Ok(()) => break,
                 Err(install::Failure::StillOpen) if !quiet && retry_box("Uninstall Glassbar", "Glassbar is still open, and Uninstall can't close it (it was probably started as administrator). Quit Glassbar from its menu, then choose Retry.") => continue,
-                Err(_) => return std::process::ExitCode::FAILURE,
+                Err(e) => {
+                    if !quiet && let install::Failure::Error(e) = e {
+                        message_box("Uninstall Glassbar", &e, false);
+                    }
+                    return std::process::ExitCode::FAILURE;
+                }
             }
         }
         taskbar::restore(&store::data_dir());

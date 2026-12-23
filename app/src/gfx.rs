@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use crate::messages::WM_IMAGE;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
@@ -21,8 +22,6 @@ use windows::Win32::System::Com::*;
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 use windows::core::*;
 use windows_numerics::{Matrix3x2, Vector2};
-
-pub const WM_IMAGE: u32 = 0x8000 + 1; // WM_APP + 1: a decoded image is ready
 
 pub use crate::draw::{Align, Color, Fit, Rect};
 use crate::draw::{PathSink, Pt, icon_path_data, walk_path};
