@@ -27,6 +27,12 @@ pub fn hardware(n: u32) -> Duration {
     backoff(Duration::from_secs(30), n, Duration::from_secs(3600))
 }
 
+/// The pause before the next try after the `n`th failure in a row (from 0) to open the live glass
+/// or to take the taskband: soon at first, as what was in the way is often gone in seconds.
+pub fn again(n: u32) -> Duration {
+    backoff(Duration::from_secs(2), n, Duration::from_secs(60))
+}
+
 /// `first`, doubled `n` times, at most `most`.
 fn backoff(first: Duration, n: u32, most: Duration) -> Duration {
     first.saturating_mul(2u32.saturating_pow(n)).min(most)
@@ -178,6 +184,10 @@ mod tests {
         let s = Duration::from_secs;
         assert_eq!([0, 1, 2, 3, 99].map(denied), [1, 2, 4, 8, 8].map(s));
         assert_eq!([0, 1, 99].map(hardware), [30, 60, 3600].map(s));
+        assert_eq!(
+            [0, 1, 2, 3, 4, 5, 99].map(again),
+            [2, 4, 8, 16, 32, 60, 60].map(s)
+        );
         // The last failure is not followed by a pause.
         assert!(RETRY * (GIVE_UP - 1) > FRAME_WAIT + s(1));
     }

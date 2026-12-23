@@ -41,7 +41,8 @@ const T_EDGE: usize = 12;
 const T_START: usize = 13;
 /// Once: the processor draws; is the graphics hardware back?
 const T_HARDWARE: usize = 14;
-
+/// Once: tries again to open live glass that failed.
+const T_BEHIND: usize = 15;
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static START: OnceLock<std::time::Instant> = OnceLock::new();
@@ -515,8 +516,28 @@ fn behind_band(app: &App, i: usize) -> RECT {
     RECT { left: r.left.max(a.left), top: r.top.max(a.top), right: r.right.min(a.right), bottom: r.bottom.min(a.bottom).max(b.y + 1) }
 }
 
-/// Opens dock `i`'s live picture of what is behind it, if it has none (at most once a
-/// minute after a failure; at once when the dock was hidden, or the screens or the session changed).
+/// How long after a try (ms) live glass may be tried again, with this many failures in a row.
+fn behind_wait(failures: u32) -> f64 {
+    failures.checked_sub(1).map_or(0.0, |n| liquid_look::watch::again(n).as_secs_f64() * 1000.0)
+}
+
+/// Sets `T_BEHIND` for the dock that may try its live glass again soonest: nothing else draws a
+/// dock that is standing still. (A timer may fire a little early, so it is set a little late.)
+fn retry_behind_later(app: &App) {
+    let t = now();
+    let left = app
+        .bars
+        .iter()
+        .filter(|b| b.behind.is_none() && b.behind_failures > 0 && b.shown > 0.0 && b.h != 0)
+        .map(|b| (b.behind_tried + behind_wait(b.behind_failures) - t).max(0.0))
+        .min_by(f64::total_cmp);
+    if let Some(left) = left {
+        set_timer(app.main, T_BEHIND, left as u32 + 20);
+    }
+}
+
+/// Opens dock `i`'s live picture of what is behind it, if it has none (after a failure, later
+/// each time: `behind_wait`; at once when the dock was hidden, or the screens or the session changed).
 fn open_behind(app: &mut App, i: usize) {
     let b = &app.bars[i];
     // (Over a full-screen window the dock is up only for the launcher or a panel.)
@@ -535,8 +556,11 @@ fn open_behind(app: &mut App, i: usize) {
             b.behind_tried = -1e9;
         }
     }
-    if b.behind.is_some() || now() - b.behind_tried < 60_000.0 {
+    if b.behind.is_some() {
         return;
+    }
+    if now() - b.behind_tried < behind_wait(b.behind_failures) {
+        return retry_behind_later(app);
     }
     b.behind_tried = now();
     let area = b.screen.area;
@@ -558,6 +582,9 @@ fn open_behind(app: &mut App, i: usize) {
     } else {
         log("live glass unavailable: using the wallpaper");
         show_in_captures(app);
+        let b = &mut app.bars[i];
+        b.behind_failures = b.behind_failures.saturating_add(1);
+        retry_behind_later(app);
     }
 }
 
@@ -600,6 +627,7 @@ fn poll_behind(app: &mut App) {
         }
         match app.gfx.behind_poll(x) {
             Ok(true) => {
+                b.behind_failures = 0;
                 if !std::mem::replace(&mut b.glass_seen, true) {
                     log("live glass first picture");
                 }
@@ -613,6 +641,8 @@ fn poll_behind(app: &mut App) {
                 log(&format!("live glass lost: {e}"));
                 b.behind = None;
                 b.behind_tried = now();
+                b.behind_failures = b.behind_failures.saturating_add(1);
+                // The draw this asks for sets the timer for the next try (`open_behind`).
                 b.dirty = true;
                 lost = true;
             }
@@ -777,7 +807,7 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1, true);
         }
@@ -1159,6 +1189,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         recover(app);
                     }
                     watch_hardware(app);
+                }
+                T_BEHIND => {
+                    kill_timer(app.main, T_BEHIND);
+                    // Drawing opens it (`open_behind`). Not for docks hidden meanwhile: they cost
+                    // nothing, and are tried at once when they come up.
+                    if app.bars.iter().any(|b| b.shown > 0.0 && b.behind.is_none() && b.behind_failures > 0) {
+                        dirty_all(app);
+                    }
                 }
                 T_ANIM => {
                     kill_timer(app.main, T_ANIM);
