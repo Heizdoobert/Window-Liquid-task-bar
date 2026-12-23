@@ -214,10 +214,12 @@ try:
 
     pactl('set-sink-volume', 'test', '70%')
     for name, app_id in (('Alpha', 'org.alpha'), ('Beta', None), ('Unrelated', 'org.gamma'),
-                         ('Delta', 'org.delta.one'), ('Delta', 'org.delta.two')):
+                         ('Delta', 'org.delta.one'), ('Delta', 'org.delta.two'),
+                         ('Echo', 'org.echo'), ('Echo two', 'org.echo')):
         extra = [f'--property=application.id={app_id}'] if app_id else []
         streams.append(subprocess.Popen(['pacat', f'--client-name={name}', *extra, '/dev/zero']))
-    wait(lambda: len(inputs()) == 6)
+        time.sleep(0.3)  # PulseAudio refuses a burst of connections
+    point('seven-streams', wait(lambda: len(inputs()) == 8), str(inputs()))
     time.sleep(1)
     keys = [k for k in inputs() if k != 'SINK']
     for key in keys:
@@ -284,6 +286,8 @@ try:
 
     for label, args, expected in (
             ('match-by-application-id', ('gamma', 'Gamma Player', 'org.gamma'), {g: 48}),
+            ('two-streams-of-one-app-both-move', ('echo', 'Echo', 'org.echo'),
+             {'Echo|org.echo': 48, 'Echo two|org.echo': 48}),
             ('no-match-moves-nothing', ('nobody', 'Nobody'), {}),
             ('two-apps-match-moves-nothing', ('delta', 'Delta'), {})):
         player = Player(*args)
@@ -334,6 +338,28 @@ try:
     with open(os.path.join(apps, 'liquid-mini.desktop'), 'w') as file:
         file.write('[Desktop Entry]\nType=Application\nName=Fake mini\nExec=true\n')
     wait(lambda: actor('liquidDockMini', 'a.visible'), 30)
+    # The same with a player present, as at a screen lock and unlock.
+    set_input(a, 50)
+    player = Player('alpha', 'Alpha')
+    wait(lambda: chip())
+    toggle(False)
+    length = len(log_text())
+    player.send('pause')
+    player.send('play')
+    point('quiet-with-live-player', uuid not in log_text()[length:] and 'St.' not in log_text()[length:]
+          and state() == disabled, f'{state()}')
+    toggle(True)
+    point('chip-back-at-enable', chip() == 'Song Alpha - Artist Alpha', repr(chip()))
+    notch('one-notch-after-re-enable-is-2', 'DOWN', {a: 48})
+    toggle(False)
+    length = len(log_text())
+    player.close()
+    time.sleep(2)
+    ours = [line for line in log_text()[length:].splitlines() if uuid in line or 'St.' in line]
+    point('player-exit-while-disabled-quiet', not ours, f'{ours}')
+    toggle(True)
+    point('chip-hidden-after-that', chip() == '', repr(chip()))
+
     player = Player('alpha', 'Alpha', title='Harvest Moon')
     wait(lambda: chip())
     wait(lambda: js(dock) == 1)
@@ -366,6 +392,9 @@ try:
                         wrong += pixels[offset:offset + 3] != rgb
         point(f'art-{side.lower()}-on-screen', k >= 1 and total and not wrong and (w, h) == (24 * k, 18 * k),
               f'at {x},{y} {w}x{h} scale {k}: {wrong} of {total} opaque pixels differ')
+    left, right = boxes
+    point('art-inset-5px-both-ends', left[0] == 5 and 1280 - (right[0] + right[2]) == 5,
+          f'left {left[0]}, right {1280 - (right[0] + right[2])}')
     strip = actor('liquidDock', '[...a.get_transformed_position(), ...a.get_transformed_size()]')
     point('strip-full-width-bottom', strip == [0, 752, 1280, 48], f'{strip}, work area {state()[2]}')
 

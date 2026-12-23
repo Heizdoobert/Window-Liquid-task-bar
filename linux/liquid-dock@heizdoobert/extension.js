@@ -135,10 +135,7 @@ export default class LiquidDockExtension extends Extension {
         const height = HEIGHT * factor;
         this._strip.set_position(monitor.x, monitor.y + monitor.height - height);
         this._strip.set_size(monitor.width, height);
-        for (const area of this._arts) {
-            area.margin_left = area.margin_right = PAD * factor;
-            this._sizeArt(area);
-        }
+        this._arts.forEach(area => this._sizeArt(area));
     }
 
     _addPlayer(player) {
@@ -218,7 +215,7 @@ export default class LiquidDockExtension extends Extension {
 
         const streams = this._mixer.get_sink_inputs().filter(
             s => names.includes(lower(s.name)) || ids.includes(lower(s.application_id)));
-        const apps = new Set(streams.map(s => `${s.application_id ?? ''}/${s.name ?? ''}`));
+        const apps = new Set(streams.map(s => s.application_id || s.name));
         if (apps.size !== 1) {
             console.log(`Liquid dock: volume unchanged, ${apps.size
                 ? `streams of different apps match: ${[...apps].join(', ')}`
