@@ -4,6 +4,7 @@
 //! no warning, as in a program.)
 
 pub mod draw;
+pub mod layout;
 pub mod logic;
 pub mod search;
 pub mod store;
@@ -48,6 +49,8 @@ pub mod tasks;
 pub mod tray;
 #[cfg(windows)]
 pub mod ui;
+#[cfg(windows)]
+pub mod uia;
 #[cfg(windows)]
 pub mod view;
 #[cfg(windows)]
