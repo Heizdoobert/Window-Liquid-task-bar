@@ -3,7 +3,7 @@
 //!
 //! Flags: `--quit` ends the running copy. `--qa` uses a temporary data folder, its own
 //! instance name and a local page with a silent clip, and logs to `liquid-mini-qa/qa.log`
-//! in the temporary folder.
+//! in the temporary folder (on Linux, in `XDG_RUNTIME_DIR` when there is one).
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 

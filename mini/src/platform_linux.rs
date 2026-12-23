@@ -4,9 +4,11 @@
 use std::error::Error;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read as _, Write as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::process::Command;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
@@ -15,8 +17,8 @@ use liquid_mini::{policy, qa as test_page, xdg};
 use tao::platform::unix::WindowExtUnix as _;
 use tao::window::Window;
 use webkit2gtk::{
-    NavigationPolicyDecision, NavigationPolicyDecisionExt as _, PolicyDecisionExt as _, PolicyDecisionType,
-    ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _, URIResponseExt as _, WebViewExt as _,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt as _, NetworkError, PolicyDecisionExt as _,
+    PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _, URIResponseExt as _, WebViewExt as _,
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _};
 
@@ -112,7 +114,17 @@ pub fn prepare() -> Result<(), Box<dyn Error>> {
 
 pub fn data_dir(qa: bool) -> Result<PathBuf, Box<dyn Error>> {
     if qa {
-        return Ok(std::env::temp_dir().join("liquid-mini-qa"));
+        // The runtime folder is this user's alone. The temporary folder is everyone's, where
+        // another user could have left a link under the same name.
+        let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute());
+        return Ok(match runtime {
+            Some(dir) => dir.join("liquid-mini-qa"),
+            None => {
+                let dir = std::env::temp_dir().join("liquid-mini-qa");
+                xdg::private_dir(&dir, std::fs::metadata("/proc/self")?.uid())?;
+                dir
+            }
+        });
     }
     let data = xdg::data_home(std::env::var_os("XDG_DATA_HOME"), std::env::var_os("HOME"))
         .ok_or("neither XDG_DATA_HOME nor HOME is set")?;
@@ -131,7 +143,9 @@ pub fn qa_page(builder: WebViewBuilder<'_>) -> Result<(WebViewBuilder<'_>, Strin
 /// them apart, so wry's navigation handler would send a page's frames to the browser. The
 /// answer to a request does say which it is, so `route` judges the answers for the page
 /// itself, after any redirects, and nothing of another site is shown. Another program's
-/// links never get an answer, so those are refused when they are asked for.
+/// links never get an answer, so those are refused when they are asked for. A page that fails
+/// to load (no such host, a bad certificate) gets no answer either: `route` judges it then,
+/// or WebKit's error page would take the music's place.
 pub fn build_web_view(
     builder: WebViewBuilder<'_>,
     window: &Window,
@@ -140,6 +154,19 @@ pub fn build_web_view(
     // The box tao puts in every window. GTK is the only way in on Wayland.
     let container = window.default_vbox().expect("a tao window has a box");
     let web_view = builder.build_gtk(container)?;
+    let route = Rc::new(route);
+    web_view.webview().connect_load_failed({
+        let route = route.clone();
+        move |_, _, address, error| {
+            // Our own refusals end up here too, and were dealt with: routing them again would
+            // open a link twice.
+            if error.matches(PolicyError::FrameLoadInterruptedByPolicyChange) || error.matches(NetworkError::Cancelled)
+            {
+                return false;
+            }
+            !route(address)
+        }
+    });
     web_view.webview().connect_decide_policy(move |_, decision, kind| {
         if kind == PolicyDecisionType::NavigationAction {
             let asked = decision
