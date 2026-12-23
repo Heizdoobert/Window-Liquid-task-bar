@@ -1971,8 +1971,6 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         recent_docs: Vec::new(),
         quit: false,
         frames: 0,
-        mag: Vec::new(),
-        mag_at: 0.0,
         animating: false,
         media: media::Media::start(cache_for_media, main.0 as isize, !qa),
         playing: None,

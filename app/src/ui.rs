@@ -90,9 +90,6 @@ pub struct App {
     pub recent_docs: Vec<(String, String)>,
     pub quit: bool,
     pub frames: u64,
-    /// Each button's magnification (1.0 at rest), and when it was last stepped.
-    pub mag: Vec<f32>,
-    pub mag_at: f64,
     /// Something is still moving: draw again next frame.
     pub animating: bool,
     pub media: crate::media::Media,

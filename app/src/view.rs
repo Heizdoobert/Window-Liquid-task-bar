@@ -449,7 +449,6 @@ pub fn draw_bar(app: &mut App, i: usize) {
             app.gfx.raw(&format!("liquid:{i}"), Rect::new(0.0, room, w, h), 1.0);
         }
     }
-    step_magnify(app, i);
     let l = bar_layout(app, i);
     let m = metrics(app);
     let round = (m.radius - m.gap).max(6.0) * s;
@@ -501,16 +500,9 @@ fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on
     let Some(it) = app.items.get(n).cloned() else { return };
     let m = metrics(app);
     let slot = Rect::new(r.x, r.y, (m.button * s).min(r.w), r.h);
-    // Magnified while the pointer is near: grows and lifts a little.
-    let zoom = app.mag.get(n).copied().unwrap_or(1.0);
-    let ir = centered(Rect::new(slot.x, slot.y - 2.0 * s - (zoom - 1.0) * 6.0 * s, slot.w, slot.h), m.icon * s * zoom);
+    let ir = centered(Rect::new(slot.x, slot.y - 2.0 * s, slot.w, slot.h), m.icon * s);
     let drawn = match app.icon_of(&it.icon_key).cloned() {
-        // Decoded once at the largest it is drawn (magnified, at this screen's scale: from
-        // the 256 px icons, sharp on 4K screens too), not again at each step of the zoom.
-        Some(path) => {
-            let most = (m.icon * s * 1.22).ceil();
-            app.gfx.image_sized(&path, ir, (most, most), Fit::Contain, 0.0, 1.0).is_some()
-        }
+        Some(path) => app.gfx.image(&path, ir, Fit::Contain, 0.0, 1.0).is_some(),
         None => false,
     };
     if !drawn {
@@ -682,37 +674,6 @@ pub fn draw_filled(app: &mut App, name: &'static str, r: Rect, c: Color) {
 /// True when drawn: the text then starts after it.
 pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f32) -> bool {
     art.is_some_and(|p| app.gfx.image(p, r, Fit::Cover, radius, 1.0).is_some())
-}
-
-/// Moves each button's magnification toward its target (the hovered button most, its
-/// neighbours a little), eased by time. Sets `app.animating` while anything still moves.
-fn step_magnify(app: &mut App, i: usize) {
-    let n = app.items.len();
-    app.mag.resize(n, 1.0);
-    let hovered = match app.hover {
-        Some((b, Spot::Item(h))) if b == i && app.drag.is_none() => Some(h),
-        _ => None,
-    };
-    let t = crate::now();
-    // After a rest, the first step is one frame long, not the whole rest.
-    let dt = if t - app.mag_at > 100.0 { 16.0 } else { (t - app.mag_at).max(0.0) as f32 };
-    app.mag_at = t;
-    let k = 1.0 - (-dt / 45.0).exp();
-    let mut moving = false;
-    for (j, m) in app.mag.iter_mut().enumerate() {
-        let target = match hovered {
-            Some(h) if h == j => 1.22,
-            Some(h) if h.abs_diff(j) == 1 => 1.07,
-            _ => 1.0,
-        };
-        *m += (target - *m) * k;
-        if (target - *m).abs() > 0.004 {
-            moving = true;
-        } else {
-            *m = target;
-        }
-    }
-    app.animating |= moving;
 }
 
 /// The launcher's or a pop-up's liquid glass, from the live picture behind the dock on its
