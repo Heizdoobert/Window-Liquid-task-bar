@@ -811,6 +811,10 @@ fn make_bars(app: &mut App) {
     if app.keys_from != 0 {
         app.keys_gone();
     }
+    // A press, a drag and a pop-up name a dock and a button of the docks that go.
+    app.press = None;
+    app.drag = None;
+    app.hide_popup();
     for b in app.bars.drain(..) {
         if b.appbar {
             appbar(b.hwnd, None);
