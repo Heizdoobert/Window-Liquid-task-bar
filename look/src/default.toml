@@ -1,0 +1,84 @@
+# Default theme. A user theme only needs the keys it changes.
+# Lengths are DIPs, durations milliseconds, opacities 0 to 1.
+
+[size.standard]
+bar = 48
+button = 40
+icon = 24
+
+[size.compact]
+bar = 36
+button = 32
+icon = 16
+
+[size.touch]
+bar = 56
+button = 48
+icon = 28
+
+[layout]
+margin_floating = 6
+margin_docked = 0
+button_gap = 4
+zone_gap = 12
+
+[radius]
+bar = 16
+bar_docked = 0
+button = 12
+flyout = 16
+thumbnail = 8
+
+[glass]
+blur_core = 20
+blur_rim = 1
+band = 12
+index = 1.4
+max_shift = 14 # how far the outermost pixel looks past the edge
+tint_edge = 0.08 # tint opacity at the very edge
+tint_ramp = 5 # depth of full tint; at most 5, where the indicators start
+highlight_width = 1
+highlight_opposite = 0.4 # strength on the bottom and right, relative to top and left
+edge_width = 1
+shadow_y = 4
+shadow_blur = 16
+
+[motion]
+entrance = [0, 0, 0, 1]
+move = [0.55, 0.55, 0, 1]
+hover = 83
+press_down = 83
+press_up = 167
+lens = 250
+lens_stretch = 0.06
+flyout_in = 250
+flyout_out = 167
+reorder = 167
+auto_hide_in = 250
+auto_hide_out = 167
+
+[light]
+tint = { color = "#F6F8FC", opacity = 0.78 }
+text_primary = "#14171C"
+text_secondary = "#3D434D"
+hover = { color = "#FFFFFF", opacity = 0.30 }
+active = { color = "#FFFFFF", opacity = 0.50 }
+accent = "#0067C0" # used when the system accent is unavailable
+paused = "#8F5400"
+error = "#C42B1C"
+highlight = { color = "#FFFFFF", opacity = 0.55 }
+edge = { color = "#000000", opacity = 0.12 }
+shadow = { color = "#000000", opacity = 0.18 }
+
+[dark]
+tint = { color = "#12151B", opacity = 0.78 }
+text_primary = "#F5F7FA"
+text_secondary = "#C3C9D4"
+hover = { color = "#FFFFFF", opacity = 0.06 }
+active = { color = "#FFFFFF", opacity = 0.10 }
+accent = "#4CC2FF"
+paused = "#FFC857"
+error = "#FF8A80"
+highlight = { color = "#FFFFFF", opacity = 0.35 }
+edge = { color = "#000000", opacity = 0.30 }
+shadow = { color = "#000000", opacity = 0.36 }

@@ -14,7 +14,7 @@ macro_rules! messages {
 messages! {
     /// A decoded image is ready.
     WM_IMAGE = 1;
-    /// Reserved for `lt/render`: what is behind a dock changed.
+    /// What is behind a dock changed.
     WM_BEHIND = 2;
 
     WM_REFRESH = 20;

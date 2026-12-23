@@ -1,0 +1,13 @@
+[package]
+name = "liquid-look"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Platform-free visual logic: theme, glass maps, wallpaper glass, motion, glass mode. Builds and tests on any system."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
+
+[lints.rust]
+unsafe_code = "forbid"
