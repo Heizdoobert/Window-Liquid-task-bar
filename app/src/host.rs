@@ -414,7 +414,8 @@ fn draw_all(app: &mut App) {
     if app.popup.kind.is_some() && app.popup.dirty {
         draw_popup_now(app);
     }
-    if app.animating {
+    // Not for hidden docks: one that comes up is drawn again, which starts this again.
+    if app.animating && app.bars.iter().any(|b| b.shown > 0.0) {
         set_timer(app.main, T_ANIM, 15);
     }
 }
@@ -1144,7 +1145,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 }
                 T_ANIM => {
                     kill_timer(app.main, T_ANIM);
-                    app.dirty_bars();
+                    for b in &mut app.bars {
+                        b.dirty |= b.shown > 0.0;
+                    }
                 }
                 _ => {}
             }

@@ -492,6 +492,8 @@ impl App {
             b.rest_maps = None;
             b.maps_for = None;
             b.pointer = None;
+            // At rest: hidden docks are not animated, and it must not come back half swollen.
+            (b.weight_on, b.swell, b.swell_v, b.warp_v) = (0.0, 0.0, 0.0, (0.0, 0.0));
         }
         if !visible {
             // Down: the strip at the bottom edge brings it out again (it was hidden while up).
