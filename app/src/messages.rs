@@ -41,7 +41,7 @@ messages! {
     WM_CONFIG = 34;
     /// the network, the volume or the input language changed.
     WM_STATUS = 35;
-    /// Reserved for `lt/tasks`: a jump list was read.
+    /// A jump list was read.
     WM_JUMPLIST = 36;
     /// Reserved for `taskband`: a badge or progress changed.
     WM_TASKBAND = 37;

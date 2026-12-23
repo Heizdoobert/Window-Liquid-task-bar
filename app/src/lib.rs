@@ -12,6 +12,8 @@ pub mod pins;
 pub mod rescue;
 pub mod search;
 pub mod store;
+pub mod taskgroup;
+pub mod traydata;
 
 #[cfg(windows)]
 pub mod apps;
@@ -27,6 +29,8 @@ pub mod host;
 pub mod icons;
 #[cfg(windows)]
 pub mod install;
+#[cfg(windows)]
+pub mod jumplist;
 #[cfg(windows)]
 pub mod liquid;
 #[cfg(windows)]

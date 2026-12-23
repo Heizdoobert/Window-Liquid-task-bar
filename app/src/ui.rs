@@ -17,6 +17,7 @@ use crate::logic;
 use crate::search::{self, Found, Kind};
 use crate::status::{self, Status};
 use crate::store::Store;
+use crate::taskgroup::{Button, ButtonId};
 use crate::tasks::Tracker;
 use crate::tray::{self, Press};
 use serde_json::{Value, json};
@@ -74,6 +75,8 @@ pub struct App {
     /// The pins whose program is not there now (`look_for_pins`): drawn dim.
     pub missing: Arc<Mutex<Vec<Pin>>>,
     pub items: Vec<Item>,
+    /// What each of `items` is, in the same order (`App::item` finds one again).
+    pub buttons: Vec<Button>,
     pub icons: Icons,
     pub icon_files: HashMap<String, IconState>,
     pub status: Status,
@@ -82,16 +85,17 @@ pub struct App {
     pub hover: Option<(usize, Spot)>,
     /// A press on a dock button, waiting to become a click or a drag: (dock, spot, x).
     pub press: Option<(usize, Spot, i32)>,
-    /// The button being dragged. (Pinned buttons come first, so a pinned one's index is also
-    /// its pin's.)
-    pub drag: Option<usize>,
+    /// The button being dragged.
+    pub drag: Option<ButtonId>,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
     pub loose: Vec<String>,
     pub menu: Vec<MenuLine>,
     pub menu_on: Option<MenuOn>,
     /// When each window was last in front (cycling through an app's windows).
     pub last_active: HashMap<isize, f64>,
-    pub recent_docs: Vec<(String, String)>,
+    /// The recent files in the open button menu, and the thread that reads them.
+    pub recent_docs: Vec<crate::jumplist::Recent>,
+    pub jumplists: crate::jumplist::JumpLists,
     pub quit: bool,
     pub frames: u64,
     /// Each button's magnification (1.0 at rest), and when it was last stepped.

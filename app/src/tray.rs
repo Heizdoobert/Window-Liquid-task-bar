@@ -8,119 +8,44 @@
 //! has them back the moment Glassbar quits). Everything else sent to `Shell_TrayWnd` (app bars,
 //! `Shell_NotifyIconGetRect`, commands) goes to Explorer as it would have.
 //!
+//! `Shell_NotifyIcon` waits for the answer, so the window lives on a thread of its own (`tray`)
+//! that answers from what it knows, and a second one (`tray-forward`) passes the calls on, in
+//! order: neither a busy dock nor a stuck Explorer holds a program up.
+//!
 //! A QA run makes a window of its own class (`GlassbarQATray`), takes nothing from Explorer,
 //! and its stand-in programs send their icons straight to it.
 
-use std::cell::RefCell;
+pub use crate::traydata::*;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, channel, sync_channel};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
-pub const NIM_ADD: u32 = 0;
-pub const NIM_MODIFY: u32 = 1;
-pub const NIM_DELETE: u32 = 2;
-pub const NIM_SETFOCUS: u32 = 3;
-pub const NIM_SETVERSION: u32 = 4;
-const NIF_MESSAGE: u32 = 0x01;
-const NIF_ICON: u32 = 0x02;
-const NIF_TIP: u32 = 0x04;
-const NIF_STATE: u32 = 0x08;
-const NIF_GUID: u32 = 0x20;
-const NIF_SHOWTIP: u32 = 0x80;
-const NIS_HIDDEN: u32 = 0x01;
-/// `SHELLTRAYDATA`'s signature.
-pub const SIGNATURE: u32 = 0x3475_3423;
+/// The host's timer for icons whose program ended without removing them, and how often.
+const T_GONE: usize = 1;
+const GONE_MS: u32 = 3000;
+/// Calls waiting for Explorer.
+// ponytail: past this many new ones are dropped, so an Explorer stuck that long misses changes
+// until it restarts (every program then adds its icons again).
+const WAITING: usize = 1024;
+/// Longer than any `SHELLTRAYDATA`; more is not one, and is not copied.
+const LONGEST: usize = 4096;
 const NIN_SELECT: u32 = WM_USER;
 const NIN_POPUPOPEN: u32 = WM_USER + 6;
 const NIN_POPUPCLOSE: u32 = WM_USER + 7;
-
-/// One `Shell_NotifyIcon` call, read from its WM_COPYDATA bytes.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Notify {
-    pub message: u32,
-    pub owner: u32,
-    pub uid: u32,
-    pub flags: u32,
-    pub callback: u32,
-    pub icon: u32,
-    pub tip: String,
-    pub state: u32,
-    pub state_mask: u32,
-    /// The version (with NIM_SETVERSION).
-    pub version: u32,
-    pub guid: Option<GUID>,
-}
-
-fn u32_at(b: &[u8], at: usize) -> Option<u32> {
-    b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
-}
-
-fn text_at(b: &[u8], at: usize, chars: usize) -> String {
-    let Some(s) = b.get(at..at + chars * 2) else { return String::new() };
-    let wide: Vec<u16> = s.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).take_while(|&c| c != 0).collect();
-    String::from_utf16_lossy(&wide)
-}
-
-/// Reads a `SHELLTRAYDATA`: signature, message, then the 32-bit-handle `NOTIFYICONDATAW` (the
-/// same layout from 32- and 64-bit programs). Programs written for Windows 2000 send the short
-/// form, with a 64-character tip and nothing after it.
-pub fn parse(b: &[u8]) -> Option<Notify> {
-    if u32_at(b, 0)? != SIGNATURE {
-        return None;
-    }
-    let message = u32_at(b, 4)?;
-    let d = 8;
-    let size = u32_at(b, d)? as usize;
-    let mut n = Notify { message, owner: u32_at(b, d + 4)?, uid: u32_at(b, d + 8)?, flags: u32_at(b, d + 12)?, callback: u32_at(b, d + 16)?, icon: u32_at(b, d + 20)?, ..Default::default() };
-    if size <= 152 {
-        n.tip = text_at(b, d + 24, 64);
-        return Some(n);
-    }
-    n.tip = text_at(b, d + 24, 128);
-    n.state = u32_at(b, d + 280).unwrap_or(0);
-    n.state_mask = u32_at(b, d + 284).unwrap_or(0);
-    n.version = u32_at(b, d + 800).unwrap_or(0);
-    if n.flags & NIF_GUID != 0
-        && let Some(g) = b.get(d + 936..d + 952)
-    {
-        let mut a = [0u8; 16];
-        a.copy_from_slice(g);
-        n.guid = Some(GUID::from_u128(u128::from_be_bytes(guid_bytes(&a))));
-    }
-    Some(n)
-}
-
-/// A GUID's in-memory bytes (little-endian fields) in the big-endian order `from_u128` reads.
-fn guid_bytes(a: &[u8; 16]) -> [u8; 16] {
-    [a[3], a[2], a[1], a[0], a[5], a[4], a[7], a[6], a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15]]
-}
-
-/// Builds a `SHELLTRAYDATA` (the stand-in programs of a QA run, and the tests).
-pub fn build(message: u32, owner: u32, uid: u32, callback: u32, icon: u32, tip: &str) -> Vec<u8> {
-    let mut b = vec![0u8; 8 + 956];
-    let put = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
-    put(&mut b, 0, SIGNATURE);
-    put(&mut b, 4, message);
-    put(&mut b, 8, 956);
-    put(&mut b, 12, owner);
-    put(&mut b, 16, uid);
-    put(&mut b, 20, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
-    put(&mut b, 24, callback);
-    put(&mut b, 28, icon);
-    for (i, c) in tip.encode_utf16().take(127).enumerate() {
-        b[32 + i * 2..34 + i * 2].copy_from_slice(&c.to_le_bytes());
-    }
-    put(&mut b, 808, 4);
-    b
-}
 
 /// An icon in the notification area.
 #[derive(Clone, Debug)]
 pub struct Icon {
     pub owner: isize,
     pub uid: u32,
-    pub guid: Option<GUID>,
+    pub guid: Option<u128>,
     pub callback: u32,
     pub version: u32,
     pub tip: String,
@@ -134,6 +59,21 @@ pub struct Icon {
     pub exe: String,
     /// Shown in the dock; otherwise behind the overflow button (Windows' own setting).
     pub promoted: bool,
+    /// Keeps `hicon` valid while any copy of this lives (the `tray` thread changes icons while
+    /// the dock draws them).
+    picture_owner: Option<Arc<OwnIcon>>,
+}
+
+#[derive(Debug)]
+struct OwnIcon(isize);
+
+impl Drop for OwnIcon {
+    fn drop(&mut self) {
+        // SAFETY: a copy Glassbar made (`copy_icon`), and this was its last user.
+        unsafe {
+            let _ = DestroyIcon(HICON(self.0 as *mut _));
+        }
+    }
 }
 
 impl Icon {
@@ -156,31 +96,48 @@ struct Tray {
     explorer: isize,
     notify: isize,
     notify_msg: u32,
+    /// To the `tray-forward` thread: a call's sender and bytes.
+    forward: Option<SyncSender<(usize, Vec<u8>)>>,
+    thread: u32,
+    /// Closes when both threads ended.
+    ended: Option<Receiver<()>>,
     icons: Vec<Icon>,
     picture: u32,
     /// A QA run: nothing is passed on to Explorer.
     qa: bool,
 }
 
-thread_local! {
-    static TRAY: RefCell<Tray> = RefCell::new(Tray::default());
+static TRAY: LazyLock<Mutex<Tray>> = LazyLock::new(Mutex::default);
+/// `stop` asked every program to add its icons to Explorer's tray: once is enough.
+static GIVEN_BACK: AtomicBool = AtomicBool::new(false);
+
+/// Held only for a moment, never while waiting on another program.
+fn tray() -> MutexGuard<'static, Tray> {
+    TRAY.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn copy_icon(h: u32) -> isize {
+fn copy_icon(h: u32) -> Option<Arc<OwnIcon>> {
     if h == 0 {
-        return 0;
+        return None;
     }
     // SAFETY: icons are shared by every program in the session; CopyIcon makes our own.
-    unsafe { CopyIcon(HICON(h as usize as *mut _)).map(|c| c.0 as isize).unwrap_or(0) }
+    unsafe { CopyIcon(HICON(h as usize as *mut _)).ok().map(|c| Arc::new(OwnIcon(c.0 as isize))) }
 }
 
-fn destroy_icon(h: isize) {
-    if h != 0 {
-        // SAFETY: a copy Glassbar made.
-        unsafe {
-            let _ = DestroyIcon(HICON(h as *mut _));
-        }
-    }
+/// The process a window belongs to (0 when it is gone).
+fn pid_of(owner: isize) -> u32 {
+    let mut pid = 0u32;
+    // SAFETY: writes a process ID into a local.
+    unsafe { GetWindowThreadProcessId(HWND(owner as *mut _), Some(&mut pid)) };
+    pid
+}
+
+/// Drops the icons whose window is gone, or is another program's now (Windows uses handles
+/// again). True when there were any.
+fn drop_gone(t: &mut Tray, pid_of: impl Fn(isize) -> u32) -> bool {
+    let before = t.icons.len();
+    t.icons.retain(|i| i.pid != 0 && pid_of(i.owner) == i.pid);
+    t.icons.len() != before
 }
 
 /// Applies one call. Returns what Windows would answer.
@@ -194,15 +151,13 @@ fn apply(t: &mut Tray, n: &Notify) -> bool {
             let Some(i) = (match at {
                 Some(i) => Some(i),
                 None if n.message == NIM_ADD => {
-                    let mut pid = 0u32;
-                    // SAFETY: writes the owner's process ID into a local.
-                    unsafe { GetWindowThreadProcessId(HWND(n.owner as usize as *mut _), Some(&mut pid)) };
+                    let pid = pid_of(n.owner as isize);
                     // A program run as administrator hides its path: its file name still finds
                     // its setting.
                     let exe = crate::tasks::exe_of(pid);
                     let exe = if exe.is_empty() { crate::platform::file_name_of(pid) } else { exe };
                     let promoted = promoted(&exe);
-                    t.icons.push(Icon { owner: n.owner as isize, uid: n.uid, guid: n.guid, callback: 0, version: 0, tip: String::new(), hicon: 0, picture: 0, hidden: false, show_tip: true, pid, exe, promoted });
+                    t.icons.push(Icon { owner: n.owner as isize, uid: n.uid, guid: n.guid, callback: 0, version: 0, tip: String::new(), hicon: 0, picture: 0, hidden: false, show_tip: true, pid, exe, promoted, picture_owner: None });
                     Some(t.icons.len() - 1)
                 }
                 None => None,
@@ -214,8 +169,8 @@ fn apply(t: &mut Tray, n: &Notify) -> bool {
                 icon.callback = n.callback;
             }
             if n.flags & NIF_ICON != 0 {
-                destroy_icon(icon.hicon);
-                icon.hicon = copy_icon(n.icon);
+                icon.picture_owner = copy_icon(n.icon);
+                icon.hicon = icon.picture_owner.as_ref().map_or(0, |o| o.0);
                 t.picture += 1;
                 icon.picture = t.picture;
             }
@@ -230,7 +185,7 @@ fn apply(t: &mut Tray, n: &Notify) -> bool {
         }
         NIM_DELETE => match at {
             Some(i) => {
-                destroy_icon(t.icons.remove(i).hicon);
+                t.icons.remove(i);
                 true
             }
             None => false,
@@ -251,11 +206,9 @@ fn apply(t: &mut Tray, n: &Notify) -> bool {
 /// in Settings since each icon came). The registry is read once for all the icons.
 pub fn refresh_promoted() {
     let shown = shown_programs();
-    TRAY.with(|t| {
-        for i in &mut t.borrow_mut().icons {
-            i.promoted = is_promoted(&i.exe, &shown);
-        }
-    });
+    for i in &mut tray().icons {
+        i.promoted = is_promoted(&i.exe, &shown);
+    }
 }
 
 /// Whether Windows shows this program's icons on the taskbar rather than behind the overflow
@@ -312,38 +265,47 @@ fn shown_programs() -> Vec<String> {
     out
 }
 
-/// Takes WM_COPYDATA sent to the host. Some(answer) when it was a `Shell_NotifyIcon` call.
-fn on_copydata(cds: &COPYDATASTRUCT) -> Option<bool> {
-    if cds.dwData != 1 || cds.lpData.is_null() {
+/// Takes WM_COPYDATA sent to the host by `from`. Some(answer) when it was a `Shell_NotifyIcon`
+/// call; Explorer gets it from the `tray-forward` thread.
+fn on_copydata(from: usize, cds: &COPYDATASTRUCT) -> Option<bool> {
+    if cds.dwData != 1 || cds.lpData.is_null() || cds.cbData as usize > LONGEST {
         return None;
     }
     // SAFETY: Windows hands the sender's bytes over for the duration of the message.
     let bytes = unsafe { std::slice::from_raw_parts(cds.lpData as *const u8, cds.cbData as usize) };
     let n = parse(bytes)?;
-    let (answer, notify, msg) = TRAY.with(|t| {
-        let mut t = t.borrow_mut();
-        let a = apply(&mut t, &n);
-        (a, t.notify, t.notify_msg)
-    });
-    crate::post(notify, msg, 0);
+    let mut t = tray();
+    if n.message == NIM_ADD {
+        // A program started again adds the icon it had: the old one must not refuse it.
+        drop_gone(&mut t, pid_of);
+    }
+    let answer = apply(&mut t, &n);
+    if let Some(f) = &t.forward
+        && f.try_send((from, bytes.to_vec())).is_err()
+    {
+        crate::log("tray: Explorer is stuck, a call was not passed on");
+    }
+    crate::post(t.notify, t.notify_msg, 0);
     Some(answer)
 }
 
-/// Passes a message on to Explorer's `Shell_TrayWnd`, waiting at most a second.
+/// Passes a message on to Explorer's `Shell_TrayWnd`, waiting at most a second. Messages sent
+/// to this thread's windows are still answered meanwhile (no SMTO_BLOCK), so on the `tray`
+/// thread this does not hold up `Shell_NotifyIcon`.
 fn to_explorer(msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     // Explorer's window is looked up again when it is not known yet (messages can come before
-    // `start`, from Glassbar's own `taskbar::hide`) or Explorer restarted.
-    let explorer = TRAY.with(|t| {
-        let mut t = t.borrow_mut();
+    // `host`, from Glassbar's own `taskbar::hide`) or Explorer restarted.
+    let explorer = {
+        let mut t = tray();
         if t.qa {
-            return 0;
+            return None;
         }
         // SAFETY: a plain check of a window handle.
         if t.explorer == 0 || !unsafe { IsWindow(Some(HWND(t.explorer as *mut _))) }.as_bool() {
             t.explorer = explorer_tray();
         }
         t.explorer
-    });
+    };
     if explorer == 0 {
         return None;
     }
@@ -358,13 +320,21 @@ pub extern "system" fn host_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> 
     if msg == WM_COPYDATA && l.0 != 0 {
         // SAFETY: WM_COPYDATA's lParam is a COPYDATASTRUCT for the message's duration.
         let cds = unsafe { &*(l.0 as *const COPYDATASTRUCT) };
-        if let Some(answer) = on_copydata(cds) {
-            if cds.dwData == 1 {
-                let _ = to_explorer(msg, w, l);
-            }
+        if let Some(answer) = on_copydata(w.0, cds) {
             return LRESULT(isize::from(answer));
         }
         return to_explorer(msg, w, l).unwrap_or(LRESULT(0));
+    }
+    if msg == WM_TIMER && w.0 == T_GONE {
+        let mut t = tray();
+        if drop_gone(&mut t, pid_of) {
+            crate::post(t.notify, t.notify_msg, 0);
+        }
+        return LRESULT(0);
+    }
+    if msg == WM_CLOSE {
+        // Any program can send it; only `stop` ends the host.
+        return LRESULT(0);
     }
     if (msg == WM_COMMAND || msg >= WM_USER) && msg < 0xC000 {
         return to_explorer(msg, w, l).unwrap_or(LRESULT(0));
@@ -396,39 +366,93 @@ pub fn explorer_tray() -> isize {
     found
 }
 
-/// Starts hosting the icons in `host` (a window of class `Shell_TrayWnd`, or `GlassbarQATray`
-/// in a QA run), telling `notify` (`msg`) when they change. Outside QA runs, puts the host
-/// above Explorer's and asks every program to add its icons again.
-pub fn start(host: isize, notify: isize, msg: u32, qa: bool) {
+/// Starts hosting the icons, telling `notify` (`msg`) when they change: makes the host window,
+/// of the registered `class` (`Shell_TrayWnd`, or `GlassbarQATray` in a QA run, with `host_proc`)
+/// on a thread of its own. Outside QA runs, puts it above Explorer's and asks every program to
+/// add its icons again. False when the window could not be made.
+pub fn host(class: PCWSTR, notify: isize, msg: u32, qa: bool) -> bool {
     let explorer = if qa { 0 } else { explorer_tray() };
-    TRAY.with(|t| {
-        let mut t = t.borrow_mut();
-        t.host = host;
+    let (ended, on_end) = channel::<()>();
+    let forward = if qa { None } else { forwarder(ended.clone()) };
+    {
+        let mut t = tray();
         t.explorer = explorer;
         t.notify = notify;
         t.notify_msg = msg;
         t.qa = qa;
+        t.forward = forward;
+        t.ended = Some(on_end);
+    }
+    // SAFETY: a class name: a static string, alive for good.
+    let class = unsafe { class.to_hstring() };
+    let (made, on_made) = channel::<(isize, u32)>();
+    let _ = std::thread::Builder::new().name("tray".into()).spawn(move || {
+        let _ended = ended;
+        // SAFETY: a window of a registered class, used, pumped and destroyed on this thread.
+        unsafe {
+            let inst = GetModuleHandleW(None).unwrap_or_default();
+            let Ok(h) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, &class, w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst.into()), None) else { return };
+            SetTimer(Some(h), T_GONE, GONE_MS, None);
+            let _ = made.send((h.0 as isize, GetCurrentThreadId()));
+            let mut m = MSG::default();
+            // Until `stop` posts WM_QUIT.
+            while GetMessageW(&mut m, None, 0, 0).0 > 0 {
+                DispatchMessageW(&m);
+            }
+            let _ = DestroyWindow(h);
+        }
     });
+    let Ok((window, thread)) = on_made.recv() else {
+        crate::log("tray: no host window");
+        return false;
+    };
+    {
+        let mut t = tray();
+        t.host = window;
+        t.thread = thread;
+    }
     if !qa {
         raise();
         announce();
     }
+    true
+}
+
+/// The `tray-forward` thread: sends Explorer the calls the host took, in order.
+fn forwarder(ended: std::sync::mpsc::Sender<()>) -> Option<SyncSender<(usize, Vec<u8>)>> {
+    let (tx, rx) = sync_channel::<(usize, Vec<u8>)>(WAITING);
+    std::thread::Builder::new()
+        .name("tray-forward".into())
+        .spawn(move || {
+            let _ended = ended;
+            for (from, data) in rx {
+                let cds = COPYDATASTRUCT { dwData: 1, cbData: data.len() as u32, lpData: data.as_ptr() as *mut _ };
+                to_explorer(WM_COPYDATA, WPARAM(from), LPARAM(&cds as *const COPYDATASTRUCT as isize));
+            }
+        })
+        .ok()?;
+    Some(tx)
 }
 
 /// Keeps the host first among `Shell_TrayWnd` windows (Explorer raises its own now and then).
 pub fn raise() {
-    let host = TRAY.with(|t| t.borrow().host);
+    let host = tray().host;
     if host == 0 {
         return;
     }
-    // SAFETY: changes our own window's z-order.
+    // Done when this returns, so programs asked right after it (`announce`) find the host first.
+    // SAFETY: changes our own window's z-order; its thread answers even while it waits on Explorer.
     unsafe {
         let _ = SetWindowPos(HWND(host as *mut _), Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
     }
 }
 
 /// "TaskbarCreated", to every program: add your icons again (to whichever tray is first).
+/// Nothing after `stop`, which did it.
 pub fn announce() {
+    if GIVEN_BACK.load(Ordering::SeqCst) {
+        return;
+    }
     // SAFETY: a registered message broadcast without waiting.
     unsafe {
         let m = RegisterWindowMessageW(w!("TaskbarCreated"));
@@ -439,32 +463,42 @@ pub fn announce() {
 /// Explorer restarted: find its new tray window.
 pub fn explorer_restarted() {
     let explorer = explorer_tray();
-    TRAY.with(|t| t.borrow_mut().explorer = explorer);
+    tray().explorer = explorer;
     raise();
 }
 
-/// Stops hosting (quitting): forgets the icons. The caller destroys the host window, then
-/// calls `announce` so programs add their icons to Explorer's again.
+/// Stops hosting (quitting): takes the host window away, waiting at most 2 s for calls still on
+/// their way to Explorer, then asks every program to add its icons to Explorer's tray.
 pub fn stop() {
-    TRAY.with(|t| {
-        let mut t = t.borrow_mut();
-        for i in t.icons.drain(..) {
-            destroy_icon(i.hicon);
-        }
+    let (thread, ended, qa) = {
+        let mut t = tray();
         t.host = 0;
-    });
+        t.forward = None;
+        (std::mem::take(&mut t.thread), t.ended.take(), t.qa)
+    };
+    if thread != 0 {
+        // SAFETY: ends the loop of our own thread.
+        unsafe {
+            let _ = PostThreadMessageW(thread, WM_QUIT, WPARAM(0), LPARAM(0));
+        }
+    }
+    if let Some(e) = ended {
+        let from = Instant::now();
+        let _ = e.recv_timeout(Duration::from_secs(2));
+        crate::log(&format!("tray given back in {} ms", from.elapsed().as_millis()));
+    }
+    tray().icons.clear();
+    if !qa {
+        announce();
+        GIVEN_BACK.store(true, Ordering::SeqCst);
+    }
 }
 
 /// The icons to show (programs' hidden ones left out), dropping those whose program is gone.
 pub fn icons() -> Vec<Icon> {
-    TRAY.with(|t| {
-        let mut t = t.borrow_mut();
-        let gone: Vec<usize> = t.icons.iter().enumerate().filter(|(_, i)| !crate::tasks::alive(i.owner)).map(|(n, _)| n).collect();
-        for n in gone.into_iter().rev() {
-            destroy_icon(t.icons.remove(n).hicon);
-        }
-        t.icons.iter().filter(|i| !i.hidden && i.hicon != 0).cloned().collect()
-    })
+    let mut t = tray();
+    drop_gone(&mut t, pid_of);
+    t.icons.iter().filter(|i| !i.hidden && i.hicon != 0).cloned().collect()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -549,46 +583,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn notify_icon_data_is_read_as_explorer_reads_it() {
-        let b = build(NIM_ADD, 0x1234, 7, WM_USER + 5, 0x99, "Discord");
-        let n = parse(&b).unwrap();
-        assert_eq!((n.message, n.owner, n.uid, n.callback, n.icon), (NIM_ADD, 0x1234, 7, WM_USER + 5, 0x99));
-        assert_eq!(n.tip, "Discord");
-        assert_eq!(n.flags & NIF_SHOWTIP, NIF_SHOWTIP);
-        assert_eq!(n.version, 4);
-        assert_eq!(n.guid, None);
-        // Not a tray call.
-        let mut bad = b.clone();
-        bad[0] = 0;
-        assert_eq!(parse(&bad), None);
-        assert_eq!(parse(&b[..10]), None, "cut short");
-    }
-
-    #[test]
-    fn the_short_form_has_a_64_character_tip() {
-        let mut b = build(NIM_MODIFY, 1, 2, 3, 4, "");
-        b[8..12].copy_from_slice(&152u32.to_le_bytes());
-        let long: String = "x".repeat(100);
-        for (i, c) in long.encode_utf16().enumerate().take(100) {
-            b[32 + i * 2..34 + i * 2].copy_from_slice(&c.to_le_bytes());
-        }
-        let n = parse(&b[..8 + 152]).unwrap();
-        assert_eq!(n.tip.len(), 64);
-        assert_eq!(n.version, 0);
-    }
-
-    #[test]
-    fn icons_with_a_guid_are_known_by_it() {
-        let mut b = build(NIM_ADD, 1, 2, 3, 4, "x");
-        let flags = u32_at(&b, 20).unwrap() | NIF_GUID;
-        b[20..24].copy_from_slice(&flags.to_le_bytes());
-        let g = GUID::from_u128(0x0011_2233_4455_6677_8899_aabb_ccdd_eeff);
-        let raw = [g.data1.to_le_bytes().to_vec(), g.data2.to_le_bytes().to_vec(), g.data3.to_le_bytes().to_vec(), g.data4.to_vec()].concat();
-        b[8 + 936..8 + 952].copy_from_slice(&raw);
-        assert_eq!(parse(&b).unwrap().guid, Some(g));
-    }
-
-    #[test]
     fn add_modify_hide_and_delete() {
         let mut t = Tray::default();
         let add = parse(&build(NIM_ADD, 0, 1, 5, 0, "One")).unwrap();
@@ -618,5 +612,21 @@ mod tests {
         let mut stray = m;
         stray.uid = 99;
         assert!(!apply(&mut t, &stray), "modifying an icon never added fails");
+    }
+
+    #[test]
+    fn icons_of_programs_that_are_gone_are_dropped() {
+        let mut t = Tray::default();
+        for owner in 1..=4 {
+            assert!(apply(&mut t, &parse(&build(NIM_ADD, owner, 1, 5, 0, "x")).unwrap()));
+        }
+        for (i, pid) in t.icons.iter_mut().zip([10, 20, 30, 0]) {
+            i.pid = pid;
+        }
+        // 2 is closed, 3 is another program's window now, 4 was gone when it was added.
+        let now = |owner| [0, 10, 0, 99, 0][owner as usize];
+        assert!(drop_gone(&mut t, now));
+        assert_eq!(t.icons.iter().map(|i| i.owner).collect::<Vec<_>>(), [1]);
+        assert!(!drop_gone(&mut t, now));
     }
 }

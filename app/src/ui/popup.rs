@@ -15,8 +15,10 @@ pub enum PopupSpot {
     Setting(u8),
     /// The dock page: a web search engine (`WEB`, then off).
     Engine(usize),
-    Window(usize),
-    Close(usize),
+    /// A preview, by its window: the list may change before the click.
+    Window(isize),
+    /// A preview's close button, by its window.
+    Close(isize),
     Tray(usize),
     /// A button of the control center or the calendar (`tile::…`).
     Tile(u8),
@@ -75,7 +77,7 @@ pub mod slider {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PopupKind {
     Label(String),
-    Previews { item: usize, windows: Vec<(isize, String)> },
+    Previews { item: ButtonId, windows: Vec<(isize, String)> },
     Overflow,
     /// Wi-Fi, Bluetooth, sound, brightness, what is playing, power.
     Control,
@@ -126,7 +128,7 @@ pub struct Popup {
 /// What a menu was opened on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuOn {
-    Item(usize),
+    Item(ButtonId),
     Bar,
     LauncherRow(usize),
 }
@@ -178,14 +180,37 @@ pub struct MenuLine {
 impl App {
     // ---------- Menus ----------
 
+    /// A button's menu. Its app's recent files join it when they have been read (`jumplist_ready`).
     pub(super) fn item_menu(&mut self, bar: usize, i: usize) {
-        let Some(it) = self.items.get(i).cloned() else { return };
+        let (Some(it), Some(id)) = (self.items.get(i), self.id_of(i)) else { return };
+        let windows = self.tracker.tasks.iter().filter(|t| it.windows.contains(&t.hwnd)).filter_map(|t| t.aumid.clone());
+        let entry = it.entry.and_then(|e| self.entries.get(e)).map(|e| e.app_id.clone());
+        let ids = windows.chain(it.aumid.clone()).chain(entry).collect();
+        self.jumplists.ask(id, ids, it.exe.clone());
+        self.recent_docs.clear();
+        self.show_item_menu(bar, i);
+    }
+
+    /// The recent files asked for came: the menu shows them if it is still that button's.
+    pub fn jumplist_ready(&mut self) {
+        let Some((id, files)) = self.jumplists.take() else { return };
+        if files.is_empty() || self.popup.kind != Some(PopupKind::Menu) || self.menu_on.as_ref() != Some(&MenuOn::Item(id.clone())) {
+            return;
+        }
+        let Some(i) = self.item(&id) else { return };
+        self.recent_docs = files;
+        // Drawn again in place: hiding it first (`open_menu`) would blink.
+        self.popup.kind = None;
+        self.show_item_menu(self.popup.bar, i);
+    }
+
+    fn show_item_menu(&mut self, bar: usize, i: usize) {
+        let (Some(it), Some(id)) = (self.items.get(i).cloned(), self.id_of(i)) else { return };
         let mut m = Vec::new();
-        self.recent_docs = recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
         if !self.recent_docs.is_empty() {
             m.push(line(0, "Recent"));
-            for (n, (name, _)) in self.recent_docs.iter().enumerate() {
-                m.push(with_icon(cmd::RECENT + n as u32, name, "file"));
+            for (n, file) in self.recent_docs.iter().enumerate() {
+                m.push(with_icon(cmd::RECENT + n as u32, &file.name, "file"));
             }
             m.push(sep());
         }
@@ -203,7 +228,7 @@ impl App {
             1 => m.extend([sep(), with_icon(cmd::CLOSE, "Close window", "close")]),
             _ => m.extend([sep(), with_icon(cmd::CLOSE, "Close all windows", "close")]),
         }
-        self.show_menu(bar, Spot::Item(i), m, MenuOn::Item(i));
+        self.show_menu(bar, Spot::Item(i), m, MenuOn::Item(id));
     }
 
     pub(super) fn bar_menu(&mut self, bar: usize, spot: Spot) {
@@ -304,18 +329,9 @@ impl App {
         self.menu.clear();
         crate::log(&format!("command {c} on {on:?}"));
         match (on, c) {
-            (Some(MenuOn::Item(i)), cmd::OPEN_NEW) => self.open_new(i, false),
-            (Some(MenuOn::Item(i)), cmd::ADMIN) => self.open_new(i, true),
-            (Some(MenuOn::Item(i)), cmd::PIN) => self.toggle_pin(i),
-            (Some(MenuOn::Item(i)), cmd::CLOSE) => self.close_item(i),
-            (Some(MenuOn::Item(i)), cmd::LOCATION) => {
-                if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
-                    open_location(&exe);
-                }
-            }
-            (Some(MenuOn::Item(_)), n) if n >= cmd::RECENT => {
-                if let Some((_, path)) = self.recent_docs.get((n - cmd::RECENT) as usize).cloned() {
-                    apps::launch(&Launch::Open(path), false);
+            (Some(MenuOn::Item(id)), cmd::OPEN_NEW | cmd::ADMIN | cmd::PIN | cmd::CLOSE | cmd::LOCATION | cmd::RECENT..) => {
+                if let Some(i) = self.item(&id) {
+                    self.item_command(i, c);
                 }
             }
             (Some(MenuOn::LauncherRow(r)), cmd::PIN) => {
@@ -403,6 +419,27 @@ impl App {
             _ => {}
         }
         self.dirty_bars();
+    }
+
+    /// A command of a button's own menu (`item_menu`).
+    fn item_command(&mut self, i: usize, c: u32) {
+        match c {
+            cmd::OPEN_NEW => self.open_new(i, false),
+            cmd::ADMIN => self.open_new(i, true),
+            cmd::PIN => self.toggle_pin(i),
+            cmd::CLOSE => self.close_item(i),
+            cmd::LOCATION => {
+                if let Some(exe) = self.items.get(i).and_then(|it| it.exe.clone()) {
+                    open_location(&exe);
+                }
+            }
+            cmd::RECENT.. => {
+                if let Some(file) = self.recent_docs.get((c - cmd::RECENT) as usize) {
+                    crate::jumplist::open(file.path.clone());
+                }
+            }
+            _ => {}
+        }
     }
 
     // ---------- Pop-ups ----------
@@ -759,14 +796,14 @@ impl App {
     }
 
     pub fn show_previews(&mut self, i: usize) {
-        let Some(it) = self.items.get(i) else { return };
+        let (Some(it), Some(item)) = (self.items.get(i), self.id_of(i)) else { return };
         if it.windows.is_empty() {
             self.hide_popup();
             return;
         }
         let windows: Vec<(isize, String)> = it.windows.iter().map(|w| (*w, self.tracker.tasks.iter().find(|t| t.hwnd == *w).map(|t| t.title.clone()).unwrap_or_default())).collect();
         let bar = self.popup.bar;
-        self.set_popup(Some(PopupKind::Previews { item: i, windows }), Some(Spot::Item(i)));
+        self.set_popup(Some(PopupKind::Previews { item, windows }), Some(Spot::Item(i)));
         let _ = bar;
     }
 
@@ -871,17 +908,17 @@ impl App {
                 self.store.set("webSearch", Value::from(url));
                 self.store.flush();
             }
-            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Window(n)) => {
-                if let Some((w, _)) = windows.get(n) {
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Window(w)) => {
+                if let Some(n) = windows.iter().position(|(h, _)| *h == w) {
                     crate::log(&format!("action activate-window {n}"));
-                    crate::tasks::activate(*w);
+                    crate::tasks::activate(w);
                     self.hide_popup();
                 }
             }
-            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Close(n)) => {
-                if let Some((w, _)) = windows.get(n) {
+            (Some(PopupKind::Previews { windows, .. }), PopupSpot::Close(w)) => {
+                if let Some(n) = windows.iter().position(|(h, _)| *h == w) {
                     crate::log(&format!("action close-window {n}"));
-                    crate::tasks::close(*w);
+                    crate::tasks::close(w);
                 }
             }
             (Some(PopupKind::Overflow), PopupSpot::Tray(n)) => {
@@ -1016,40 +1053,6 @@ fn open_location(exe: &str) {
     if !crate::qa() {
         crate::platform::shell("explorer.exe", Some(&format!("/select,\"{exe}\"")), false);
     }
-}
-
-/// The files an app opened lately (its jump list's Recent), as (name, path).
-fn recent_documents(app_id: Option<&str>) -> Vec<(String, String)> {
-    use windows::Win32::System::Com::*;
-    use windows::Win32::UI::Shell::Common::IObjectArray;
-    use windows::Win32::UI::Shell::*;
-    let Some(id) = app_id else { return Vec::new() };
-    if crate::qa() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    // SAFETY: COM objects created and released here; strings copied before they are freed.
-    unsafe {
-        let Ok(lists) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { return out };
-        if lists.SetAppID(&windows::core::HSTRING::from(id)).is_err() {
-            return out;
-        }
-        let Ok(arr) = lists.GetList::<IObjectArray>(ADLT_RECENT, 8) else { return out };
-        let n = arr.GetCount().unwrap_or(0);
-        for i in 0..n {
-            let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
-            let text = |k: SIGDN| -> Option<String> {
-                let p = item.GetDisplayName(k).ok()?;
-                let s = p.to_string().ok();
-                CoTaskMemFree(Some(p.0 as _));
-                s
-            };
-            if let (Some(name), Some(path)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_DESKTOPABSOLUTEPARSING)) {
-                out.push((name, path));
-            }
-        }
-    }
-    out
 }
 
 /// The work area (the screen less app bars) of the screen a point is on.

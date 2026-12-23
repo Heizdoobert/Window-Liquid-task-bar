@@ -236,7 +236,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         } else {
             active.then_some(ACTIVE)
         };
-        let dragging = matches!(spot, Spot::Item(n) if app.drag.is_some() && app.items.get(*n).and_then(|it| it.pin) == app.drag);
+        let dragging = matches!(spot, Spot::Item(n) if app.drag.is_some() && app.id_of(*n) == app.drag);
         let grows = matches!(spot, Spot::Item(_));
         if let Some(c) = bg.filter(|_| !grows || pressed == Some(*spot)) {
             app.gfx.fill(r.inset(4.0 * s), c, 12.0 * s);
@@ -615,11 +615,11 @@ pub fn draw_popup(app: &mut App) {
         PopupKind::Previews { windows, item } => {
             let card_w = size::THUMB_W * s + 16.0 * s;
             let mut places: Vec<(isize, Rect)> = Vec::new();
-            let icon_path = app.items.get(*item).and_then(|it| app.icon_of(&it.icon_key).cloned());
+            let icon_path = app.item(item).and_then(|i| app.items.get(i)).and_then(|it| app.icon_of(&it.icon_key).cloned());
             for (n, (hwnd, title)) in windows.iter().take(6).enumerate() {
                 let card = Rect::new(4.0 * s + n as f32 * card_w, 4.0 * s, card_w, h - 8.0 * s);
-                hits.push((PopupSpot::Window(n), card));
-                let hovered = matches!(app.popup.hover, Some(PopupSpot::Window(m) | PopupSpot::Close(m)) if m == n);
+                hits.push((PopupSpot::Window(*hwnd), card));
+                let hovered = matches!(app.popup.hover, Some(PopupSpot::Window(m) | PopupSpot::Close(m)) if m == *hwnd);
                 if hovered {
                     app.gfx.fill(card, HOVER, 8.0 * s);
                 }
@@ -631,11 +631,11 @@ pub fn draw_popup(app: &mut App) {
                 app.gfx.text(title, tx, card.y + 9.0 * s, card.right() - tx - 34.0 * s, 12.0 * s, 400, TEXT, Align::Left, 0, 0.0);
                 if hovered {
                     let close = Rect::new(card.right() - 30.0 * s, card.y + 4.0 * s, 26.0 * s, 26.0 * s);
-                    if app.popup.hover == Some(PopupSpot::Close(n)) {
+                    if app.popup.hover == Some(PopupSpot::Close(*hwnd)) {
                         app.gfx.fill(close, Color(0.77, 0.17, 0.11, 0.9), 6.0 * s);
                     }
                     draw_icon(app, "close", centered(close, 14.0 * s), TEXT, s);
-                    hits.insert(0, (PopupSpot::Close(n), close));
+                    hits.insert(0, (PopupSpot::Close(*hwnd), close));
                 }
                 places.push((*hwnd, Rect::new(card.x + 8.0 * s, card.y + 34.0 * s, size::THUMB_W * s, size::THUMB_H * s)));
             }
