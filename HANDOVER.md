@@ -184,7 +184,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **B12 (còn một phần).** `view::metrics` luôn trả `Metrics::STANDARD` (dock nổi, cỡ standard); cần đọc `size` và `docked` (cùng D7). `bar_frame` và `bar_layout` cũng luôn dùng `Edge::Bottom` (khóa `edge`).
 - **C4 (còn phần dọn).** Màu đã lấy từ `liquid::style()` (`26b499c`). Còn: `view::TINT` (và tham số không đọc của `glass::make_glass`), `view::glass_surface`, `view::step_weight`, `gfx::Look`, `gfx::Warp` (`draw_glass` không đọc hai tham số này). Theme sáng và high contrast chưa từng được nhìn thấy.
 - **Render bước 5.** Nối `liquid::picture` và phần bóng.
-- **C12. Battery saver.** `status::watch` chỉ đăng ký `GUID_BATTERY_PERCENTAGE_REMAINING` và `GUID_ACDC_POWER_SOURCE`, chưa đăng ký `GUID_POWER_SAVING_STATUS`. Bật tắt battery saver có thể chưa đổi kính cho đến khi có một `WM_POWERBROADCAST` hay thay đổi thiết lập khác.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
 - **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all`.
 - **Vùng bóng nhận click.** Khoảng 14 DIP phía trên dải đã giữ chỗ vẫn nhận click, đè lên mép dưới của cửa sổ đang snap. Sửa bằng window region hoặc hit test giới hạn theo vùng click của layout.
@@ -205,6 +204,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **D4, D5, D6, D8** (config theo dõi file, status theo thông báo, `own_launcher`, giữ pin khi đích vắng mặt): `59b3acf`, `1536054`.
 - **D9, D10** (nối `taskband/`, vẽ badge và progress; một bản crate `windows`): `7d31e29`, `1536054`, `6cc7468`.
 - **`--qa` không còn đụng bàn phím hay luồng nhập**: `platform::focus` chỉ ghi log `action focus-tap` thay cho cú gõ Alt, và không `AttachThreadInput` (`logic::joins_input`, có test). Chưa kiểm trên Windows.
+- **C12** (`status::watch` đăng ký thêm `GUID_POWER_SAVING_STATUS`, nên bật tắt battery saver gửi `WM_POWERBROADCAST`): xong code, chưa kiểm trên Windows (mục 13 phần 8).
 
 ### E. Sau khi chạy ổn
 

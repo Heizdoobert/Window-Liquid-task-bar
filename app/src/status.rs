@@ -360,16 +360,17 @@ fn follow_network() -> bool {
 
 /// Keeps the network, the volume and the input language up to date on a thread of its own, and
 /// posts `WM_STATUS` to the main window when one changed; `Status::read` then no longer asks
-/// Windows for them. Battery changes come to the window itself, as `WM_POWERBROADCAST`.
+/// Windows for them. Battery and battery saver changes come to the window itself, as
+/// `WM_POWERBROADCAST`.
 pub fn watch(hwnd: HWND) {
     use windows::Win32::System::Power::RegisterPowerSettingNotification;
-    use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING};
+    use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING, GUID_POWER_SAVING_STATUS};
     use windows::Win32::UI::WindowsAndMessaging::DEVICE_NOTIFY_WINDOW_HANDLE;
     let (tx, rx) = channel();
     if crate::qa() || EVENTS.set(tx).is_err() {
         return;
     }
-    for what in [&GUID_BATTERY_PERCENTAGE_REMAINING, &GUID_ACDC_POWER_SOURCE] {
+    for what in [&GUID_BATTERY_PERCENTAGE_REMAINING, &GUID_ACDC_POWER_SOURCE, &GUID_POWER_SAVING_STATUS] {
         // SAFETY: our own window; Windows drops the registration with it.
         let _ = unsafe { RegisterPowerSettingNotification(HANDLE(hwnd.0), what, DEVICE_NOTIFY_WINDOW_HANDLE) };
     }
