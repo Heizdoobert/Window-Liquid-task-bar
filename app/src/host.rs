@@ -288,6 +288,7 @@ fn recover(app: &mut App) {
         b.surface = None;
         b.behind = None;
         b.behind_tried = -1e9;
+        b.behind_failures = 0;
     }
     app.launcher.surface = None;
     app.popup.surface = None;
@@ -358,6 +359,7 @@ fn restyle(app: &mut App) {
     for b in &mut app.bars {
         b.behind = None;
         b.behind_tried = -1e9;
+        b.behind_failures = 0;
         b.backdrop = None;
         b.glass_at = (0, 0, 0, 0);
         b.maps_for = None;
@@ -394,6 +396,7 @@ fn session_changed(app: &mut App, event: usize) {
         for b in &mut app.bars {
             b.behind = None;
             b.behind_tried = -1e9;
+            b.behind_failures = 0;
         }
         show_in_captures(app);
         if away {
@@ -876,6 +879,7 @@ fn rescale_bar(app: &mut App, i: usize) {
     b.backdrop = None;
     b.behind = None;
     b.behind_tried = -1e9;
+    b.behind_failures = 0;
     b.maps_for = None;
     // No size: the next draw lays the dock out and places it.
     (b.w, b.h) = (0, 0);
