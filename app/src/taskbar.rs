@@ -8,7 +8,7 @@
 //! outlives a Glassbar that crashed or was ended from Task Manager. While the file is missing
 //! nothing here hides the taskbar again: someone gave it back.
 //! At sign-out, when Glassbar starts with Windows, it is not given back (`KEEP_TASKBAR` in
-//! main.rs): Windows then signs in with the taskbar already on auto-hide, so it never flashes up.
+//! host.rs): Windows then signs in with the taskbar already on auto-hide, so it never flashes up.
 //!
 //! The rules are in `rescue.rs`, with tests. A named mutex keeps one process from hiding while
 //! another gives back.

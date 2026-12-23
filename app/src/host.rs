@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, controls, gfx, glass, install, liquid, logic, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::{apps, controls, gfx, glass, install, liquid, logic, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -75,8 +75,6 @@ static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
 static START: OnceLock<std::time::Instant> = OnceLock::new();
 static MAIN: AtomicIsize = AtomicIsize::new(0);
-/// The `--guard` process, ended at sign-out so it does not give the taskbar back then.
-static GUARD: Mutex<Option<std::process::Child>> = Mutex::new(None);
 /// The session is ending and Glassbar starts with Windows: the taskbar stays on auto-hide.
 static KEEP_TASKBAR: AtomicBool = AtomicBool::new(false);
 
@@ -1091,20 +1089,6 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             }
             None
         }
-        WM_CLOSE | WM_ENDSESSION => {
-            // Signing out or shutting down: when Glassbar starts again at sign-in, leave the
-            // taskbar on auto-hide (`taskbar.txt` keeps the setting from before), so Windows
-            // does not show it for a moment before Glassbar hides it again.
-            if msg == WM_ENDSESSION && w.0 != 0 && !app.qa && install::autostart() {
-                KEEP_TASKBAR.store(true, Ordering::SeqCst);
-                if let Some(mut g) = GUARD.lock().ok().and_then(|mut g| g.take()) {
-                    let _ = g.kill();
-                }
-                log("session ending: the taskbar stays hidden");
-            }
-            app.quit = true;
-            Some(LRESULT(0))
-        }
         // QA: what a person would do, by message.
         WM_QA_CLICK => {
             let spot = Spot::from_code(w.0)?;
@@ -1492,6 +1476,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
         // SAFETY: for WM_GETMINMAXINFO, lparam points to a MINMAXINFO.
         let mm = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
         mm.ptMinTrackSize = POINT { x: 1, y: 1 };
+        return LRESULT(0);
+    }
+    if matches!(msg, WM_CLOSE | WM_ENDSESSION) && hwnd.0 as isize == MAIN.load(Ordering::SeqCst) {
+        // Answered here, not through the app: it may be busy (or not made yet), and the default
+        // would destroy the window but leave Glassbar running with the taskbar hidden. After
+        // WM_ENDSESSION Windows may end the process at once, so the taskbar is seen to first.
+        if msg == WM_ENDSESSION && !qa() {
+            // The folder `run` gives `taskbar::hide` outside QA.
+            match taskbar::end_session(&store::data_dir(), w.0, l.0, install::autostart()) {
+                rescue::EndSession::Stay => return LRESULT(0),
+                rescue::EndSession::KeepHidden => KEEP_TASKBAR.store(true, Ordering::SeqCst),
+                rescue::EndSession::Restore => {}
+            }
+        }
+        // SAFETY: ends the message loop, and any menu's own loop before it.
+        unsafe { PostQuitMessage(0) };
         return LRESULT(0);
     }
     if msg == WM_DPICHANGED {
@@ -1905,21 +1905,13 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let main = create(c.main, WS_EX_TOOLWINDOW, w!("Glassbar"));
     MAIN.store(main.0 as isize, Ordering::SeqCst);
     // First, before anything slower: the Windows key (a press now waits in the queue until the
-    // launcher can open), the guard, and Windows' taskbar, on screen until now. The guard comes
-    // before the hiding: should the rest fail, it gives the taskbar back.
+    // launcher can open), and Windows' taskbar, on screen until now. `taskbar::hide` starts the
+    // guard before it hides anything: should the rest fail, that gives the taskbar back.
     let mut winkey_thread = None;
     let mut hidden = false;
     if !qa {
         winkey_thread = winkey::start(main.0 as isize);
-        use std::os::windows::process::CommandExt;
-        let exe = std::env::current_exe().unwrap_or_default();
-        let guard = std::process::Command::new(exe).args(["--guard", &std::process::id().to_string()]).creation_flags(0x0800_0000 | 0x0000_0008).spawn();
-        if let (Ok(g), Ok(mut slot)) = (guard, GUARD.lock()) {
-            *slot = Some(g);
-        }
-        hidden = !taskbar::windows().is_empty();
-        taskbar::hide(&data);
-        log("keyboard, guard and taskbar taken");
+        hidden = taskbar::hide(&data);
     }
     let launcher = create(c.launcher, glass_ex(true), w!("Glassbar launcher"));
     view::glass(launcher, false);
