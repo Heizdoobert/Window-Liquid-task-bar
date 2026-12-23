@@ -8,7 +8,7 @@ use crate::gfx::{Look, Warp};
 use crate::icons::icon;
 use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, Metrics, Progress, Target};
 use crate::status::Net;
-use crate::ui::{App, Launcher, LSpot, MenuLine, Popup, PopupKind, PopupSpot, Spot, size};
+use crate::ui::{App, Launcher, LSpot, MenuLine, MenuOn, Popup, PopupKind, PopupSpot, Spot, size};
 use crate::uia::{self, Element, Role};
 use paint::Fill;
 use std::cell::Cell;
@@ -126,10 +126,14 @@ pub fn metrics(_app: &App) -> Metrics {
     Metrics::STANDARD
 }
 
-/// What `ui.rs` calls a place on the dock; None while it has no name for it (then it is left out,
-/// but for the menu of what did not fit, which shows and does nothing).
-pub fn spot_of(t: Target) -> Option<Spot> {
-    Some(match t {
+/// Where a dock and its windows go on a screen.
+pub fn bar_frame(app: &App, screen: &glass::Screen) -> layout::Frame {
+    layout::frame(area(&screen.area), screen.scale, Edge::Bottom, &metrics(app), (size::ROOM * screen.scale).round())
+}
+
+/// What `ui.rs` calls a place on the dock.
+pub fn spot_of(t: Target) -> Spot {
+    match t {
         Target::Start => Spot::Launcher,
         Target::TaskView => Spot::TaskView,
         Target::Sofa => Spot::Sofa,
@@ -143,24 +147,25 @@ pub fn spot_of(t: Target) -> Option<Spot> {
         Target::Battery => Spot::Battery,
         Target::Control => Spot::Control,
         Target::Clock => Spot::Clock,
-        Target::Search | Target::More | Target::Input | Target::Notifications | Target::ShowDesktop => return None,
-    })
+        Target::Search => Spot::Search,
+        Target::More => Spot::More,
+        Target::Input => Spot::Input,
+        Target::Notifications => Spot::Notifications,
+        Target::ShowDesktop => Spot::ShowDesktop,
+    }
 }
 
 /// Where everything on dock `i` goes, left to right.
 pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     let s = app.scale(i);
     let m = metrics(app);
-    let Some(screen) = app.bars.get(i).map(|b| area(&b.screen.area)) else { return Layout::default() };
-    let bar = layout::frame(screen, s, Edge::Bottom, &m, 0.0).bar;
+    let Some(bar) = app.bars.get(i).map(|b| bar_frame(app, &b.screen).bar) else { return Layout::default() };
     let small = (m.small * s).round();
-    let named = |t: &Target| spot_of(*t).is_some();
 
     let mut start = vec![Target::Start, Target::Search, Target::TaskView];
     if app.sofa.is_some() {
         start.push(Target::Sofa);
     }
-    start.retain(named);
 
     let labels = app.store.flag("taskbarLabels");
     let names: Vec<String> = app.items.iter().map(|it| if labels { it.name.clone() } else { String::new() }).collect();
@@ -177,7 +182,7 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     let (time, date) = (app.status.time.clone(), app.status.date.clone());
     let clock = app.gfx.measure(&time, CLOCK_TEXT * s, 400).0.max(app.gfx.measure(&date, CLOCK_TEXT * s, 400).0) + 16.0 * s;
     let mut end: Vec<(Target, f32)> = Vec::new();
-    if input_language().is_some() {
+    if input_language(app).is_some() {
         end.push((Target::Input, (m.button * s).round()));
     }
     end.extend([(Target::Net, small), (Target::Volume, small)]);
@@ -188,7 +193,6 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
         end.push((Target::Control, small));
     }
     end.extend([(Target::Clock, clock.ceil()), (Target::Notifications, small), (Target::ShowDesktop, (m.strip * s).round())]);
-    end.retain(|(t, _)| named(t));
 
     let tray = app.tray.iter().filter(|t| t.promoted).count();
     layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge: Edge::Bottom, metrics: m, start: &start, items: &items, extras: &extras, tray, tray_hidden: app.tray.len() > tray, end: &end })
@@ -202,14 +206,14 @@ fn area(r: &RECT) -> Rect {
 /// the screen's edge), and the dock's size in pixels.
 pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
     let l = bar_layout(app, i);
-    app.bars[i].hits = l.places.iter().filter_map(|p| Some((spot_of(p.target)?, p.hit))).collect();
-    let bar = layout::frame(area(&app.bars[i].screen.area), app.scale(i), Edge::Bottom, &metrics(app), 0.0).bar;
+    app.bars[i].hits = l.places.iter().map(|p| (spot_of(p.target), p.hit)).collect();
+    let bar = bar_frame(app, &app.bars[i].screen).bar;
     (bar.w as i32, bar.h as i32)
 }
 
 /// The keyboard's language as the taskbar shows it ("ENG"), for the window in front; None with
 /// one keyboard layout only.
-fn input_language() -> Option<String> {
+pub fn input_language(_app: &App) -> Option<String> {
     use windows::Win32::Globalization::{GetLocaleInfoW, LOCALE_SISO639LANGNAME2};
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyboardLayout, GetKeyboardLayoutList};
     use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -252,7 +256,7 @@ fn describe(app: &App, bar: usize, t: Target, hidden: usize) -> (String, String)
         Target::MediaPlay => (if app.playing.as_ref().is_some_and(|p| p.playing) { "Pause" } else { "Play" }, String::new()),
         Target::Chevron => ("Show hidden icons", String::new()),
         Target::Tray(n) => return (tray(n), String::new()),
-        Target::Input => ("Input language", input_language().unwrap_or_default()),
+        Target::Input => ("Input language", input_language(app).unwrap_or_default()),
         Target::Net => (
             "Network",
             match app.status.net {
@@ -298,7 +302,7 @@ fn bar_elements(app: &App, i: usize, l: &Layout) -> Vec<(Target, Element)> {
         let (name, status) = describe(app, i, p.target, l.hidden.len());
         let name = if status.is_empty() { name } else { format!("{name}, {status}") };
         let rect = Rect::new(b.x as f32 + p.rect.x, (b.y + b.slide_y) as f32 + p.rect.y, p.rect.w, p.rect.h);
-        let focused = i == 0 && app.pad.is_some() && app.pad == spot_of(p.target);
+        let focused = i == 0 && app.pad == Some(spot_of(p.target));
         out.push((p.target, Element { id: free_id(&key, out.iter().map(|(_, e)| e.id)), name, status, role: Role::Button, rect, focused }));
     }
     out
@@ -315,7 +319,6 @@ fn free_id(key: &str, taken: impl Iterator<Item = i32>) -> i32 {
 }
 
 /// The place on dock `i` an assistive program means (`uia::WM_UIA`'s id).
-#[allow(dead_code)] // Called in main.rs once wired.
 pub fn target_by_id(app: &mut App, i: usize, id: i32) -> Option<Target> {
     let l = bar_layout(app, i);
     bar_elements(app, i, &l).into_iter().find(|(_, e)| e.id == id).map(|(t, _)| t)
@@ -324,21 +327,18 @@ pub fn target_by_id(app: &mut App, i: usize, id: i32) -> Option<Target> {
 /// What a row of the `More` menu stands for: by window handle and key, as the dock may change
 /// while the menu is open.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Read in ui.rs once wired.
 pub enum Pick {
     Window(isize),
-    /// A pinned app that is not running (`Item::key`).
+    /// A pinned app that is not running (`Item::icon_key`: a pin's `key` is its place).
     Item(String),
     Place(Target),
 }
 
 /// The `More` menu's first command; row `n` of the picks is `PICK + n`.
-#[allow(dead_code)] // Read in ui.rs once wired.
 pub const PICK: u32 = 2000;
 
 /// The menu of what did not fit on dock `i`: every window by its title, pinned apps that are not
 /// running, and the buttons that gave way.
-#[allow(dead_code)] // Called in ui.rs once wired.
 pub fn more_menu(app: &mut App, i: usize) -> (Vec<MenuLine>, Vec<Pick>) {
     let hidden = bar_layout(app, i).hidden;
     let (mut lines, mut picks) = (Vec::new(), Vec::new());
@@ -358,7 +358,7 @@ pub fn more_menu(app: &mut App, i: usize) -> (Vec<MenuLine>, Vec<Pick>) {
             add(title, *w == app.tracker.foreground, image.clone(), Pick::Window(*w));
         }
         if it.windows.is_empty() {
-            add(it.name.clone(), false, image, Pick::Item(it.key.clone()));
+            add(it.name.clone(), false, image, Pick::Item(it.icon_key.clone()));
         }
     }
     (lines, picks)
@@ -461,13 +461,14 @@ pub fn draw_bar(app: &mut App, i: usize) {
             Target::Item(n) => app.active_window(n).is_some(),
             Target::Start => app.launcher.open,
             Target::Chevron => app.popup.kind == Some(PopupKind::Overflow),
+            Target::More => matches!(app.menu_on, Some(MenuOn::More(_))) && app.popup.bar == i,
             Target::Clock => matches!(app.popup.kind, Some(PopupKind::Calendar { .. })),
             // Only the button whose page is open.
-            Target::Net | Target::Volume | Target::Battery | Target::Media | Target::Control => app.popup.kind.as_ref().is_some_and(PopupKind::page) && app.page_spot == spot,
+            Target::Net | Target::Volume | Target::Battery | Target::Media | Target::Control => app.popup.kind.as_ref().is_some_and(PopupKind::page) && app.page_spot == Some(spot),
             _ => false,
         };
-        let hovered = spot.is_some_and(|sp| app.hover == Some((i, sp)));
-        let bg = if spot.is_some() && pressed == spot {
+        let hovered = app.hover == Some((i, spot));
+        let bg = if pressed == Some(spot) {
             Some(paint::pressed())
         } else if hovered {
             Some(paint::hover())
@@ -482,12 +483,12 @@ pub fn draw_bar(app: &mut App, i: usize) {
         }
         let on = match bg {
             None => Fill::None,
-            Some(_) if hovered && pressed != spot => Fill::Hover,
+            Some(_) if hovered && pressed != Some(spot) => Fill::Hover,
             Some(_) => Fill::Active,
         };
         draw_target(app, i, p, r, l.hidden.as_slice(), on, s);
         // The keyboard's or a controller's focus ring.
-        if i == 0 && spot.is_some() && app.pad == spot {
+        if i == 0 && app.pad == Some(spot) {
             app.gfx.stroke(r.inset(1.0 * s), paint::tone(Fill::None, 0.92), round - 1.0 * s, 2.0 * s);
         }
     }
@@ -599,7 +600,7 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
         Target::Search => draw_icon(app, "search", centered(r, glyph), paint::text(on), s),
         Target::Notifications => draw_icon(app, "bell", centered(r, small), paint::text(on), s),
         Target::Input => {
-            if let Some(t) = input_language() {
+            if let Some(t) = input_language(app) {
                 app.gfx.text(&t, r.x, r.y + (r.h - 16.0 * s) / 2.0, r.w, m.label_text * s, 400, paint::text(on), Align::Center, 1, 0.0);
             }
         }
@@ -834,7 +835,7 @@ pub fn draw_launcher(app: &mut App) {
 fn popup_room(app: &App, s: f32) -> (f32, f32) {
     let Some(b) = app.bars.get(app.popup.bar).or(app.bars.first()) else { return (f32::MAX, f32::MAX) };
     let a = area(&b.screen.area);
-    let dock = layout::frame(a, b.screen.scale, Edge::Bottom, &metrics(app), 0.0).reserve;
+    let dock = bar_frame(app, &b.screen).reserve;
     ((a.w - 18.0 * s.max(1.0)).max(1.0).floor(), (a.h - dock - 20.0 * s.max(1.0)).max(1.0).floor())
 }
 
@@ -860,7 +861,6 @@ fn rows_in_view(heights: &[f32], owner: usize, want: Option<usize>, room: f32) -
 }
 
 /// The wheel over the pop-up (`delta`: 120 a notch, up is positive): scrolls a long list or menu.
-#[allow(dead_code)] // Called in main.rs once wired.
 pub fn scroll_popup(app: &mut App, delta: i32) {
     let (of, first) = SCROLL.get();
     let rows = (delta.unsigned_abs() as usize * 3).div_ceil(120);
@@ -1048,7 +1048,6 @@ fn popup_elements(app: &App) -> Vec<(PopupSpot, Element)> {
 }
 
 /// The place in the pop-up an assistive program means (`uia::WM_UIA`'s id).
-#[allow(dead_code)] // Called in main.rs once wired.
 pub fn popup_spot_by_id(app: &App, id: i32) -> Option<PopupSpot> {
     popup_elements(app).into_iter().find(|(_, e)| e.id == id).map(|(s, _)| s)
 }

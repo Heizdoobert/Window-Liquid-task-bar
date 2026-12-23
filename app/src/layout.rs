@@ -28,7 +28,6 @@ pub struct Metrics {
     pub strip: f32,
 }
 
-#[allow(dead_code)] // COMPACT, TOUCH and docked() wait for the theme.
 impl Metrics {
     pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0 };
     pub const COMPACT: Metrics = Metrics { bar_h: 36.0, button: 32.0, icon: 16.0, small: 24.0, ..Metrics::STANDARD };
@@ -42,7 +41,6 @@ impl Metrics {
 
 /// The screen edge the dock is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // Top waits for a setting.
 pub enum Edge {
     Bottom,
     Top,
@@ -150,8 +148,7 @@ fn inside(r: &Rect, x: f32, y: f32) -> bool {
 
 impl Layout {
     /// What a click at a point (dock pixels; outside the dock in its margin too) is on.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn hit(&self, x: f32, y: f32) -> Option<Target> {
+        pub fn hit(&self, x: f32, y: f32) -> Option<Target> {
         self.places.iter().find(|p| inside(&p.hit, x, y)).map(|p| p.target)
     }
 }
@@ -295,13 +292,36 @@ pub fn layout(i: &Input) -> Layout {
 /// Where a dock and its window go on a screen.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
+    pub edge: Edge,
     /// The dock (screen pixels).
     pub bar: Rect,
     /// The window it needs: with the margin around it, so clicks at the screen's edge reach it,
     /// and `room` on its inner side for the glass to swell into.
     pub window: Rect,
+    /// Where the pointer is on the dock: the dock and its margin, to the screen's edge and corners.
+    pub reach: Rect,
     /// How much of the screen maximized windows leave free.
     pub reserve: f32,
+}
+
+impl Frame {
+    /// Where the dock's second window goes: under the whole reach while the dock is `up`, taking
+    /// the clicks in its margin; else a thin strip along the screen's edge that brings it out.
+    pub fn edge_window(&self, up: bool) -> Rect {
+        const THIN: f32 = 2.0;
+        let r = self.reach;
+        match up {
+            true => r,
+            false if self.edge == Edge::Top => Rect::new(r.x, r.y, r.w, THIN),
+            false => Rect::new(r.x, r.bottom() - THIN, r.w, THIN),
+        }
+    }
+}
+
+/// A point on the screen, in the pixels of the dock's window: `bar` is the dock's top left corner
+/// on the screen, `room` the window's part above it.
+pub fn in_window(at: (i32, i32), bar: (i32, i32), room: i32) -> (i32, i32) {
+    (at.0 - bar.0, at.1 - bar.1 + room)
 }
 
 pub fn frame(screen: Rect, scale: f32, edge: Edge, m: &Metrics, room: f32) -> Frame {
@@ -317,7 +337,11 @@ pub fn frame(screen: Rect, scale: f32, edge: Edge, m: &Metrics, room: f32) -> Fr
         Edge::Bottom => screen.bottom() - window_h,
         Edge::Top => screen.y,
     };
-    Frame { bar: Rect::new(screen.x + margin, y, w, h), window: Rect::new(screen.x, wy, screen.w, window_h), reserve: h + 2.0 * margin }
+    let ry = match edge {
+        Edge::Bottom => y,
+        Edge::Top => screen.y,
+    };
+    Frame { edge, bar: Rect::new(screen.x + margin, y, w, h), window: Rect::new(screen.x, wy, screen.w, window_h), reach: Rect::new(screen.x, ry, screen.w, h + margin), reserve: h + 2.0 * margin }
 }
 
 // ---------- Pop-ups ----------
@@ -358,7 +382,6 @@ pub fn rows_in_view(heights: &[f32], first: usize, want: Option<usize>, room: f3
 // ---------- Keyboard ----------
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[allow(dead_code)] // The keys arrive with Win+T and Win+B (`ui.rs`).
 pub enum Key {
     Left,
     Right,
@@ -372,7 +395,6 @@ pub enum Key {
 
 /// What a key does on the dock.
 #[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(not(test), allow(dead_code))]
 pub enum Act {
     Focus(Target),
     Invoke(Target),
@@ -384,7 +406,6 @@ pub enum Act {
 
 /// A key pressed on the dock while the keyboard is on `focus`; `order` is the dock's targets left
 /// to right. A focus that is gone counts as none.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn key(order: &[Target], focus: Option<Target>, key: Key) -> Act {
     let n = order.len();
     let at = focus.and_then(|f| order.iter().position(|t| *t == f));
@@ -402,7 +423,6 @@ pub fn key(order: &[Target], focus: Option<Target>, key: Key) -> Act {
 
 /// Win+T (`back`: with Shift): the next app's button, round and round. The menu of those that did
 /// not fit is one of them.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn next_app(order: &[Target], focus: Option<Target>, back: bool) -> Option<Target> {
     let apps: Vec<Target> = order.iter().copied().filter(|t| matches!(t, Target::Item(_) | Target::More)).collect();
     match key(&apps, focus, if back { Key::Left } else { Key::Right }) {
@@ -412,7 +432,6 @@ pub fn next_app(order: &[Target], focus: Option<Target>, back: bool) -> Option<T
 }
 
 /// Win+B: the first button of the notification area.
-#[cfg_attr(not(test), allow(dead_code))]
 pub fn first_of_tray(order: &[Target]) -> Option<Target> {
     use Target::*;
     order.iter().copied().find(|t| matches!(t, Chevron | Tray(_) | Input | Net | Volume | Battery | Control | Clock | Notifications))
@@ -422,7 +441,6 @@ pub fn first_of_tray(order: &[Target]) -> Option<Target> {
 
 /// An app's progress. Fractions are 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-#[allow(dead_code)] // The taskband fills it in.
 pub enum Progress {
     #[default]
     None,
@@ -434,7 +452,6 @@ pub enum Progress {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-#[allow(dead_code)] // The taskband fills it in.
 pub enum Badge {
     #[default]
     None,
@@ -638,6 +655,36 @@ mod tests {
         assert_eq!(f.reserve, 90.0);
         let f = frame(screen, 1.0, Edge::Top, &Metrics::TOUCH.docked(), 0.0);
         assert_eq!((f.bar, f.window, f.reserve), (Rect::new(-1920.0, 100.0, 1920.0, 56.0), Rect::new(-1920.0, 100.0, 1920.0, 56.0), 56.0));
+    }
+
+    #[test]
+    fn the_last_pixel_of_each_screen_is_the_dock() {
+        // A 4K screen at 150 %, and one at 100 % to its left and lower.
+        let screens = [(Rect::new(0.0, 0.0, 3840.0, 2160.0), 1.5, 9.0), (Rect::new(-1920.0, 700.0, 1920.0, 1080.0), 1.0, 6.0)];
+        for (screen, scale, margin) in screens {
+            let f = frame(screen, scale, Edge::Bottom, &Metrics::STANDARD, (20.0 * scale).round());
+            let h = 48.0 * scale;
+            assert_eq!((f.bar.x - screen.x, screen.bottom() - f.bar.bottom(), f.reserve), (margin, margin, h + 2.0 * margin));
+            // Up: the second window takes the margin and leaves the room above the dock alone.
+            assert_eq!(f.edge_window(true), Rect::new(screen.x, f.bar.y, screen.w, h + margin));
+            assert_eq!(f.edge_window(false), Rect::new(screen.x, screen.bottom() - 2.0, screen.w, 2.0));
+            let l = Case { width: screen.w, ..Case::new(0.0, scale, 100) }.run();
+            let at = |x: f32, y: f32| {
+                // The dock's window starts `room` above the dock, and its hits do not count that.
+                let room = (20.0 * scale) as i32;
+                let (x, y) = in_window((x as i32, y as i32), (f.bar.x as i32, f.bar.y as i32), room);
+                l.hit(x as f32, (y - room) as f32)
+            };
+            let (right, bottom) = (screen.right() - 1.0, screen.bottom() - 1.0);
+            assert_eq!(at(screen.x, bottom), Some(Target::Start));
+            assert_eq!(at(right, bottom), Some(Target::ShowDesktop));
+            let app = l.places.iter().find(|p| p.target == Target::Item(1)).map(|p| p.rect).unwrap_or_default();
+            assert_eq!(at(f.bar.x + app.x + app.w / 2.0, bottom), Some(Target::Item(1)));
+            // Beyond it is the next screen, not the dock.
+            assert_eq!((at(right + 1.0, bottom), at(right, bottom + 1.0), at(right, f.bar.y - 1.0)), (None, None, None));
+        }
+        let top = frame(Rect::new(0.0, 0.0, 1000.0, 800.0), 1.0, Edge::Top, &Metrics::STANDARD, 20.0);
+        assert_eq!((top.edge_window(true), top.edge_window(false)), (Rect::new(0.0, 0.0, 1000.0, 54.0), Rect::new(0.0, 0.0, 1000.0, 2.0)));
     }
 
     #[test]

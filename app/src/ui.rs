@@ -8,6 +8,7 @@
 mod dock;
 mod launcher;
 mod popup;
+mod reach;
 
 use crate::apps::{self, Entry, IconSource, Icons, Launch, Pin};
 use crate::draw::Rect;
@@ -30,17 +31,10 @@ pub use dock::*;
 pub use launcher::*;
 pub use popup::*;
 
-/// The dock's measures in device-independent pixels (scaled by each screen's DPI).
+/// Measures (the dock's own: `layout::Metrics`) in device-independent pixels (scaled by each screen's DPI).
 pub mod size {
-    pub const BAR_H: f32 = 64.0;
-    pub const GAP: f32 = 8.0;
-    pub const PAD: f32 = 8.0;
-    pub const SLOT: f32 = 52.0;
-    pub const ICON: f32 = 38.0;
-    /// The room above the dock its glass swells into under the pointer.
-    pub const ROOM: f32 = 12.0;
-    pub const SMALL_SLOT: f32 = 34.0;
-    pub const SEP: f32 = 16.0;
+    /// The room above the dock for its shadow, which its glass swells into under the pointer.
+    pub const ROOM: f32 = 20.0;
     pub const LAUNCHER_W: f32 = 620.0;
     pub const LAUNCHER_H: f32 = 600.0;
     pub const ROW_H: f32 = 42.0;
@@ -99,6 +93,8 @@ pub struct App {
     pub mixer: crate::mixer::Mixer,
     /// A controller is driving the dock: the spot its focus ring is on (`pad_button`).
     pub pad: Option<Spot>,
+    /// The window that had the keyboard before the dock took it (Win+T, Win+B); 0: none.
+    pub keys_from: isize,
     pub mixer_at: std::time::Instant,
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,

@@ -23,6 +23,12 @@ pub enum Spot {
     Sofa,
     /// The control center's own button (the network and speaker open their pages).
     Control,
+    Search,
+    /// The menu of what did not fit.
+    More,
+    Input,
+    Notifications,
+    ShowDesktop,
 }
 
 impl Spot {
@@ -41,6 +47,11 @@ impl Spot {
             Spot::MediaPlay => 1008,
             Spot::Sofa => 1009,
             Spot::Control => 1010,
+            Spot::Search => 1011,
+            Spot::More => 1012,
+            Spot::Input => 1013,
+            Spot::Notifications => 1014,
+            Spot::ShowDesktop => 1015,
             Spot::Tray(i) => 2000 + i,
         }
     }
@@ -58,11 +69,21 @@ impl Spot {
             1008 => Spot::MediaPlay,
             1009 => Spot::Sofa,
             1010 => Spot::Control,
+            1011 => Spot::Search,
+            1012 => Spot::More,
+            1013 => Spot::Input,
+            1014 => Spot::Notifications,
+            1015 => Spot::ShowDesktop,
             2000..=2999 => Spot::Tray(c - 2000),
             _ => return None,
         })
     }
 }
+
+/// Windows' own flyouts, by their keys: quick settings (Win+A), and notifications with the
+/// calendar (Win+N).
+const QUICK_SETTINGS: [VIRTUAL_KEY; 2] = [VK_LWIN, VIRTUAL_KEY(0x41)];
+const NOTIFICATIONS: [VIRTUAL_KEY; 2] = [VK_LWIN, VIRTUAL_KEY(0x4E)];
 
 pub struct Bar {
     pub hwnd: HWND,
@@ -84,7 +105,8 @@ pub struct Bar {
     /// steps aside as with auto-hide (the pointer at the bottom edge brings it out) and gives
     /// its reserved space to the window.
     pub maxed: bool,
-    /// The invisible strip along the bottom edge that brings an auto-hidden dock out.
+    /// The invisible window at the bottom edge: under the dock and its margin while it is up, so
+    /// that clicks there are the dock's; a thin strip that brings it out while it is hidden.
     pub edge: Option<HWND>,
     pub dirty: bool,
     /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
@@ -354,7 +376,7 @@ impl App {
                 b.maxed = maxed;
                 b.out = false;
                 if b.appbar {
-                    crate::reserve(b.hwnd, &b.screen, !maxed);
+                    crate::reserve(self, i, !maxed);
                 }
                 self.place_bar(i);
             }
@@ -363,7 +385,7 @@ impl App {
         crate::watch_edge(self.main, edges);
         for i in 0..self.bars.len() {
             // A program that came forward may have put its topmost window over the edge strip.
-            if let Some(e) = self.bars[i].edge {
+            if let Some(e) = self.bars[i].edge.filter(|_| !self.bar_wanted(i)) {
                 // SAFETY: restacks our own window without moving or activating it.
                 unsafe {
                     let _ = SetWindowPos(e, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
@@ -391,7 +413,7 @@ impl App {
     /// Whether a dock should be up: always, or with auto-hide while the pointer brought it out,
     /// the launcher is open, or a panel or menu of it is. The launcher, a panel or a menu bring
     /// it up even over a full-screen program: they belong to it and would float alone.
-    fn bar_wanted(&self, i: usize) -> bool {
+    pub fn bar_wanted(&self, i: usize) -> bool {
         let auto = self.hides(i);
         let b = &self.bars[i];
         let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
@@ -414,14 +436,14 @@ impl App {
             crate::log(&format!("dock {i} {} (launcher {}, covered {}, out {})", if show { "up" } else { "down" }, self.launcher.open, b.covered, b.out));
         }
         let b = &self.bars[i];
+        let r = crate::view::bar_frame(self, &b.screen).edge_window(show);
+        // (A QA run's dock is not at the screen's edge.)
+        let on = if show { !self.qa } else { auto && !b.covered };
         // SAFETY: moves and shows our own window without activating it.
         unsafe {
             if let Some(e) = b.edge {
-                // The strip that brings the dock out: the bottom edge under the dock only.
-                let a = b.screen.area;
-                let (ex, ew) = if b.w > 0 { (b.x, b.w) } else { (a.left + (a.right - a.left) / 3, (a.right - a.left) / 3) };
-                let _ = SetWindowPos(e, Some(HWND_TOPMOST), ex, a.bottom - 2, ew, 2, SWP_NOACTIVATE);
-                let _ = ShowWindow(e, if auto && !b.covered && !show { SW_SHOWNA } else { SW_HIDE });
+                let _ = SetWindowPos(e, Some(if show { b.hwnd } else { HWND_TOPMOST }), r.x as i32, r.y as i32, r.w as i32, r.h as i32, SWP_NOACTIVATE);
+                let _ = ShowWindow(e, if on { SW_SHOWNA } else { SW_HIDE });
             }
         }
         self.bars[i].dirty = true;
@@ -436,11 +458,12 @@ impl App {
 
     /// Moves a dock window to where its slide has got to, showing or hiding it.
     fn move_bar(&mut self, i: usize) {
+        let fall = crate::view::bar_frame(self, &self.bars[i].screen).window.h;
         let b = &mut self.bars[i];
         let t = b.shown.clamp(0.0, 1.0);
         // Ease out going up, ease in going down.
         let e = 1.0 - (1.0 - t).powi(3);
-        let drop = ((1.0 - e) * (b.h as f32 + size::GAP * b.screen.scale + 4.0)).round() as i32;
+        let drop = ((1.0 - e) * fall).round() as i32;
         b.slide_y = drop;
         let visible = t > 0.0;
         // SAFETY: moves and shows our own window without activating it.
@@ -498,6 +521,8 @@ impl App {
             // off the screen, over the strip at the bottom edge, and the pointer can't bring it out.
             if (b.shown - target).abs() <= 0.001 {
                 b.shown = target;
+                // Drawn once more where it came to rest: assistive programs are told where it is.
+                b.dirty |= target > 0.0;
             }
             moving |= b.shown != target;
             self.move_bar(i);
@@ -531,7 +556,7 @@ impl App {
             if !b.out || !hides {
                 continue;
             }
-            let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8;
+            let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8 || self.on_dock(i, p);
             let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
             let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
             if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || (i == 0 && self.pad.is_some()) {
@@ -553,10 +578,20 @@ impl App {
         b.hits.iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|(s, _)| *s)
     }
 
-    /// The middle of a spot, on the screen (menus and tray icons open there).
+    /// Whether a point on the screen is on a dock or in its margin.
+    pub fn on_dock(&self, i: usize, p: POINT) -> bool {
+        let Some(b) = self.bars.get(i) else { return false };
+        let r = crate::view::bar_frame(self, &b.screen).reach;
+        let margin = !self.qa && p.x as f32 >= r.x && (p.x as f32) < r.right() && p.y as f32 >= r.y && (p.y as f32) < r.bottom();
+        margin || (p.x >= b.x && p.x < b.x + b.w && p.y >= b.y && p.y < b.y + b.h)
+    }
+
+    /// The middle of a spot, on the screen (menus and tray icons open there). One that did not fit
+    /// is behind the button of the menu it is in.
     pub fn spot_screen(&self, bar: usize, spot: Spot) -> (i32, i32) {
         let Some(b) = self.bars.get(bar) else { return (0, 0) };
-        let r = b.hits.iter().find(|(s, _)| *s == spot).map_or(Rect::default(), |(_, r)| *r);
+        let at = |spot: Spot| b.hits.iter().find(|(s, _)| *s == spot);
+        let r = at(spot).or_else(|| at(Spot::More)).map_or(Rect::default(), |(_, r)| *r);
         (b.x + (r.x + r.w / 2.0) as i32, b.y + r.y as i32)
     }
 
@@ -576,6 +611,7 @@ impl App {
             self.dirty_bars();
             return;
         }
+        let more_open = matches!(self.menu_on, Some(MenuOn::More(_))) && self.popup.bar == bar;
         self.hide_popup();
         match spot {
             Spot::Launcher => match press {
@@ -609,16 +645,29 @@ impl App {
                     tray::click(icon, press, x, y);
                 }
             }
+            Spot::Search | Spot::More | Spot::Input | Spot::Notifications | Spot::ShowDesktop if press == Press::Right => {}
+            Spot::Search => self.toggle_launcher(Some(bar)),
+            Spot::More if more_open => {}
+            Spot::More => self.show_more(bar),
+            // Win+Space: the next input language, with Windows' own switcher.
+            Spot::Input => self.press_keys(&[VK_LWIN, VK_SPACE]),
+            Spot::Notifications => self.press_keys(&NOTIFICATIONS),
+            Spot::ShowDesktop => self.show_desktop(),
             Spot::Net | Spot::Volume | Spot::Battery | Spot::Media | Spot::Control => {
-                if press != Press::Right && !matches!(was, Some(k) if k.page()) {
-                    self.page_spot = Some(spot);
-                    // The network and the speaker open their own pages; the control center's
-                    // button, the battery and what is playing open the quick settings. The page
-                    // opens as itself: never a frame of the quick settings first.
-                    let kind = self.page_of(spot).unwrap_or(PopupKind::Control);
-                    self.open_panel(bar, kind, spot);
+                // The network and the speaker open their own pages; the control center's
+                // button, the battery and what is playing open the quick settings. The page
+                // opens as itself: never a frame of the quick settings first.
+                match self.page_of(spot) {
+                    _ if press == Press::Right => {}
+                    None => self.press_keys(&QUICK_SETTINGS),
+                    Some(kind) if !was.is_some_and(|k| k.page()) => {
+                        self.page_spot = Some(spot);
+                        self.open_panel(bar, kind, spot);
+                    }
+                    Some(_) => {}
                 }
             }
+            Spot::Clock if press != Press::Right && !self.store.flag("glassPanels") => self.press_keys(&NOTIFICATIONS),
             Spot::Clock => {
                 if press != Press::Right && !matches!(was, Some(PopupKind::Calendar { .. })) {
                     self.open_panel(bar, PopupKind::Calendar { month: 0 }, spot);
@@ -667,13 +716,20 @@ impl App {
                 crate::tasks::activate(next);
             }
         } else {
-            // The window used last.
+            self.activate_last(i);
+        }
+        self.tracker.flashing.retain(|w| !it.windows.contains(w));
+    }
+
+    /// Brings the window of a button's app that was used last forward.
+    pub fn activate_last(&mut self, i: usize) {
+        let Some(it) = self.items.get(i) else { return };
+        if !it.windows.is_empty() {
             let w = it.windows.iter().copied().max_by(|a, b| self.last_active.get(a).unwrap_or(&0.0).total_cmp(self.last_active.get(b).unwrap_or(&0.0))).unwrap_or(it.windows[0]);
             let n = it.windows.iter().position(|x| *x == w).unwrap_or(0);
             crate::log(&format!("action activate {} {}", it.name, n));
             crate::tasks::activate(w);
         }
-        self.tracker.flashing.retain(|w| !it.windows.contains(w));
     }
 
     /// What starts a button's app again (a new window).

@@ -15,7 +15,6 @@ use windows::core::{BSTR, Error, HRESULT, IUnknown, IUnknown_Vtbl, Interface, Re
 
 /// WM_APP + 44, posted to the window an element is in: wparam is the element's id, lparam what
 /// to do (`INVOKE`, `FOCUS`).
-#[allow(dead_code)] // Handled in main.rs once wired.
 pub const WM_UIA: u32 = 0x8000 + 44;
 pub const INVOKE: isize = 0;
 pub const FOCUS: isize = 1;
@@ -102,12 +101,12 @@ pub fn publish(hwnd: HWND, name: &str, elements: Vec<Element>) {
     }
 }
 
-/// Answers `WM_GETOBJECT`; None when it asks for something else (the default handling's).
+/// Answers `WM_GETOBJECT`; None when it asks for something else, or a window that published
+/// nothing (the default handling's).
 /// Call it before the app is borrowed: it can come while the app is busy.
-#[allow(dead_code)] // Called in main.rs once wired.
 pub fn get_object(hwnd: HWND, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     // The object id is the low 32 bits.
-    if l.0 as i32 != UiaRootObjectId {
+    if l.0 as i32 != UiaRootObjectId || !windows().contains_key(&(hwnd.0 as isize)) {
         return None;
     }
     let root = simple(Root { hwnd: hwnd.0 as isize }).ok()?;
@@ -116,9 +115,10 @@ pub fn get_object(hwnd: HWND, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
 }
 
 /// A window is going (`WM_DESTROY`): UI Automation lets go of its providers.
-#[allow(dead_code)] // Called in main.rs once wired.
 pub fn gone(hwnd: HWND) {
-    windows().remove(&(hwnd.0 as isize));
+    if windows().remove(&(hwnd.0 as isize)).is_none() {
+        return;
+    }
     // SAFETY: the documented way to release a window's providers.
     unsafe { UiaReturnRawElementProvider(hwnd, WPARAM(0), LPARAM(0), None::<&IRawElementProviderSimple>) };
 }
@@ -422,5 +422,31 @@ mod tests {
             windows().remove(&7);
             assert_eq!(b.BoundingRectangle().unwrap_err().code().0 as u32, UIA_E_ELEMENTNOTAVAILABLE);
         }
+    }
+
+    /// Questions come on UI Automation's own threads while the dock draws or goes away: none may
+    /// wait for it or fail with a panic.
+    #[test]
+    fn questions_while_the_window_changes() {
+        let e = |key: &str| Element { id: id_of(key), name: key.into(), status: String::new(), role: Role::Button, rect: Rect::default(), focused: false };
+        let hwnd = HWND(8 as *mut _);
+        let asking = std::thread::spawn(|| {
+            for _ in 0..2000 {
+                let root = IRawElementProviderFragment::from(Root { hwnd: 8 });
+                // SAFETY: calls on our own live providers.
+                unsafe {
+                    if let Ok(a) = root.Navigate(NavigateDirection_FirstChild) {
+                        let _ = (a.BoundingRectangle(), a.Navigate(NavigateDirection_NextSibling));
+                    }
+                }
+            }
+        });
+        for n in 0..500 {
+            publish(hwnd, "Taskbar", if n % 2 == 0 { vec![e("a"), e("b")] } else { vec![e("b")] });
+            windows().remove(&8);
+        }
+        asking.join().unwrap();
+        // A window that published nothing is the default handling's.
+        assert!(get_object(hwnd, WPARAM(0), LPARAM(UiaRootObjectId as isize)).is_none());
     }
 }
