@@ -1,4 +1,5 @@
-//! Windows' own Start menu, caught when it opens anyway. The keyboard hook (`winkey`) keeps it
+//! Windows' own Start menu, caught when it opens although Glassbar's launcher stands in for it
+//! (`winkey::set_own_launcher`); otherwise Start is left alone. The keyboard hook (`winkey`) keeps it
 //! shut, but Windows does not call the hook for keys going to a program run as administrator,
 //! drops it without a word when the PC is too busy to answer in time, and Start can be opened
 //! without the keyboard. Windows says when Start is shown (`IAppVisibility`): Glassbar then opens
@@ -25,9 +26,18 @@ impl IAppVisibilityEvents_Impl for Events_Impl {
     fn LauncherVisibilityChange(&self, visible: BOOL) -> Result<()> {
         // Only posts: the call comes from inside the UI thread's message loop.
         if visible.as_bool() {
-            crate::post(self.target, WM_START_SHOWN, 0);
+            shown(self.target);
         }
         Ok(())
+    }
+}
+
+fn shown(target: isize) {
+    if crate::winkey::own_launcher() {
+        crate::post(target, WM_START_SHOWN, 0);
+    } else {
+        // Windows may have dropped the hook without a word: a good moment to set it again.
+        crate::winkey::rearm();
     }
 }
 
@@ -38,7 +48,7 @@ pub struct Watch {
 }
 
 impl Watch {
-    /// Posts `WM_START_SHOWN` to `target` whenever Start opens, and now if it is open already
+    /// Posts `WM_START_SHOWN` to `target` whenever Start opens in the launcher's place, and now if it is open already
     /// (the Windows key pressed before Glassbar was up).
     pub fn new(target: isize) -> Result<Watch> {
         let events: IAppVisibilityEvents = Events { target }.into();
@@ -47,7 +57,7 @@ impl Watch {
             let from: IAppVisibility = CoCreateInstance(&AppVisibility, None, CLSCTX_INPROC_SERVER)?;
             let cookie = from.Advise(&events)?;
             if from.IsLauncherVisible().is_ok_and(|v| v.as_bool()) {
-                crate::post(target, WM_START_SHOWN, 0);
+                shown(target);
             }
             Ok(Watch { from, cookie })
         }

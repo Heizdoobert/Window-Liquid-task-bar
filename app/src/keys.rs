@@ -1,0 +1,256 @@
+//! Which keys Glassbar takes from Windows, free of Win32 so it can be tested anywhere.
+//! `winkey.rs` holds the hook that asks. Nothing about other keys is kept, only that one was
+//! pressed while the Windows key was down.
+
+const ESC: u16 = 0x1B;
+const B: u16 = 0x42;
+const R: u16 = 0x52;
+const S: u16 = 0x53;
+const T: u16 = 0x54;
+
+/// The modifier keys held now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mods {
+    pub shift: bool,
+    pub ctrl: bool,
+    pub alt: bool,
+    pub win: bool,
+}
+
+/// Win + a number, by its modifiers, as on Windows' taskbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NumberKey {
+    /// Start or switch to it.
+    Activate,
+    /// Shift: another window of it.
+    NewWindow,
+    /// Ctrl: its last active window.
+    LastWindow,
+    /// Alt: its menu (jump list).
+    Menu,
+    /// Ctrl+Shift: another one, as administrator.
+    NewAsAdmin,
+}
+
+impl NumberKey {
+    fn of(m: Mods) -> Option<NumberKey> {
+        match (m.shift, m.ctrl, m.alt) {
+            (false, false, false) => Some(NumberKey::Activate),
+            (true, false, false) => Some(NumberKey::NewWindow),
+            (false, true, false) => Some(NumberKey::LastWindow),
+            (false, false, true) => Some(NumberKey::Menu),
+            (true, true, false) => Some(NumberKey::NewAsAdmin),
+            _ => None,
+        }
+    }
+
+    /// In a message's wparam: the number (1 to 10), and above it what to do. A plain Win + number
+    /// is just the number.
+    pub fn encode(self, n: usize) -> usize {
+        n | ((self as usize) << 8)
+    }
+
+    pub fn decode(w: usize) -> Option<(usize, NumberKey)> {
+        use NumberKey::*;
+        let what = *[Activate, NewWindow, LastWindow, Menu, NewAsAdmin].get(w >> 8)?;
+        let n = w & 0xFF;
+        (1..=10).contains(&n).then_some((n, what))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Windows gets the key.
+    Pass,
+    /// Windows gets the key-up of Win, masked so Start stays shut; the launcher opens or not.
+    Mask { launcher: bool },
+    /// Every other action keeps the key from Windows. This one does nothing more.
+    Drop,
+    Launcher,
+    Number(usize, NumberKey),
+    /// Win+T: keyboard focus to the dock's buttons (from the last one with Shift).
+    FocusButtons { back: bool },
+    /// Win+B: keyboard focus to the tray.
+    FocusTray,
+    /// Ctrl+Alt+Shift+R: give Windows' taskbar back and quit.
+    Panic,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Keys {
+    win: bool,
+    /// While Win was down, a key reached Windows (one of its shortcuts).
+    passed: bool,
+    /// While Win was down, Glassbar took a key.
+    used: bool,
+    /// Glassbar's keys whose key-up it must take as well: a bit each, from Esc (0x1B) to Z (0x5A).
+    taken: u64,
+}
+
+impl Keys {
+    pub const NEW: Keys = Keys { win: false, passed: false, used: false, taken: 0 };
+
+    /// The decision for a key going down or up. `mods` is asked only for the few keys that
+    /// need it. `launcher`: Glassbar's launcher stands in for Start and search.
+    pub fn decide(&mut self, vk: u16, down: bool, launcher: bool, mods: impl FnOnce() -> Mods) -> Action {
+        if matches!(vk, 0x5B | 0x5C) {
+            if down {
+                if !self.win {
+                    *self = Keys { win: true, taken: self.taken, ..Keys::NEW };
+                }
+                return Action::Pass;
+            }
+            if !std::mem::take(&mut self.win) || self.passed {
+                return Action::Pass;
+            }
+            return match (self.used, launcher) {
+                (true, _) => Action::Mask { launcher: false },
+                (false, true) => Action::Mask { launcher: true },
+                (false, false) => Action::Pass,
+            };
+        }
+        if matches!(vk, 0x10..=0x12 | 0xA0..=0xA5) {
+            return Action::Pass;
+        }
+        if !matches!(vk, 0x30..=0x39 | ESC | B | R | S | T) {
+            self.passed |= self.win && down;
+            return Action::Pass;
+        }
+        let bit = 1u64 << (vk - ESC);
+        if !down {
+            let ours = self.taken & bit != 0;
+            self.taken &= !bit;
+            return if ours { Action::Drop } else { Action::Pass };
+        }
+        if self.taken & bit != 0 {
+            return Action::Drop; // repeating while held
+        }
+        let m = mods();
+        // Win+L: the lock screen got the key-up of Win.
+        self.win &= m.win;
+        let plain = !m.shift && !m.ctrl && !m.alt;
+        let action = match vk {
+            0x30..=0x39 if self.win => {
+                let n = if vk == 0x30 { 10 } else { usize::from(vk - 0x30) };
+                NumberKey::of(m).map_or(Action::Pass, |k| Action::Number(n, k))
+            }
+            T if self.win && !m.ctrl && !m.alt => Action::FocusButtons { back: m.shift },
+            B if self.win && plain => Action::FocusTray,
+            S if self.win && plain && launcher => Action::Launcher,
+            R if m.ctrl && m.alt && m.shift && !m.win => Action::Panic,
+            // Not with Shift: that is Task Manager.
+            ESC if launcher && m.ctrl && !m.shift && !m.alt && !m.win => Action::Launcher,
+            _ => Action::Pass,
+        };
+        if action == Action::Pass {
+            self.passed |= self.win;
+        } else {
+            self.taken |= bit;
+            self.used |= self.win;
+        }
+        action
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIN: u16 = 0x5B;
+    const E: u16 = 0x45;
+    const THREE: u16 = 0x33;
+    const NONE: Mods = Mods { shift: false, ctrl: false, alt: false, win: false };
+    const W: Mods = Mods { win: true, ..NONE };
+
+    /// Win down, a key down and up, Win up: what each of the last three gave.
+    fn chord(launcher: bool, vk: u16, m: Mods) -> [Action; 3] {
+        let mut k = Keys::NEW;
+        assert_eq!(k.decide(WIN, true, launcher, || NONE), Action::Pass);
+        [k.decide(vk, true, launcher, || m), k.decide(vk, false, launcher, || m), k.decide(WIN, false, launcher, || NONE)]
+    }
+    fn alone(launcher: bool, vk: u16, m: Mods) -> Action {
+        let mut k = Keys::NEW;
+        k.decide(vk, true, launcher, || m)
+    }
+    const PASSED: [Action; 3] = [Action::Pass; 3];
+
+    #[test]
+    fn start_and_search_are_windows_own_by_default() {
+        let mut k = Keys::NEW;
+        assert_eq!(k.decide(WIN, true, false, || NONE), Action::Pass);
+        assert_eq!(k.decide(WIN, false, false, || NONE), Action::Pass);
+        assert_eq!(chord(false, S, W), PASSED);
+        assert_eq!(alone(false, ESC, Mods { ctrl: true, ..NONE }), Action::Pass);
+    }
+
+    #[test]
+    fn the_launcher_takes_them_when_it_is_on() {
+        let mut k = Keys::NEW;
+        k.decide(WIN, true, true, || NONE);
+        k.decide(WIN, true, true, || NONE); // repeating
+        k.decide(0xA0, true, true, || NONE); // a modifier alone changes nothing
+        assert_eq!(k.decide(WIN, false, true, || NONE), Action::Mask { launcher: true });
+        assert_eq!(k.decide(WIN, false, true, || NONE), Action::Pass, "a stray key-up");
+        assert_eq!(chord(true, S, W), [Action::Launcher, Action::Drop, Action::Mask { launcher: false }]);
+        assert_eq!(chord(true, S, Mods { shift: true, ..W }), PASSED, "the screenshot");
+        assert_eq!(alone(true, ESC, Mods { ctrl: true, ..NONE }), Action::Launcher);
+        assert_eq!(alone(true, ESC, Mods { ctrl: true, shift: true, ..NONE }), Action::Pass, "Task Manager");
+        assert_eq!(alone(true, ESC, NONE), Action::Pass);
+    }
+
+    #[test]
+    fn win_and_a_number_with_its_variants() {
+        for (m, what) in [
+            (W, NumberKey::Activate),
+            (Mods { shift: true, ..W }, NumberKey::NewWindow),
+            (Mods { ctrl: true, ..W }, NumberKey::LastWindow),
+            (Mods { alt: true, ..W }, NumberKey::Menu),
+            (Mods { ctrl: true, shift: true, ..W }, NumberKey::NewAsAdmin),
+        ] {
+            assert_eq!(chord(false, THREE, m), [Action::Number(3, what), Action::Drop, Action::Mask { launcher: false }]);
+            assert_eq!(NumberKey::decode(what.encode(3)), Some((3, what)));
+        }
+        assert_eq!(chord(false, 0x30, W)[0], Action::Number(10, NumberKey::Activate));
+        assert_eq!(NumberKey::Activate.encode(3), 3);
+        assert_eq!((NumberKey::decode(0), NumberKey::decode(11), NumberKey::decode(0x501)), (None, None, None));
+        assert_eq!(alone(false, THREE, NONE), Action::Pass);
+    }
+
+    #[test]
+    fn a_held_number_acts_once() {
+        let mut k = Keys::NEW;
+        k.decide(WIN, true, false, || NONE);
+        k.decide(THREE, true, false, || W);
+        assert_eq!(k.decide(THREE, true, false, || W), Action::Drop);
+        // Win let go first: the number's key-up is still ours.
+        k.decide(WIN, false, false, || NONE);
+        assert_eq!(k.decide(THREE, false, false, || NONE), Action::Drop);
+        assert_eq!(k.decide(THREE, true, false, || NONE), Action::Pass);
+    }
+
+    #[test]
+    fn focus_keys_and_the_windows_shortcuts_next_to_them() {
+        assert_eq!(chord(false, T, W)[0], Action::FocusButtons { back: false });
+        assert_eq!(chord(false, T, Mods { shift: true, ..W })[0], Action::FocusButtons { back: true });
+        assert_eq!(chord(false, B, W)[0], Action::FocusTray);
+        assert_eq!(chord(false, B, Mods { ctrl: true, shift: true, ..W }), PASSED, "restarts the graphics driver");
+        assert_eq!(chord(true, E, W), PASSED);
+        assert_eq!(chord(true, R, W), PASSED);
+    }
+
+    #[test]
+    fn the_panic_hotkey() {
+        let all = Mods { shift: true, ctrl: true, alt: true, win: false };
+        assert_eq!(alone(false, R, all), Action::Panic);
+        assert_eq!(alone(false, R, Mods { shift: false, ..all }), Action::Pass);
+        assert_eq!(alone(false, R, NONE), Action::Pass);
+    }
+
+    #[test]
+    fn typing_after_the_lock_screen_is_not_taken() {
+        let mut k = Keys::NEW;
+        k.decide(WIN, true, false, || NONE);
+        k.decide(0x4C, true, false, || W); // Win+L; its key-ups never come
+        assert_eq!(k.decide(THREE, true, false, || NONE), Action::Pass);
+    }
+}
