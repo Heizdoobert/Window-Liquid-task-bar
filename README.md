@@ -1,5 +1,13 @@
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/readme/banner-night.svg">
+  <img src="docs/readme/banner-day.svg" width="100%" alt="Pixel-art banner: a wooden sign that reads Liquid Taskbar, in front of a small farm with rows of growing plants.">
+</picture>
+
 # liquid-taskbar
 
+A replacement for the Windows 11 taskbar, written in Rust.
+
+> [!WARNING]
 > **Experimental and unfinished. This version has never run on real Windows 11.** It hides the
 > Windows taskbar and hooks the keyboard. Use a virtual machine or a spare Windows account, and read
 > [Getting the Windows taskbar back](#getting-the-windows-taskbar-back) before you start it.
@@ -9,7 +17,20 @@ its own. It is meant to do what the stock taskbar does; it does not do all of th
 
 The program, its folders and its menus are still named Glassbar.
 
-## What has been tested
+<img src="docs/readme/toolbar.svg" width="100%" alt="Illustration of a wooden dock. Six slots hold a magnifying glass, a calendar, a hammer, a sprout, a lantern and a letter. On the right are sound, network and battery icons and a clock.">
+
+*An illustration, not a screenshot of the app. Each slot stands for a section below:*
+
+1. [What has been tested](#what-has-been-tested)
+2. [The road ahead](#the-road-ahead)
+3. [Build on Windows](#build-on-windows)
+4. [First run](#first-run)
+5. [Getting the Windows taskbar back](#getting-the-windows-taskbar-back)
+6. [Credit and licence](#credit-and-licence)
+
+<a id="what-has-been-tested"></a>
+
+## <img src="docs/readme/item-tested.svg" width="40" height="40" align="absmiddle" alt="Magnifying glass"> What has been tested
 
 All development so far was on Linux, building for Windows.
 
@@ -17,7 +38,7 @@ All development so far was on Linux, building for Windows.
 | --- | --- |
 | Cross-build from Linux for `x86_64-pc-windows-gnu` | Each piece built on its own. For the merged code, see [HANDOVER.md](HANDOVER.md) |
 | Logic that needs no Windows (layout, glass maths, search and others) | Unit tests pass on Linux |
-| Original Glassbar tests under Wine 10 | 34 passed, 2 ignored |
+| Original Glassbar tests under Wine 10 | Passed, with some tests ignored |
 | Original Glassbar app under Wine 10 | Hid the test taskbar, showed no bar of its own, and ended within 20 seconds. Cause unknown |
 
 Not tested:
@@ -28,16 +49,35 @@ Not tested:
 - the notification area, sign-out, multiple screens, HDR and screen readers
 - a build made on Windows, with either toolchain
 
-**`main` is still the original Glassbar code plus documents and test tools.** The new work is on the
-`lt/*` branches and has not been merged. Do not run `main` as your daily taskbar.
+[HANDOVER.md](HANDOVER.md) has any newer results.
 
-Known gaps: the new parts are written but not connected yet. [HANDOVER.md](HANDOVER.md) (in
-Vietnamese) lists them, with the known defects and the Windows 11 test checklist.
+<a id="the-road-ahead"></a>
 
-The intended look is in `docs/prototype/index.html`, which opens in a browser. It is a mock-up,
-not the app.
+## <img src="docs/readme/item-plan.svg" width="40" height="40" align="absmiddle" alt="Calendar"> The road ahead
 
-## Build on Windows
+<img src="docs/readme/seasons.svg" width="100%" alt="Four parchment panels showing one field through the year: spring sprouts, summer leaves, an autumn harvest, and a snowy winter with a lit cabin.">
+
+The seasons show the order of the work. They are not dates.
+
+| Season | Work |
+| --- | --- |
+| Spring | Write the new parts, each on its own `lt/*` branch |
+| Summer | Merge the parts and connect them |
+| Autumn | Test on real Windows 11 and fix what breaks |
+| Winter | Use it as an everyday taskbar |
+
+**Do not run `main` as your daily taskbar.** It started as the original Glassbar code plus documents
+and test tools, and the new parts are merged into it step by step.
+
+[HANDOVER.md](HANDOVER.md) (in Vietnamese) has the live status: what is merged, what is still to be
+connected, the known defects and the Windows 11 test checklist.
+
+The intended look is in [docs/prototype/index.html](docs/prototype/index.html), which opens in a
+browser. It is a mock-up, not the app.
+
+<a id="build-on-windows"></a>
+
+## <img src="docs/readme/item-build.svg" width="40" height="40" align="absmiddle" alt="Hammer"> Build on Windows
 
 You need Rust 1.97 or newer from [rustup](https://rustup.rs) and one of these toolchains.
 
@@ -67,7 +107,9 @@ warning, but the program has the default icon, no version details and no manifes
 
 Run the tests with `cargo test --locked --workspace`.
 
-## First run
+<a id="first-run"></a>
+
+## <img src="docs/readme/item-run.svg" width="40" height="40" align="absmiddle" alt="Sprout"> First run
 
 Start with QA mode. It is designed to leave the real taskbar, keyboard and settings alone, and shows
 only made-up windows:
@@ -79,12 +121,15 @@ only made-up windows:
 Then follow the first-run steps in [HANDOVER.md](HANDOVER.md). Do not put "setup" in the program's
 file name: a copy named that way installs itself when it is started.
 
-## Getting the Windows taskbar back
+<a id="getting-the-windows-taskbar-back"></a>
+
+## <img src="docs/readme/item-rescue.svg" width="40" height="40" align="absmiddle" alt="Lantern"> Getting the Windows taskbar back
 
 Try these in order:
 
-1. Press **Ctrl+Alt+Shift+R**, with the left Alt key. Only in builds that
-   include the `lt/shell` branch; `main` does not have it yet.
+1. Press **Ctrl+Alt+Shift+R**, with the left Alt key. This works
+   only in builds that include the `lt/shell` work. [HANDOVER.md](HANDOVER.md) says whether that is
+   merged.
 2. Right-click the dock and choose **Quit Glassbar**.
 3. Press Ctrl+Shift+Esc for Task Manager, end every Glassbar process, then choose **Run new task**
    and enter the path of the program you started, followed by `--restore`:
@@ -96,10 +141,15 @@ Try these in order:
 
 These steps come from the code. They have not been tried on Windows.
 
-## Credit and licence
+<a id="credit-and-licence"></a>
+
+## <img src="docs/readme/item-credit.svg" width="40" height="40" align="absmiddle" alt="Letter"> Credit and licence
 
 Most of the code is from [Glassbar](https://github.com/AGregDev/glassbar), Copyright (c) 2026
 AGregDev. Reports about this version belong here, not there.
 
 MIT, see [LICENSE](LICENSE). Bundled icons, font and code from others are listed in
 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+The README art is original pixel art, drawn by [docs/readme/make.py](docs/readme/make.py). Its mood is
+inspired by Stardew Valley. This project is not affiliated with that game or its makers.
