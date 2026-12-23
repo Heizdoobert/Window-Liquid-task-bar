@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, controls, gfx, glass, install, liquid, logic, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::{apps, gfx, glass, install, liquid, logic, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
 use crate::messages::*;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
