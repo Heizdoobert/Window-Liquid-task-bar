@@ -1,0 +1,43 @@
+[package]
+name = "liquid-mini"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.97"
+publish = false
+description = "A small YouTube Music window that keeps playing when it is closed"
+license = "MIT"
+
+[[bin]]
+name = "liquid-mini"
+path = "src/main.rs"
+# The binary imports WebView2Loader.dll; tests live in the library, which does not.
+test = false
+
+[dependencies]
+url = "2"
+
+[target.'cfg(windows)'.dependencies]
+tao = "0.38"
+tray-icon = "0.29"
+wry = "0.58"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.62"
+features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Threading",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+serde_json = "1"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The binary has no tests (see above), so `cargo test` sees these as unused.
+[lints.cargo]
+unused_dependencies = "allow"
