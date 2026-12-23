@@ -188,6 +188,12 @@ fn area(r: &RECT) -> Rect {
     Rect::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
 }
 
+/// What the arrow's menu on dock `i` lists, in the tray's order (`layout::overflow`).
+pub fn overflow_icons(app: &mut App, i: usize) -> Vec<TrayId> {
+    let shown = bar_layout(app, i).tray;
+    layout::overflow(app.tray.iter().map(|t| (t.id(), t.promoted)), shown)
+}
+
 /// Lays out dock `i`: where a click means each button (`Bar::hits`, which reach past the dock to
 /// the screen's edge), and the dock's size in pixels.
 pub fn layout_bar(app: &mut App, i: usize) -> (i32, i32) {
@@ -875,7 +881,7 @@ fn wanted_size(app: &mut App, kind: &PopupKind, room: (f32, f32), s: f32) -> (f3
         }
         PopupKind::Overflow => {
             // The hidden icons, five to a row, or more when that would be too tall.
-            let n = app.tray.iter().filter(|t| !t.promoted).count().max(1);
+            let n = overflow_icons(app, app.popup.bar).len().max(1);
             let rows = (((room.1 - 16.0 * s) / (36.0 * s)) as usize).max(1);
             let cols = n.div_ceil(rows).max(n.min(5));
             (cols as f32 * 36.0 * s + 16.0 * s, n.div_ceil(cols) as f32 * 36.0 * s + 16.0 * s)
@@ -953,7 +959,7 @@ pub fn draw_popup(app: &mut App) {
             draw_scroll_mark(app, &v, windows.len(), w, h, s);
         }
         PopupKind::Overflow => {
-            let hidden: Vec<(TrayId, String)> = app.tray.iter().filter(|t| !t.promoted).map(|t| (t.id(), t.picture_key())).collect();
+            let hidden: Vec<(TrayId, String)> = overflow_icons(app, app.popup.bar).into_iter().filter_map(|id| app.tray_icon(id).map(|t| (id, t.picture_key()))).collect();
             let cols = (((w - 16.0 * s) / (36.0 * s)).round() as usize).max(1);
             for (n, (id, key)) in hidden.iter().enumerate() {
                 let r = Rect::new(8.0 * s + (n % cols) as f32 * 36.0 * s, 8.0 * s + (n / cols) as f32 * 36.0 * s, 36.0 * s, 36.0 * s);

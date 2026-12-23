@@ -834,6 +834,9 @@ impl App {
         tray::refresh_promoted();
         self.tray_changed();
         self.popup.bar = bar;
+        if crate::view::overflow_icons(self, bar).is_empty() {
+            return;
+        }
         self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
     }
 

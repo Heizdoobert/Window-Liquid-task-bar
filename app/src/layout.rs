@@ -462,6 +462,21 @@ pub fn refocus(old: &[Target], new: &[Target], focus: Option<Target>) -> Option<
     .or_else(|| new.first().copied())
 }
 
+/// The notification icons behind the arrow, of `tray` (each with whether it is one to show) when
+/// the dock has room for the first `shown` of those: the others, and the ones that did not fit.
+pub fn overflow<T>(tray: impl IntoIterator<Item = (T, bool)>, shown: usize) -> Vec<T> {
+    let mut fits = shown;
+    let mut out = Vec::new();
+    for (icon, promoted) in tray {
+        if promoted && fits > 0 {
+            fits -= 1;
+        } else {
+            out.push(icon);
+        }
+    }
+    out
+}
+
 // ---------- What a button shows ----------
 
 pub use crate::badges::{Badge, Progress};
@@ -777,6 +792,14 @@ mod tests {
         assert_eq!(refocus(&old, &[Start, Net], None), Some(Net));
         assert_eq!(refocus(&old, &[Clock], Some(t(1))), Some(Clock));
         assert_eq!(refocus(&old, &[], Some(t(1))), None);
+    }
+
+    #[test]
+    fn icons_that_do_not_fit_are_behind_the_arrow() {
+        let tray = [(1, true), (2, false), (3, true), (4, true)];
+        assert_eq!(overflow(tray, 3), [2]);
+        assert_eq!(overflow(tray, 1), [2, 3, 4]);
+        assert_eq!(overflow(tray, 0), [1, 2, 3, 4]);
     }
 
     #[test]

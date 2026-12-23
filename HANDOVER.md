@@ -213,6 +213,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **`Taskband::install` lỗi được thử lại** thêm 6 lần (2 đến 60 giây, timer `T_BAND`), và một đợt mới khi Explorer khởi động lại; không thử trong `--qa`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **`tray.show_all`** (không icon nào nằm sau mũi tên): đã nối; mở overflow cũng đọc tray qua `tray_changed`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **Giữ focus bàn phím** khi nút tray, pin, ngôn ngữ nhập hoặc media đang được chọn biến mất: chuyển sang nút bên cạnh (`layout::refocus`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 110 passed, 1 ignored (app) + 27 + 6 passed.
+- **Icon tray không vừa dock nằm trong mũi tên** (review): overflow liệt kê icon ẩn và cả icon được ghim nhưng bị gập vì dock hẹp (`layout::overflow`, có test); menu tự đóng khi danh sách rỗng. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 111 passed, 1 ignored (app) + 27 + 6 passed.
 
 ### E. Sau khi chạy ổn
 
@@ -231,7 +232,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - App đã lấy `ITaskbarList3` trước khi `Taskband` chạy có thể không gửi badge cho đến khi app đó khởi động lại.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
-- Dock hẹp (nhiều app, màn hình nhỏ), nhất là khi `tray.show_all` bật: icon tray có thể không nằm trên dock mà cũng không nằm trong mũi tên (overflow). Suy từ code, chưa chạy để xác nhận.
 
 ## 8. Checklist Windows 11, theo ưu tiên
 

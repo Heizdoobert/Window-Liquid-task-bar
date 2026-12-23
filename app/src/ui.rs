@@ -204,7 +204,11 @@ impl App {
         }
         self.dirty_bars();
         if self.popup.kind == Some(PopupKind::Overflow) {
-            self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
+            if crate::view::overflow_icons(self, self.popup.bar).is_empty() {
+                self.hide_popup();
+            } else {
+                self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
+            }
         }
     }
 
@@ -240,7 +244,8 @@ impl App {
     // ---------- QA ----------
 
     /// What the QA run reads after each step.
-    pub fn state(&self) -> Value {
+    pub fn state(&mut self) -> Value {
+        let overflow = if self.popup.kind == Some(PopupKind::Overflow) { crate::view::overflow_icons(self, self.popup.bar).len() } else { 0 };
         let items: Vec<Value> = self
             .items
             .iter()
@@ -253,7 +258,7 @@ impl App {
             None => Value::Null,
             Some(PopupKind::Label(t)) => json!({ "label": t }),
             Some(PopupKind::Previews { windows, .. }) => json!({ "previews": windows.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>() }),
-            Some(PopupKind::Overflow) => json!({ "overflow": self.tray.iter().filter(|t| !t.promoted).count() }),
+            Some(PopupKind::Overflow) => json!({ "overflow": overflow }),
             Some(PopupKind::Control) => json!({ "control": {
                 "wifi": self.controls.wifi, "bluetooth": self.controls.bluetooth, "network": self.controls.network,
                 "brightness": self.controls.brightness, "volume": self.status.volume.map(|v| v.0), "muted": self.status.volume.map(|v| v.1),

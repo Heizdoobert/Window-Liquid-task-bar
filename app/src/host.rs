@@ -1023,7 +1023,7 @@ fn track_leave(hwnd: HWND) {
     }
 }
 
-fn log_state(app: &App) {
+fn log_state(app: &mut App) {
     log(&format!("state {}", app.state()));
 }
 
@@ -1479,7 +1479,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             };
             let spot = match l.0 {
                 1 => ui::PopupSpot::Close(window),
-                2 => ui::PopupSpot::Tray(app.tray.iter().filter(|t| !t.promoted).nth(w.0)?.id()),
+                2 => ui::PopupSpot::Tray(*crate::view::overflow_icons(app, app.popup.bar).get(w.0)?),
                 3 => ui::PopupSpot::Tile(w.0 as u8),
                 // A slider: w = which * 1000 + value (0 to 100).
                 4 => {
