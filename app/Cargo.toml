@@ -12,6 +12,7 @@ name = "glassbar"
 path = "src/main.rs"
 
 [dependencies]
+liquid-look = { path = "../look" }
 serde_json = { version = "1", features = ["preserve_order"] }
 
 [target.'cfg(windows)'.dependencies]
