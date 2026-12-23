@@ -1,8 +1,5 @@
 # liquid-taskbar
 
-A replacement for the Windows 11 taskbar, written in Rust, with a liquid-glass look. It is a fork of
-[Glassbar](https://github.com/AGregDev/glassbar) by AGregDev.
-
 > **Experimental and unfinished. This version has never run on real Windows 11.** It hides the
 > Windows taskbar and hooks the keyboard. Use a virtual machine or a spare Windows account, and read
 > [Getting the Windows taskbar back](#getting-the-windows-taskbar-back) before you start it.
