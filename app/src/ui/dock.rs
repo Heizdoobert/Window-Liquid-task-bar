@@ -425,7 +425,7 @@ impl App {
             }
         }
         self.bars[i].dirty = true;
-        if show && crate::watch_status(self.main) {
+        if show && crate::watch_status(self.main, true) {
             self.status_tick();
         }
         if moving {
@@ -447,6 +447,10 @@ impl App {
         unsafe {
             let flags = SWP_NOACTIVATE | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - b.room, b.w, b.h + b.room, flags);
+        }
+        // Not one about to slide up either.
+        if (0..self.bars.len()).all(|n| self.bars[n].shown <= 0.0 && !self.bar_wanted(n)) {
+            crate::watch_status(self.main, false);
         }
         if !visible {
             // A hidden dock costs nothing: no screen duplication kept open (it can also keep a

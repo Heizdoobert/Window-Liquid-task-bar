@@ -13,11 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// WM_APP + 34: `config.toml` changed on disk; `Store::reload` takes it.
-#[allow(dead_code)] // until main.rs handles it
 pub const WM_CONFIG: u32 = 0x8000 + 34;
 
 /// What `reload` found.
-#[allow(dead_code)] // until main.rs handles it
 #[derive(Clone, Debug, PartialEq)]
 pub enum Reload {
     Same,
@@ -163,13 +161,11 @@ impl Store {
         }
     }
 
-    #[allow(dead_code)] // until main.rs and ui.rs read it in place of `flag`
     pub fn config(&self) -> &Config {
         &self.config
     }
 
     /// Something to tell the user, once: a mistake in the file, or a change that was not saved.
-    #[allow(dead_code)] // until main.rs shows it
     pub fn take_problem(&mut self) -> Option<String> {
         self.problem.take()
     }
@@ -282,7 +278,6 @@ impl Store {
     }
 
     /// Takes what the watching thread read. The file wins over changes not saved yet.
-    #[allow(dead_code)] // until main.rs handles WM_CONFIG
     pub fn reload(&mut self) -> Reload {
         let Some((text, result)) = self.read.lock().ok().and_then(|mut r| r.take()) else { return Reload::Same };
         if self.disk.as_ref() == Some(&text) {
@@ -308,7 +303,6 @@ impl Store {
     /// Starts the thread that reads the file when it changes. `notify` runs on that thread: it
     /// should post `WM_CONFIG`. Waiting costs nothing: Windows wakes the thread.
     #[cfg(windows)]
-    #[allow(dead_code)] // until main.rs starts it
     pub fn watch(&self, notify: impl Fn() + Send + 'static) {
         let (file, out, mut last) = (self.file.clone(), self.read.clone(), self.disk.clone());
         let _ = std::thread::Builder::new().name("config".into()).spawn(move || {

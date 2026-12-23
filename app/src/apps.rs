@@ -253,7 +253,7 @@ pub fn stock_pins(entries: &[Entry]) -> (Vec<Pin>, bool) {
             let p = link_pin(&path, entries);
             // A shortcut can stay behind when its program is uninstalled. With the drive itself
             // away nobody can tell, so that one is kept.
-            let gone = p.exe.as_deref().is_some_and(|e| !Path::new(e).exists() && Path::new(e).ancestors().last().is_some_and(Path::exists));
+            let gone = p.exe.as_deref().is_some_and(|e| crate::logic::removed(e, |f| Path::new(f).exists()));
             if !gone && !pins.iter().any(|q: &Pin| q.link.as_deref().is_some_and(|l| p.link.as_deref().is_some_and(|m| l.eq_ignore_ascii_case(m)))) {
                 pins.push(p);
             }

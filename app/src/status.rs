@@ -12,7 +12,6 @@ use windows::Win32::System::Com::*;
 use windows::core::{PCWSTR, implement};
 
 /// WM_APP + 35: the network, the volume or the input language changed (`watch`).
-#[allow(dead_code)] // until main.rs handles it
 pub const WM_STATUS: u32 = 0x8000 + 35;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,7 +68,6 @@ impl Status {
 static CLOCK_FORMAT: Mutex<String> = Mutex::new(String::new());
 
 /// The time picture from the settings (`clock_format`); empty for Windows' own.
-#[allow(dead_code)] // until main.rs passes it
 pub fn set_clock_format(format: &str) {
     if let Ok(mut f) = CLOCK_FORMAT.lock() {
         *f = format.to_owned();
@@ -78,7 +76,6 @@ pub fn set_clock_format(format: &str) {
 
 /// Milliseconds until the clock shows something else. It is the only thing left to time: Windows
 /// has no notice for a new minute.
-#[allow(dead_code)] // until main.rs sets its timer with it
 pub fn clock_due() -> u32 {
     let seconds = CLOCK_FORMAT.lock().is_ok_and(|f| crate::config::shows_seconds(&f));
     // SAFETY: reads the clock.
@@ -366,7 +363,6 @@ fn follow_network() -> bool {
 /// Keeps the network, the volume and the input language up to date on a thread of its own, and
 /// posts `WM_STATUS` to the main window when one changed; `Status::read` then no longer asks
 /// Windows for them. Battery changes come to the window itself, as `WM_POWERBROADCAST`.
-#[allow(dead_code)] // until main.rs starts it
 pub fn watch(hwnd: HWND) {
     use windows::Win32::System::Power::RegisterPowerSettingNotification;
     use windows::Win32::System::SystemServices::{GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING};
@@ -388,7 +384,6 @@ pub fn watch(hwnd: HWND) {
 }
 
 /// Whether a dock is on screen. With none, the input language is not looked at.
-#[allow(dead_code)] // until main.rs calls it
 pub fn set_seen(seen: bool) {
     tell(Event::Seen(seen));
 }
@@ -479,7 +474,6 @@ fn input_label() -> Option<Option<String>> {
 
 /// Goes to the next input language, as Win+Space does: Windows shows its own switcher, and
 /// input methods that share a language are reached too.
-#[allow(dead_code)] // until ui.rs has the button
 pub fn switch_input() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{VK_LWIN, VK_SPACE};
     crate::log("action input-switch");
