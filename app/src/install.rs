@@ -76,7 +76,7 @@ fn stop_others(gone: impl Fn() -> bool) -> bool {
     // while a Glassbar is still open: it has the taskbar.
     // SAFETY: a plain lookup.
     if unsafe { FindWindowW(crate::MAIN_CLASS, None) }.is_err() {
-        crate::taskbar::restore_within(&crate::store::data_dir(), std::time::Duration::from_secs(1));
+        crate::taskbar::restore(&crate::store::data_dir());
     }
     stopped
 }
@@ -243,6 +243,17 @@ pub fn install(version: &str, autostart: bool) -> std::result::Result<PathBuf, F
     Ok(target)
 }
 
+/// A detached shell that removes a folder, trying every two seconds.
+fn remove_later(dir: &Path, tries: u32) {
+    // cmd.exe does not understand the `\"` quoting Rust gives arguments, so the line goes in as
+    // written. /D: no AutoRun commands. `timeout` needs a console; ping waits without one.
+    let (ping, dir) = (system_dir().join("ping.exe"), dir.display());
+    let _ = system("cmd.exe")
+        .raw_arg(format!("/D /S /C \"for /L %i in (1,1,{tries}) do @(\"{}\" -n 3 127.0.0.1 >nul & rmdir /s /q \"{dir}\" 2>nul & if not exist \"{dir}\" exit)\"", ping.display()))
+        .creation_flags(NO_WINDOW | 0x0000_0008)
+        .spawn();
+}
+
 /// Gives Windows' taskbar back, then removes Glassbar: shortcut, start with Windows, Installed apps entry and the program
 /// folder. Settings in `%APPDATA%\glassbar` stay, so a reinstall picks up where it left off.
 pub fn uninstall() -> std::result::Result<(), Failure> {
@@ -252,7 +263,7 @@ pub fn uninstall() -> std::result::Result<(), Failure> {
         return Err(Failure::StillOpen);
     }
     if !crate::taskbar::restore_within(&crate::store::data_dir(), std::time::Duration::from_secs(10)) {
-        return Err(Failure::Error("Windows' taskbar did not come back, so nothing was removed. Restart Windows Explorer from Task Manager, then try again.".into()));
+        return Err(Failure::Error("Windows' taskbar did not come back, so nothing was removed. Close any other program that hides it, or restart Windows Explorer from Task Manager, then try again.".into()));
     }
     set_autostart(false);
     if let Some(key) = open_key(APPROVED, true) {
@@ -267,15 +278,22 @@ pub fn uninstall() -> std::result::Result<(), Failure> {
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL));
     }
-    // The running file cannot delete itself: a detached shell finishes after it exits.
+    // The running file cannot delete itself, but it can be moved. The program folder then goes at
+    // once, and a detached shell removes the moved file when this program has ended (it may show
+    // a message first). A folder of its own, so a Glassbar installed meanwhile is not touched.
     let dir = install_dir();
     if dir.is_absolute() {
-        // cmd.exe does not understand the `\"` quoting Rust gives arguments, so the line goes in
-        // as written. /D: no AutoRun commands. `timeout` needs a console; ping waits without one.
-        let _ = system("cmd.exe")
-            .raw_arg(format!("/D /S /C \"\"{}\" -n 4 127.0.0.1 >nul & rmdir /s /q \"{}\"\"", system_dir().join("ping.exe").display(), dir.display()))
-            .creation_flags(NO_WINDOW | 0x0000_0008)
-            .spawn();
+        let old = dir.with_file_name(format!("Glassbar-removed-{}", std::process::id()));
+        let moved = std::fs::create_dir_all(&old).and_then(|_| std::fs::rename(installed_exe(), old.join("Glassbar.exe")));
+        let _ = std::fs::remove_dir_all(&dir);
+        if let Err(e) = moved {
+            crate::log(&format!("uninstall: the program file could not be moved: {e}"));
+            // Without it, a few tries at the folder itself.
+            let _ = std::fs::remove_dir(&old);
+            remove_later(&dir, 3);
+        } else {
+            remove_later(&old, 300);
+        }
     }
     Ok(())
 }
