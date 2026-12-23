@@ -43,6 +43,8 @@ commit: what was checked, which items are done, and the real test output.
 - Before the first normal run, go through HANDOVER.md section 5 with the user: a virtual machine or
   spare account, and how to get the taskbar back.
 - Never run `tools/harness` `fake-shell` on real Windows.
+- Never set `LIQUID_TASKBAND_LIVE_TEST` on a real desktop. It lets the `taskband` roundtrip test
+  take over a live taskbar; use it only on Wine or a disposable machine.
 - Never hide the taskbar unless its original setting is saved and the guard is running.
 - Leave `wallpaper` as the default glass mode until items C5 to C8 are fixed and checked.
 

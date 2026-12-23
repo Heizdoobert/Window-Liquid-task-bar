@@ -117,6 +117,7 @@ cargo clippy --locked --workspace --all-targets
 ```
 
 - Trên Windows, `cargo test` chạy thêm nhiều test mà Linux bỏ qua. Lần chạy đầu có thể lộ lỗi mới.
+- `taskband/tests/roundtrip.rs` luôn tự bỏ qua (in lý do, exit 0), trừ khi `LIQUID_TASKBAND_LIVE_TEST` đúng bằng `1`, để không chiếm taskbar thật. Chỉ đặt biến này trên Wine hoặc máy dùng rồi bỏ; `tools/harness/run.sh tests` đã tự đặt.
 - App hoặc guard còn chạy sẽ khóa `glassbar.exe`, khiến link thất bại. Thoát app trước khi build lại.
 - Khi taskbar đang ẩn, value RunOnce trỏ tới đúng file exe đang chạy. Sau khi mất điện hoặc bị kill, đừng xóa hay chuyển file đó (kể cả `cargo clean`) trước khi taskbar trở lại.
 - `qa\*.ps1` kế thừa từ Glassbar, còn đọc `%APPDATA%\glassbar\glassbar.json` và kiểm tra sign-in task đã bỏ. Phải sửa trước khi tin kết quả.
@@ -205,6 +206,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **D9, D10** (nối `taskband/`, vẽ badge và progress; một bản crate `windows`): `7d31e29`, `1536054`, `6cc7468`.
 - **`--qa` không còn đụng bàn phím hay luồng nhập**: `platform::focus` chỉ ghi log `action focus-tap` thay cho cú gõ Alt, và không `AttachThreadInput` (`logic::joins_input`, có test). Chưa kiểm trên Windows.
 - **C12** (`status::watch` đăng ký thêm `GUID_POWER_SAVING_STATUS`, nên bật tắt battery saver gửi `WM_POWERBROADCAST`): xong code, chưa kiểm trên Windows (mục 13 phần 8).
+- **Test roundtrip của `taskband` an toàn mặc định**: chỉ chạy khi có `LIQUID_TASKBAND_LIVE_TEST=1`, và tiến trình Explorer giả luôn bị kết thúc kể cả khi test hỏng (`Drop`).
 
 ### E. Sau khi chạy ổn
 

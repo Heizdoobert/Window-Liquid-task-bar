@@ -18,7 +18,7 @@ features = [
   "Win32_UI_WindowsAndMessaging",
 ]
 
-# Runs under Wine or Windows; does nothing elsewhere.
+# Runs under Wine or Windows; does nothing elsewhere. Skips unless LIQUID_TASKBAND_LIVE_TEST=1.
 [[test]]
 name = "roundtrip"
 harness = false

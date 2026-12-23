@@ -190,7 +190,8 @@ scenario_try() {
 }
 
 scenario_tests() {
-    wine "$EXE" --test-threads=1 2>&1 | tee "$LOGS/tests.log"
+    # taskband's roundtrip test runs only when asked; under Wine it cannot take over a real taskbar.
+    LIQUID_TASKBAND_LIVE_TEST=1 wine "$EXE" --test-threads=1 2>&1 | tee "$LOGS/tests.log"
     return "${PIPESTATUS[0]}"
 }
 

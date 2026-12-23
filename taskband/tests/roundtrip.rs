@@ -1,11 +1,21 @@
 //! A whole round trip against a stand-in Explorer (this program again, in a second process).
 //! It checks our side only: real Explorer and the real `ITaskbarList3` are not involved.
+//!
+//! The library picks Explorer by window class, so on a real desktop this test could take over the
+//! live shell. It therefore always skips unless `LIQUID_TASKBAND_LIVE_TEST` is exactly `1` (Wine or
+//! a disposable machine only).
 
 #[cfg(not(windows))]
 fn main() {}
 
 #[cfg(windows)]
 fn main() {
+    // Before anything else, and whether or not a tray exists. The stand-in Explorer inherits it.
+    if std::env::var_os("LIQUID_TASKBAND_LIVE_TEST").is_none_or(|v| v != "1") {
+        println!("skip roundtrip: this test could take over a live taskbar.");
+        println!("     On Wine or a disposable machine only, set LIQUID_TASKBAND_LIVE_TEST=1 to run it.");
+        return;
+    }
     if std::env::args().nth(1).as_deref() == Some("explorer") { win::explorer() } else { win::host() }
 }
 
@@ -82,14 +92,24 @@ mod win {
     impl Fake {
         fn start() -> Self {
             let mut c = Command::new(std::env::current_exe().unwrap()).arg("explorer").stdout(Stdio::piped()).spawn().unwrap();
+            let out = c.stdout.take().unwrap();
+            // Guarded from here on, so a failure below leaves no child behind.
+            let mut fake = Self(c, HWND::default(), HWND::default());
             let mut line = String::new();
-            BufReader::new(c.stdout.take().unwrap()).read_line(&mut line).unwrap();
+            BufReader::new(out).read_line(&mut line).unwrap();
             let mut h = line.split_whitespace().map(|n| HWND(n.parse::<isize>().unwrap() as _));
-            Self(c, h.next().unwrap(), h.next().unwrap())
+            (fake.1, fake.2) = (h.next().unwrap(), h.next().unwrap());
+            fake
         }
-        fn kill(mut self) {
-            self.0.kill().unwrap();
-            self.0.wait().unwrap();
+        /// Ends the stand-in now; dropping it does the same.
+        fn kill(self) {}
+    }
+
+    impl Drop for Fake {
+        fn drop(&mut self) {
+            // No unwrap: a panic while unwinding would abort.
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
     }
 
