@@ -4,13 +4,20 @@
 //! taskbar and Start use). It is not documented, but unlike the documented system backdrops it
 //! keeps blurring while the window is inactive, which a taskbar always is. The corners come
 //! from DWM's rounded-corner preference. The dock is the exception: it draws its own glass
-//! from the wallpaper (`liquid.rs`).
+//! (`liquid.rs`).
 
+use liquid_look::mode::{Environment, GlassMode};
+use liquid_look::style::Contrast;
+use liquid_look::theme::Color;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
+use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 #[repr(C)]
@@ -34,10 +41,14 @@ type SetWca = unsafe extern "system" fn(HWND, *mut CompositionData) -> BOOL;
 const WCA_ACCENT_POLICY: u32 = 19;
 const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
-/// Blurs what is behind `hwnd` with a tint (`argb`, alpha first), and rounds its corners.
-/// `small` asks for the smaller corner radius (menus, tooltips).
-pub fn make_glass(hwnd: HWND, argb: u32, small: bool) {
-    let (a, r, g, b) = (argb >> 24, (argb >> 16) & 255, (argb >> 8) & 255, argb & 255);
+/// Blurs what is behind `hwnd` with the theme's tint (opaque in solid mode and high contrast),
+/// and rounds its corners. Again after the look changed. `small` asks for the smaller corner
+/// radius (menus, tooltips). The second argument is not read and goes with `view::TINT`.
+pub fn make_glass(hwnd: HWND, _argb: u32, small: bool) {
+    let style = crate::liquid::style();
+    let tint = style.palette().tint;
+    let opacity = if style.mode == GlassMode::Solid { 1.0 } else { tint.opacity };
+    let (a, r, g, b) = ((opacity * 255.0) as u32, tint.color.r as u32, tint.color.g as u32, tint.color.b as u32);
     let mut policy = AccentPolicy { state: ACCENT_ENABLE_ACRYLICBLURBEHIND, flags: 2, color: (a << 24) | (b << 16) | (g << 8) | r, animation: 0 };
     // SAFETY: user32's exported function, called with a struct laid out as it expects and
     // alive for the call; DWM attributes on our own window.
@@ -73,6 +84,68 @@ fn corners(hwnd: HWND, corner: DWM_WINDOW_CORNER_PREFERENCE, border: u32) {
     }
 }
 
+/// Leaves a window out of screen captures, its own live glass included, or lets it back in.
+/// Only live glass needs it, and it hides the window from screenshots and screen sharing: turn
+/// it on before opening the capture, and off as soon as the mode is no longer live. False when
+/// Windows refused: live glass would then show itself, so treat the capture as lost.
+#[allow(dead_code)] // until `main.rs` calls it on a mode change
+pub fn hide_from_capture(hwnd: HWND, hide: bool) -> bool {
+    // SAFETY: a display setting on our own window.
+    unsafe { SetWindowDisplayAffinity(hwnd, if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE }).is_ok() }
+}
+
+/// What the system asks of the look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct System {
+    /// `no_gpu` and `capture_lost` are the caller's to fill in.
+    pub env: Environment,
+    pub dark: bool,
+    pub contrast: Option<Contrast>,
+}
+
+/// A number under the user's `Themes\Personalize` key.
+fn personalize(name: PCWSTR) -> Option<u32> {
+    let (mut v, mut size) = (0u32, 4u32);
+    // SAFETY: reads four bytes into a local.
+    let r = unsafe {
+        RegGetValueW(HKEY_CURRENT_USER, w!("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize"), name, RRF_RT_REG_DWORD, None, Some((&mut v as *mut u32).cast()), Some(&mut size))
+    };
+    r.is_ok().then_some(v)
+}
+
+/// Reads the system's state. Again on WM_SETTINGCHANGE, WM_SYSCOLORCHANGE, WM_POWERBROADCAST
+/// and WM_WTSSESSION_CHANGE.
+pub fn system() -> System {
+    let mut hc = HIGHCONTRASTW { cbSize: std::mem::size_of::<HIGHCONTRASTW>() as u32, ..Default::default() };
+    let mut power = SYSTEM_POWER_STATUS::default();
+    let color = |i| {
+        // SAFETY: a plain lookup.
+        let c = unsafe { GetSysColor(i) }; // 0x00BBGGRR
+        Color { r: c as u8, g: (c >> 8) as u8, b: (c >> 16) as u8 }
+    };
+    // SAFETY: reads into local structs of the sizes given.
+    let remote = unsafe {
+        let _ = SystemParametersInfoW(SPI_GETHIGHCONTRAST, hc.cbSize, Some((&mut hc as *mut HIGHCONTRASTW).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        let _ = GetSystemPowerStatus(&mut power);
+        GetSystemMetrics(SM_REMOTESESSION) != 0
+    };
+    let high_contrast = hc.dwFlags.contains(HCF_HIGHCONTRASTON);
+    System {
+        env: Environment {
+            high_contrast,
+            reduced_transparency: personalize(w!("EnableTransparency")) == Some(0),
+            battery_saver: power.SystemStatusFlag == 1,
+            on_battery: power.ACLineStatus == 0,
+            remote_session: remote,
+            no_gpu: false,
+            capture_lost: false,
+        },
+        // The taskbar's setting, not the apps'. (Windows' own default is light.)
+        dark: personalize(w!("SystemUsesLightTheme")) == Some(0),
+        contrast: high_contrast.then(|| Contrast { window: color(COLOR_WINDOW), text: color(COLOR_WINDOWTEXT), highlight: color(COLOR_HIGHLIGHT), highlight_text: color(COLOR_HIGHLIGHTTEXT) }),
+    }
+}
+
 /// A screen: its whole area, the part not reserved by app bars, and its scale (1.0 at 96 dpi).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {
@@ -103,6 +176,13 @@ fn screen_of(m: HMONITOR) -> Option<Screen> {
         let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
     }
     Some(Screen { handle: m.0 as isize, area: info.rcMonitor, work: info.rcWork, scale: dx as f32 / 96.0, primary: info.dwFlags & 1 != 0 })
+}
+
+/// The scale of the screen at `area`.
+pub fn scale_at(area: RECT) -> f32 {
+    // SAFETY: a plain lookup.
+    let m = unsafe { MonitorFromRect(&area, MONITOR_DEFAULTTONEAREST) };
+    screen_of(m).map_or(1.0, |s| s.scale)
 }
 
 /// Every screen, the main one first.
