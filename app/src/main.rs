@@ -15,6 +15,7 @@ mod glass;
 mod icons;
 mod controls;
 mod install;
+mod layout;
 mod liquid;
 mod media;
 mod mixer;
@@ -30,6 +31,7 @@ mod taskbar;
 mod tasks;
 mod tray;
 mod ui;
+mod uia;
 mod view;
 mod winkey;
 
