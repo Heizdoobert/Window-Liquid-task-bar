@@ -11,12 +11,12 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use liquid_mini::place::Rect;
-use liquid_mini::{qa as test_page, xdg};
+use liquid_mini::{policy, qa as test_page, xdg};
 use tao::platform::unix::WindowExtUnix as _;
 use tao::window::Window;
 use webkit2gtk::{
-    PolicyDecisionExt as _, PolicyDecisionType, ResponsePolicyDecision, ResponsePolicyDecisionExt as _,
-    URIResponseExt as _, WebViewExt as _,
+    NavigationPolicyDecision, NavigationPolicyDecisionExt as _, PolicyDecisionExt as _, PolicyDecisionType,
+    ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _, URIResponseExt as _, WebViewExt as _,
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _};
 
@@ -130,7 +130,8 @@ pub fn qa_page(builder: WebViewBuilder<'_>) -> Result<(WebViewBuilder<'_>, Strin
 /// WebKitGTK asks about frames as well as pages before it loads them, with nothing to tell
 /// them apart, so wry's navigation handler would send a page's frames to the browser. The
 /// answer to a request does say which it is, so `route` judges the answers for the page
-/// itself, after any redirects, and nothing of another site is shown.
+/// itself, after any redirects, and nothing of another site is shown. Another program's
+/// links never get an answer, so those are refused when they are asked for.
 pub fn build_web_view(
     builder: WebViewBuilder<'_>,
     window: &Window,
@@ -140,6 +141,17 @@ pub fn build_web_view(
     let container = window.default_vbox().expect("a tao window has a box");
     let web_view = builder.build_gtk(container)?;
     web_view.webview().connect_decide_policy(move |_, decision, kind| {
+        if kind == PolicyDecisionType::NavigationAction {
+            let asked = decision
+                .downcast_ref::<NavigationPolicyDecision>()
+                .and_then(|d| d.navigation_action())
+                .and_then(|a| a.clone().request())
+                .and_then(|r| r.uri());
+            if asked.is_some_and(|address| !policy::is_web(&address)) {
+                decision.ignore();
+                return true;
+            }
+        }
         if kind != PolicyDecisionType::Response {
             return false;
         }
