@@ -1114,13 +1114,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_QA_DRAG => {
-            let (from, to) = (w.0, l.0 as usize);
-            if let (Some(f), Some(t)) = (app.items.get(from).and_then(|i| i.pin), app.items.get(to).and_then(|i| i.pin)) {
-                app.drag = Some(f);
-                app.move_pin(f, t);
-                app.drag = None;
-                app.save_pins();
-            }
+            app.move_item(w.0, l.0 as usize);
+            app.save_pins();
             Some(LRESULT(0))
         }
         WM_QA_POPUP => {
@@ -1199,16 +1194,16 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 && pb == i
                 && app.drag.is_none()
                 && (x - px).abs() as f32 > 6.0 * s
-                && let Some(p) = app.items.get(n).and_then(|it| it.pin)
+                && n < app.items.len()
             {
-                app.drag = Some(p);
+                app.drag = Some(n);
                 app.hide_popup();
             }
             if let Some(d) = app.drag {
-                if let Some(to) = app.pin_slot_at(i, x as f32)
+                if let Some(to) = app.drag_slot_at(i, x as f32)
                     && to != d
                 {
-                    app.move_pin(d, to);
+                    app.move_item(d, to);
                     app.drag = Some(to);
                 }
                 app.dirty_bars();
@@ -1260,8 +1255,10 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 let _ = ReleaseCapture();
             }
             let pressed = app.press.take();
-            if app.drag.take().is_some() {
-                app.save_pins();
+            if let Some(d) = app.drag.take() {
+                if app.items.get(d).is_some_and(|it| it.pin.is_some()) {
+                    app.save_pins();
+                }
                 app.dirty_bars();
                 return Some(LRESULT(0));
             }
@@ -1924,6 +1921,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         hover: None,
         press: None,
         drag: None,
+        loose: Vec::new(),
         menu: Vec::new(),
         menu_on: None,
         last_active: Default::default(),

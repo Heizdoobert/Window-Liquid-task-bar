@@ -15,6 +15,27 @@ pub fn follow<K: PartialEq>(old: &[K], new: &[K], i: usize) -> Option<usize> {
     new.iter().position(|k| k == key)
 }
 
+/// Moves `from` to where `to` is in `order`, the order running apps were dragged into. `shown`
+/// is what the dock shows now, in order: apps not dragged before join `order` first. Apps
+/// closed since keep their places for when they open again.
+pub fn reorder(order: &mut Vec<String>, shown: &[String], from: &str, to: &str) {
+    for k in shown {
+        if !order.contains(k) {
+            order.push(k.clone());
+        }
+    }
+    let at = |k: &str| order.iter().position(|o| o == k);
+    if let (Some(f), Some(t)) = (at(from), at(to)) {
+        let k = order.remove(f);
+        order.insert(t, k);
+    }
+}
+
+/// Where `key` comes in `order`; one never dragged comes after all that were.
+pub fn place(order: &[String], key: &str) -> usize {
+    order.iter().position(|o| o == key).unwrap_or(usize::MAX)
+}
+
 /// The drive or network share a path is on: `D:\`, `\\server\share\`.
 fn root(path: &str) -> Option<String> {
     if let Some(unc) = path.strip_prefix(r"\\") {
@@ -53,6 +74,29 @@ mod tests {
         assert_eq!(follow(&old, &["a", "c"], 1), None, "not the app now in its place");
         assert_eq!(follow(&old, &["a"], 7), None);
         assert_eq!(follow(&["a", "a"], &["a", "a"], 1), Some(1), "twins keep their places");
+    }
+
+    #[test]
+    fn dragged_apps_keep_their_order() {
+        let keys = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        let mut order = Vec::new();
+        let sorted = |order: &[String], now: &str| {
+            let mut v = keys(now);
+            v.sort_by_key(|k| place(order, k));
+            v.concat()
+        };
+        assert_eq!(sorted(&order, "abc"), "abc", "nothing dragged");
+        reorder(&mut order, &keys("abc"), "c", "a");
+        assert_eq!(sorted(&order, "abc"), "cab");
+        reorder(&mut order, &keys("cab"), "c", "b");
+        assert_eq!(sorted(&order, "abc"), "abc", "to the right");
+        reorder(&mut order, &keys("abc"), "c", "a");
+        assert_eq!(sorted(&order, "abde"), "abde", "new apps go last, as they opened");
+        assert_eq!(sorted(&order, "abdec"), "cabde", "one opened again takes its place back");
+        reorder(&mut order, &keys("abde"), "e", "a");
+        assert_eq!(sorted(&order, "abde"), "eabd");
+        reorder(&mut order, &keys("abde"), "e", "zz");
+        assert_eq!(sorted(&order, "abde"), "eabd", "nowhere to go");
     }
 
     #[test]

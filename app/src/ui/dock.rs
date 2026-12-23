@@ -177,6 +177,8 @@ impl App {
                 }
             }
         }
+        // Running apps in the order they were dragged into, the others after, as they opened.
+        items[self.pins.len()..].sort_by_key(|it| logic::place(&self.loose, &it.key));
         for it in &items {
             self.want_icon(it);
         }
@@ -714,32 +716,34 @@ impl App {
         self.dirty_bars();
     }
 
-    /// Moves a pinned button (dragging).
-    pub fn move_pin(&mut self, from: usize, to: usize) {
-        if from >= self.pins.len() || to >= self.pins.len() || from == to {
-            return;
+    /// Moves a button to another's place (dragging): a pinned one among the pins, a running
+    /// unpinned one among those.
+    pub fn move_item(&mut self, from: usize, to: usize) {
+        let (Some(f), Some(t)) = (self.items.get(from), self.items.get(to)) else { return };
+        match (f.pin, t.pin) {
+            (Some(f), Some(t)) if f != t => {
+                let p = self.pins.remove(f);
+                self.pins.insert(t, p);
+            }
+            (None, None) if from != to => {
+                let shown: Vec<String> = self.items.iter().filter(|it| it.pin.is_none()).map(|it| it.key.clone()).collect();
+                logic::reorder(&mut self.loose, &shown, &f.key, &t.key);
+            }
+            _ => return,
         }
-        let p = self.pins.remove(from);
-        self.pins.insert(to, p);
         self.rebuild();
         self.dirty_bars();
     }
 
-    /// The pinned button under a point of the dock while dragging (the nearest one).
-    pub fn pin_slot_at(&self, bar: usize, x: f32) -> Option<usize> {
-        let b = self.bars.get(bar)?;
-        let mut best: Option<(f32, usize)> = None;
-        for (s, r) in &b.hits {
-            if let Spot::Item(i) = s
-                && let Some(p) = self.items.get(*i).and_then(|it| it.pin)
-            {
-                let d = (r.x + r.w / 2.0 - x).abs();
-                if best.is_none_or(|(bd, _)| d < bd) {
-                    best = Some((d, p));
-                }
-            }
-        }
-        best.map(|(_, p)| p)
+    /// The button nearest a point of the dock that a dragged one can take the place of: pinned
+    /// for a pinned one, running for a running one.
+    pub fn drag_slot_at(&self, bar: usize, x: f32) -> Option<usize> {
+        let pinned = self.items.get(self.drag?)?.pin.is_some();
+        let slots = self.bars.get(bar)?.hits.iter().filter_map(|(s, r)| match s {
+            Spot::Item(i) if self.items.get(*i).is_some_and(|it| it.pin.is_some() == pinned) => Some((*i, (r.x + r.w / 2.0 - x).abs())),
+            _ => None,
+        });
+        slots.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
     }
 
     pub fn close_item(&mut self, i: usize) {

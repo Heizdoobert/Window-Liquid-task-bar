@@ -78,8 +78,11 @@ pub struct App {
     pub hover: Option<(usize, Spot)>,
     /// A press on a dock button, waiting to become a click or a drag: (dock, spot, x).
     pub press: Option<(usize, Spot, i32)>,
-    /// A pinned button being dragged: its pin index.
+    /// The button being dragged. (Pinned buttons come first, so a pinned one's index is also
+    /// its pin's.)
     pub drag: Option<usize>,
+    /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
+    pub loose: Vec<String>,
     pub menu: Vec<MenuLine>,
     pub menu_on: Option<MenuOn>,
     /// When each window was last in front (cycling through an app's windows).
