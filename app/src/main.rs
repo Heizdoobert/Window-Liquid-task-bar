@@ -27,6 +27,7 @@ mod startwatch;
 mod status;
 mod store;
 mod taskbar;
+mod taskgroup;
 mod tasks;
 mod tray;
 mod traydata;
