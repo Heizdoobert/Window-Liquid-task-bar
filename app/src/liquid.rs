@@ -234,8 +234,6 @@ fn paint_wallpaper(path: &str, fit: Fit, screen: &Screen, y0: usize, out: &mut [
 
 /// A pane of glass inside its window, in window pixels. `radius` 0 is a docked bar: it spans
 /// the screen and only its top edge is glass.
-///
-/// `swell` and `at` are not drawn: they go once `view.rs` and `main.rs` stop setting them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub x: f32,
@@ -243,14 +241,12 @@ pub struct Shape {
     pub w: f32,
     pub h: f32,
     pub radius: f32,
-    pub swell: f32,
-    pub at: f32,
 }
 
 impl Shape {
     /// A `w` x `h` pane `room` pixels below its window's top.
     pub fn new(room: f32, w: f32, h: f32, radius: f32, _s: f32, _bold: bool) -> Shape {
-        Shape { x: 0.0, y: room, w, h, radius, swell: 0.0, at: 0.0 }
+        Shape { x: 0.0, y: room, w, h, radius }
     }
 
     /// The outline, as points around it, for the mask that cuts the glass.
@@ -286,11 +282,6 @@ pub type Maps = (Vec<u8>, Vec<u8>);
 pub fn glass_maps(ww: usize, wh: usize, shape: &Shape, s: f32, _scale: f32) -> Maps {
     let (pane, style) = (shape.pane(ww, wh, s), style());
     (bend_map(&pane, &style.theme.glass), light(&pane, &style.theme.glass, style.palette(), false))
-}
-
-/// The maps no longer follow the pointer: the pictures at rest. Goes with `Shape::swell`.
-pub fn swell_maps(_ww: usize, _wh: usize, _shape: &Shape, _s: f32, _scale: f32, rest: &Maps) -> Maps {
-    rest.clone()
 }
 
 /// The displacement effect's scale at `s` pixels per DIP.

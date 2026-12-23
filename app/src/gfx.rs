@@ -273,37 +273,6 @@ impl Devices {
     }
 }
 
-/// The old glass's look. Not read: the theme decides (`liquid::style`). It goes once `view.rs`
-/// stops passing it.
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug)]
-pub struct Look {
-    /// Blur (standard deviation, pixels).
-    pub blur: f32,
-    pub saturation: f32,
-    /// How much of the colour is kept (the rest goes to dark), and a lift toward white.
-    pub keep: f32,
-    pub lift: f32,
-    /// The displacement map's scale (pixels per full step), and how differently red and blue
-    /// bend from green (0.1 = 10 %).
-    pub scale: f32,
-    pub fringe: f32,
-}
-
-/// Not drawn, and goes with `Look`.
-/// The glass thickened under the pointer: where (window pixels), how wide, how much larger
-/// it shows what is behind, and how far it is shown (0..1).
-#[allow(dead_code)]
-#[derive(Clone, Copy, Debug)]
-pub struct Warp {
-    pub x: f32,
-    pub y: f32,
-    pub rx: f32,
-    pub ry: f32,
-    pub mag: f32,
-    pub on: f32,
-}
-
 /// One pane's effect graph:
 ///
 /// ```text
@@ -1132,8 +1101,7 @@ impl Gfx {
     /// `light_key` (see `liquid::glass_maps`). Everything else comes from the theme.
     ///
     /// (`x`, `y`): the window's corner in the band.
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_glass(&mut self, b: &Behind, x: f32, y: f32, outline: &[(f32, f32)], _look: &Look, map_key: &str, light_key: &str, _warp: Option<Warp>) -> Result<()> {
+    pub fn draw_glass(&mut self, b: &Behind, x: f32, y: f32, outline: &[(f32, f32)], map_key: &str, light_key: &str) -> Result<()> {
         let (Some(map), Some(light)) = (self.raw.get(map_key), self.raw.get(light_key)) else { return Ok(()) };
         if outline.len() < 3 {
             return Ok(());

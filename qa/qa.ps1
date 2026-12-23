@@ -297,42 +297,6 @@ $s = State
 Mark; Main-Post $M.Click $Spot.Sofa $Press.Left
 Check 'D11 the Sofa button opens Sofa' ($s.sofa.shown -and (Logged 'action launch.*Sofa\.exe'))
 
-# The pointer's weight on the glass: the dock's top edge swells up under the pointer; moving
-# on, the swell lags behind (a spring) and settles under it; pressing pushes it in; it goes
-# when the pointer leaves.
-if ($env:GLASSBAR_MEDIA) {
-  # qa\media.ps1: frames of the swell following the pointer along the dock, and a press.
-  $demo = Join-Path $Out 'demo'
-  Remove-Item $demo -Recurse -Force -ErrorAction SilentlyContinue
-  New-Item -ItemType Directory $demo | Out-Null
-  $count = @((State).items).Count
-  $f = 0
-  $steps = @(0) + (1..([math]::Min($count, 6) - 1)) + @(([math]::Min($count, 6) - 2)..0)
-  foreach ($n in $steps) {
-    Main-Post $M.Hover $n 0 0
-    for ($k = 0; $k -lt 6; $k++) { Shot $script:bar ('{0:D3}' -f $f) 30 $demo; $f++ }
-  }
-  Main-Post $M.Point 1 0 0
-  for ($k = 0; $k -lt 10; $k++) { Shot $script:bar ('{0:D3}' -f $f) 30 $demo; $f++ }
-  Main-Post $M.Point 0 0 0
-  for ($k = 0; $k -lt 12; $k++) { Shot $script:bar ('{0:D3}' -f $f) 30 $demo; $f++ }
-}
-Main-Post $M.Hover 0 0 900
-$s0 = State
-Check 'D12 the glass swells under the pointer' ($s0.weight.on -eq 1 -and $s0.weight.swell -gt 4 -and $s0.weight.room -gt $s0.weight.swell) ($s0.weight | ConvertTo-Json -Compress)
-Main-Post $M.Hover 1 0 70
-$s1 = State
-Start-Sleep -Milliseconds 900
-$s2 = State
-Check 'D13 moving on, the swell lags behind like liquid' ($s1.weight.x -gt $s0.weight.x -and $s1.weight.x -lt $s2.weight.x - 10) ("from $($s0.weight.x) px: $($s1.weight.x) px after 70 ms, then $($s2.weight.x) px")
-Check 'D14 and settles under the pointer' ($s2.weight.x -gt $s0.weight.x + 40 -and [math]::Abs($s2.weight.swell - $s0.weight.swell) -le 1) ($s2.weight | ConvertTo-Json -Compress)
-Main-Post $M.Point 1 0 900
-$s = State
-Check 'D15 pressing pushes the glass in' ($s.weight.swell -lt 0) ($s.weight | ConvertTo-Json -Compress)
-Main-Post $M.Point 0 0 100
-Main-Post $M.Hover 9999 0 900
-$s = State
-Check 'D16 it goes when the pointer leaves' ($s.weight.on -eq 0 -and $s.weight.swell -eq 0) ($s.weight | ConvertTo-Json -Compress)
 # Previews: hover, then close one window from its preview.
 Main-Post $M.Hover $ni 0 600
 $s = State

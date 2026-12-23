@@ -43,8 +43,8 @@ const ACCENT_ENABLE_ACRYLICBLURBEHIND: u32 = 4;
 
 /// Blurs what is behind `hwnd` with the theme's tint (opaque in solid mode and high contrast),
 /// and rounds its corners. Again after the look changed. `small` asks for the smaller corner
-/// radius (menus, tooltips). The second argument is not read and goes with `view::TINT`.
-pub fn make_glass(hwnd: HWND, _argb: u32, small: bool) {
+/// radius (menus, tooltips).
+pub fn make_glass(hwnd: HWND, small: bool) {
     let style = crate::liquid::style();
     let tint = style.palette().tint;
     let opacity = if style.mode == GlassMode::Solid { 1.0 } else { tint.opacity };

@@ -322,7 +322,6 @@ fn restyle(app: &mut App) {
         b.backdrop = None;
         b.glass_at = (0, 0, 0, 0);
         b.maps_for = None;
-        b.rest_maps = None;
     }
     for key in ["bend:launcher", "light:launcher", "bend:popup", "light:popup"] {
         app.gfx.drop_raw(key);
@@ -392,7 +391,6 @@ fn draw_all(app: &mut App) {
             app.bars[i].dirty = false;
         }
         let (w, h) = (app.bars[i].w as u32, (app.bars[i].h + app.bars[i].room) as u32);
-        view::step_weight(app, i);
         make_liquid(app, i);
         if app.bars[i].surface.is_none() {
             app.bars[i].surface = drawn(app.gfx.surface(app.bars[i].hwnd, w, h));
@@ -632,17 +630,12 @@ fn make_liquid(app: &mut App, i: usize) {
     open_behind(app, i);
     if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
         let shape = view::dock_shape(&app.bars[i]);
-        let rest = liquid::Shape { swell: 0.0, at: 0.0, ..shape };
         let b = &mut app.bars[i];
         if b.maps_for != Some(shape) || !app.gfx.has_raw(&format!("light:{i}")) {
             b.maps_for = Some(shape);
             let s = b.screen.scale;
             let (w, h) = (b.w.max(1) as usize, (b.h + b.room).max(1) as usize);
-            if b.rest_maps.as_ref().is_none_or(|(r, _)| *r != rest) {
-                b.rest_maps = Some((rest, liquid::glass_maps(w, h, &rest, s, liquid::bend_scale(s))));
-            }
-            let Some((_, at_rest)) = &b.rest_maps else { return };
-            let (bend, light) = liquid::swell_maps(w, h, &shape, s, liquid::bend_scale(s), at_rest);
+            let (bend, light) = liquid::glass_maps(w, h, &shape, s, liquid::bend_scale(s));
             app.gfx.put_raw(&format!("light:{i}"), w as u32, h as u32, &light);
             app.gfx.put_raw(&format!("bend:{i}"), w as u32, h as u32, &bend);
         }
@@ -777,7 +770,7 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, glass_seen: false, room });
         if appbar_on {
             reserve(app, app.bars.len() - 1, true);
         }
@@ -810,8 +803,6 @@ fn rescale_bar(app: &mut App, i: usize) {
     b.behind = None;
     b.behind_tried = -1e9;
     b.maps_for = None;
-    b.rest_maps = None;
-    b.pointer = None;
     // No size: the next draw lays the dock out and places it.
     (b.w, b.h) = (0, 0);
     b.dirty = true;
@@ -1377,18 +1368,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             if let Some(spot) = Spot::from_code(w.0, &app.tray) {
                 app.hover = Some((0, spot));
                 app.hover_popup(0, spot);
-                // The pointer's weight sits on the middle of the spot (window pixels).
-                if let Some(b) = app.bars.first_mut()
-                    && let Some((_, r)) = b.hits.iter().find(|(s, _)| *s == spot)
-                {
-                    b.pointer = Some((r.x + r.w / 2.0, b.room as f32 + r.y + r.h / 2.0));
-                }
             } else {
                 app.hover = None;
                 app.hide_popup();
-                if let Some(b) = app.bars.first_mut() {
-                    b.pointer = None;
-                }
             }
             app.dirty_bars();
             Some(LRESULT(0))
@@ -1475,10 +1457,6 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
         WM_MOUSEMOVE => {
             track_leave(hwnd);
             let spot = app.spot_at(i, x as f32, y as f32);
-            // The pointer weighs on the glass wherever it is on the dock.
-            let b = &mut app.bars[i];
-            b.pointer = (y >= b.room).then_some((x.clamp(0, b.w) as f32, y.min(b.room + b.h) as f32));
-            b.dirty = true;
             if let Some((pb, Spot::Item(n), px)) = app.press
                 && pb == i
                 && app.drag.is_none()
@@ -1528,8 +1506,6 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             if on.is_ok_and(|h| h != hwnd && (h == app.bars[i].hwnd || Some(h) == app.bars[i].edge)) {
                 return Some(LRESULT(0));
             }
-            app.bars[i].pointer = None;
-            app.bars[i].dirty = true;
             if app.press.is_none() {
                 app.hover = None;
                 kill_timer(app.main, T_HOVER);

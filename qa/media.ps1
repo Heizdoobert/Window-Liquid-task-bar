@@ -1,12 +1,9 @@
 <#
   README pictures: runs the QA build over a backdrop drawn here (not this PC's wallpaper, and
   with only Windows' built-in apps listed), then places each shot where it was on the screen,
-  over the backdrop, and writes docs\screenshots\*.jpg and docs\demo.webp (the swell following
-  the pointer along the dock, and a press).
+  over the backdrop, and writes docs\screenshots\*.jpg.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File qa\media.ps1
-
-  Needs ffmpeg on PATH for the animation.
 #>
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
@@ -55,9 +52,8 @@ Write-Host "backdrop $W x $H"
 
 # ---------------------------------------------------------------- the QA run over it
 $env:GLASSBAR_WALLPAPER = $backdrop
-$env:GLASSBAR_MEDIA = '1'
 & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'qa.ps1') | Select-String 'passed|FAIL' | ForEach-Object { Write-Host $_ }
-Remove-Item Env:GLASSBAR_WALLPAPER, Env:GLASSBAR_MEDIA
+Remove-Item Env:GLASSBAR_WALLPAPER
 
 # ---------------------------------------------------------------- placing shots on it
 $back = [System.Drawing.Bitmap]::FromFile($backdrop)
@@ -124,27 +120,4 @@ Scene 'network' @('network')
 Scene 'menu' @('menu')
 Scene 'controller' @() 'dock-controller' -minWidth 1100
 
-# ---------------------------------------------------------------- the animation
-$demo = Join-Path $Shots 'demo'
-$frames = Join-Path $Media 'frames'
-Remove-Item $frames -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory $frames | Out-Null
-$list = Get-ChildItem $demo -Filter *.png | Sort-Object Name
-if ($list.Count -gt 0) {
-  $r0 = Rect-Of $list[0].FullName
-  $crop = New-Object System.Drawing.Rectangle ($r0.X - 120), ($r0.Y - 90), ($r0.Width + 240), ($r0.Height + 150)
-  $n = 0
-  foreach ($f in $list) {
-    $bmp = New-Object System.Drawing.Bitmap $crop.Width, $crop.Height
-    $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.DrawImage($back, (New-Object System.Drawing.Rectangle 0, 0, $crop.Width, $crop.Height), $crop, [System.Drawing.GraphicsUnit]::Pixel)
-    $g.TranslateTransform(-$crop.X, -$crop.Y)
-    Place $g $f.FullName $true | Out-Null
-    $g.Dispose()
-    $bmp.Save((Join-Path $frames ('{0:D3}.png' -f $n)), [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose(); $n++
-  }
-  $webp = Join-Path $Docs 'demo.webp'
-  & ffmpeg -y -loglevel error -framerate 25 -i (Join-Path $frames '%03d.png') -vf "scale=iw*min(1\,1200/iw):-2:flags=lanczos" -c:v libwebp_anim -lossless 0 -q:v 82 -loop 0 $webp
-  Write-Host "docs\demo.webp from $n frames"
-}
 $back.Dispose()

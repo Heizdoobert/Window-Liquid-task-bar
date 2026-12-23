@@ -128,24 +128,11 @@ pub struct Bar {
     pub behind: Option<crate::gfx::Behind>,
     pub behind_tried: f64,
     pub maps_for: Option<crate::liquid::Shape>,
-    /// The maps of the pane at rest, kept so a swell only redoes the columns it reaches.
-    pub rest_maps: Option<(crate::liquid::Shape, crate::liquid::Maps)>,
     /// Whether the live glass has had a picture yet (logged once).
     pub glass_seen: bool,
-    /// The room above the pane (pixels) the liquid swells into: the window is that much taller
+    /// The room above the pane (pixels) kept for its shadow: the window is that much taller
     /// than the dock, which sits at its bottom.
     pub room: i32,
-    /// The pointer's weight on the glass: where the pointer is (window pixels, None when off the
-    /// dock); where the thick spot under it has got to and how fast it moves (a spring: it lags,
-    /// and wobbles when the pointer stops); how high the top edge swells (a spring too); how far
-    /// it is all shown (0..1); and when it last moved.
-    pub pointer: Option<(f32, f32)>,
-    pub warp_at: (f32, f32),
-    pub warp_v: (f32, f32),
-    pub swell: f32,
-    pub swell_v: f32,
-    pub weight_on: f32,
-    pub weight_t: f64,
 }
 
 /// A dock button: a pinned app, an open app, or both.
@@ -491,11 +478,7 @@ impl App {
             }
             let b = &mut self.bars[i];
             b.behind_tried = -1e9;
-            b.rest_maps = None;
             b.maps_for = None;
-            b.pointer = None;
-            // At rest: hidden docks are not animated, and it must not come back half swollen.
-            (b.weight_on, b.swell, b.swell_v, b.warp_v) = (0.0, 0.0, 0.0, (0.0, 0.0));
         }
         if !visible {
             // Down: the strip at the bottom edge brings it out again (it was hidden while up).

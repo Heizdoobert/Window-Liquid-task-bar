@@ -36,7 +36,7 @@ pub use popup::*;
 
 /// Measures (the dock's own: `layout::Metrics`) in device-independent pixels (scaled by each screen's DPI).
 pub mod size {
-    /// The room above the dock for its shadow, which its glass swells into under the pointer.
+    /// The room above the dock for its shadow.
     pub const ROOM: f32 = 20.0;
     pub const LAUNCHER_W: f32 = 620.0;
     pub const LAUNCHER_H: f32 = 600.0;
@@ -283,7 +283,6 @@ impl App {
             "menu": menu,
             "bars": self.bars.len(),
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
-            "weight": self.bars.first().map(|b| json!({ "on": (b.weight_on * 100.0).round() / 100.0, "x": b.warp_at.0.round(), "swell": (b.swell * 10.0).round() / 10.0, "room": b.room })),
             "frames": self.frames,
             "pad": self.pad.map(|s| s.code(&self.tray)),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),

@@ -4,7 +4,6 @@
 
 use crate::draw::{Align, Color, Fit, Rect};
 use crate::glass;
-use crate::gfx::{Look, Warp};
 use crate::icons::icon;
 use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, Metrics, Progress, Target};
 use crate::status::Net;
@@ -21,9 +20,6 @@ use windows::Win32::Graphics::Dwm::*;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "monitor", "toggles", "dock", "quit", "file"];
 
-/// The glass tint behind every window (ARGB): dark and light enough for the blurred desktop
-/// to show through.
-pub const TINT: u32 = 0x78_18_18_1C;
 /// Corner radii (device-independent pixels): the dock, the large panels, the small pop-ups.
 /// The panels' corners are DWM's (8 px at 96 dpi), so the drawn rim follows them.
 pub const DOCK_R: f32 = Metrics::STANDARD.radius;
@@ -338,68 +334,10 @@ pub fn more_menu(app: &mut App, i: usize) -> (Vec<MenuLine>, Vec<Pick>) {
     (lines, picks)
 }
 
-/// How high the dock's top edge swells under the pointer (device-independent pixels).
-const SWELL: f32 = 9.0;
-
-/// The dock's liquid shape now: at rest, or swollen up where the pointer's weight is.
+/// The dock's liquid shape, at the bottom of its window.
 pub fn dock_shape(b: &crate::ui::Bar) -> crate::liquid::Shape {
     let s = b.screen.scale;
-    let mut shape = crate::liquid::Shape::new(b.room as f32, b.w as f32, b.h as f32, DOCK_R * s, s, true);
-    // In half pixels and whole columns: the maps are made again only when the swell moved.
-    shape.swell = (b.swell * 2.0).round() / 2.0;
-    shape.at = b.warp_at.0.round();
-    shape
-}
-
-/// Moves the pointer's weight on dock `i` one step: the thick spot follows the pointer on a
-/// spring (it lags, overshoots and wobbles when the pointer stops), the top edge swells up over
-/// it (more while it moves fast, pushed in while a button is held), and it all fades in and out.
-/// Sets `app.animating` while anything still moves.
-pub fn step_weight(app: &mut App, i: usize) {
-    let pressed = app.press.is_some_and(|(b, _, _)| b == i);
-    let t = crate::now();
-    let b = &mut app.bars[i];
-    let s = b.screen.scale;
-    // After a rest, the first step is one frame long, not the whole rest.
-    let dt = if t - b.weight_t > 100.0 { 16.0 } else { (t - b.weight_t).max(0.0) as f32 };
-    b.weight_t = t;
-    if let Some(p) = b.pointer
-        && b.weight_on <= 0.01
-    {
-        b.warp_at = p;
-        b.warp_v = (0.0, 0.0);
-    }
-    let goal = b.pointer.unwrap_or(b.warp_at);
-    let rest = match b.pointer {
-        Some(_) if pressed => -3.0 * s,
-        Some(_) => SWELL * s,
-        None => 0.0,
-    };
-    // Springs, stepped in 4 ms slices (stiffness and damping per ms).
-    let mut left = dt;
-    while left > 0.0 {
-        let d = left.min(4.0);
-        left -= d;
-        b.warp_v.0 += (0.00035 * (goal.0 - b.warp_at.0) - 0.026 * b.warp_v.0) * d;
-        b.warp_v.1 += (0.00035 * (goal.1 - b.warp_at.1) - 0.026 * b.warp_v.1) * d;
-        b.warp_at.0 += b.warp_v.0 * d;
-        b.warp_at.1 += b.warp_v.1 * d;
-        // Dragged fast, the liquid heaps up higher behind the pointer.
-        let heap = if b.pointer.is_some() && !pressed { (b.warp_v.0.abs() * 6.0 * s).min(7.0 * s) } else { 0.0 };
-        b.swell_v += (0.0009 * (rest + heap - b.swell) - 0.02 * b.swell_v) * d;
-        b.swell += b.swell_v * d;
-    }
-    let on = if b.pointer.is_some() { 1.0 } else { 0.0 };
-    b.weight_on += (on - b.weight_on) * (1.0 - (-dt / 90.0).exp());
-    let still = (goal.0 - b.warp_at.0).abs() < 0.3 && (goal.1 - b.warp_at.1).abs() < 0.3 && b.warp_v.0.abs() + b.warp_v.1.abs() < 0.003;
-    let settled = (b.swell - rest).abs() < 0.05 && b.swell_v.abs() < 0.001;
-    if (b.weight_on - on).abs() < 0.01 && still && settled {
-        b.weight_on = on;
-        b.swell = rest;
-        b.swell_v = 0.0;
-    } else {
-        app.animating = true;
-    }
+    crate::liquid::Shape::new(b.room as f32, b.w as f32, b.h as f32, DOCK_R * s, s, true)
 }
 
 pub fn draw_bar(app: &mut App, i: usize) {
@@ -412,10 +350,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         Some(live) => {
             let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - b.room - live.band.top) as f32);
             let outline = dock_shape(b).outline();
-            let look = Look { blur: 2.5 * s, saturation: 1.7, keep: 0.74, lift: 0.04, scale: crate::liquid::bend_scale(s), fringe: 0.16 };
-            let pressed = app.press.is_some_and(|(p, _, _)| p == i);
-            let warp = Warp { x: b.warp_at.0.clamp(DOCK_R * s, (w - DOCK_R * s).max(DOCK_R * s)), y: room + h * 0.5, rx: 54.0 * s, ry: h * 0.7, mag: if pressed { 1.34 } else { 1.22 }, on: b.weight_on };
-            if let Err(e) = app.gfx.draw_glass(live, x, y, &outline, &look, &format!("bend:{i}"), &format!("light:{i}"), Some(warp)) {
+            if let Err(e) = app.gfx.draw_glass(live, x, y, &outline, &format!("bend:{i}"), &format!("light:{i}")) {
                 crate::log(&format!("live glass draw: {e}"));
             }
         }
@@ -428,7 +363,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let round = (m.radius - m.gap).max(6.0) * s;
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     for p in &l.places {
-        // The buttons sit in the dock, below the room its glass swells into.
+        // The buttons sit in the dock, below the room kept for its shadow.
         let r = Rect::new(p.rect.x, p.rect.y + room, p.rect.w, p.rect.h);
         let spot = spot_of(p.target);
         let active = match p.target {
@@ -652,7 +587,7 @@ pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f
 }
 
 /// The launcher's or a pop-up's liquid glass, from the live picture behind the dock on its
-/// screen: the same glass as the dock's, frostier so text on it reads. `at`: the window on the
+/// screen: the same glass as the dock's. `at`: the window on the
 /// screen (x, y, w, h). False while there is no picture of what is behind it yet (the system's
 /// blur under the window shows meanwhile).
 fn panel_glass(app: &mut App, key: &str, at: (i32, i32, i32, i32), radius: f32, s: f32) -> bool {
@@ -675,9 +610,8 @@ fn panel_glass(app: &mut App, key: &str, at: (i32, i32, i32, i32), radius: f32, 
         app.gfx.put_raw(&bend, w as u32, h as u32, &bm);
         app.gfx.put_raw(&light, w as u32, h as u32, &lm);
     }
-    let look = Look { blur: 9.0 * s, saturation: 1.5, keep: 0.52, lift: 0.03, scale: crate::liquid::bend_scale(s), fringe: 0.12 };
     let Some(live) = app.bars[i].behind.as_ref() else { return false };
-    match app.gfx.draw_glass(live, (x - band.left) as f32, (y - band.top) as f32, &shape.outline(), &look, &bend, &light, None) {
+    match app.gfx.draw_glass(live, (x - band.left) as f32, (y - band.top) as f32, &shape.outline(), &bend, &light) {
         Ok(()) => true,
         Err(e) => {
             crate::log(&format!("panel glass draw: {e}"));
@@ -1151,5 +1085,5 @@ fn place_thumbnails(p: &mut Popup, places: &[(isize, Rect)]) {
 
 /// Makes a window glass (dock, launcher, pop-up).
 pub fn glass(hwnd: HWND, small: bool) {
-    glass::make_glass(hwnd, TINT, small);
+    glass::make_glass(hwnd, small);
 }
