@@ -39,7 +39,7 @@ automated checks in QA mode, which uses made-up windows and leaves the taskbar a
 | --- | --- |
 | `qa\qa.ps1` on Windows 11, QA mode | 91 of 92 checks passed, 4 focus checks skipped. The failed check counts threads: 11, limit 10 |
 | Cross-build from Linux for `x86_64-pc-windows-gnu` | The merged code builds; Clippy passes |
-| Logic that needs no Windows (layout, glass maths, search and others) | Unit tests pass on Linux. Tests that need Windows only compile |
+| Logic that needs no Windows (layout, glass maths, search and others) | Unit tests pass on Linux and on Windows 11, where the tests that need Windows also run |
 | Original Glassbar tests under Wine 10 | Passed, with some tests ignored |
 | Original Glassbar app under Wine 10 | Hid the test taskbar, showed no bar of its own, and ended early |
 | This app under Wine 10, all parts merged | Gave the test taskbar back after a failed start, a killed process and `--restore`. It cannot draw: Wine 10 lacks `DCompositionCreateDevice` |
