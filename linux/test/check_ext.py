@@ -294,6 +294,14 @@ try:
         wait(lambda: chip())
         notch(label, 'DOWN', expected)
         player.close()
+    # Every Chromium-based browser takes this bus name: it must not reach another browser.
+    streams.append(subprocess.Popen(['pacat', '--client-name=Chromium', '/dev/zero']))
+    wait(lambda: 'Chromium' in inputs())
+    set_input('Chromium', 50)
+    player = Player('chromium.instance1', 'Google Chrome')
+    wait(lambda: chip() == 'Song Google Chrome - Artist Google Chrome')
+    notch('chrome-bus-name-leaves-chromium-alone', 'DOWN', {})
+    player.close()
     lines = [line for line in log_text().splitlines() if 'Liquid dock:' in line]
     point('mismatch-logged', any('no stream matches' in line for line in lines)
           and any('different apps' in line for line in lines), ' / '.join(sorted(set(lines))))

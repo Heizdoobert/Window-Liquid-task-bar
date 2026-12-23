@@ -208,10 +208,13 @@ export default class LiquidDockExtension extends Extension {
 
         const lower = text => text?.toLowerCase() ?? '';
         const entry = lower(player._mprisProxy.DesktopEntry);
-        const bus = lower(player._busName.slice(MPRIS_PREFIX.length).replace(/\.instance.*$/, ''));
+        const identity = lower(player._mprisProxy.Identity);
+        // Chrome, Chromium and programs that embed them all take the bus name "chromium",
+        // so it names the app only when the player says nothing else about itself.
+        const bus = entry || identity ? ''
+            : lower(player._busName.slice(MPRIS_PREFIX.length).replace(/\.instance.*$/, ''));
         const ids = [entry, bus].filter(text => text);
-        const names = [lower(player._mprisProxy.Identity), lower(player.app?.get_name()), ...ids]
-            .filter(text => text);
+        const names = [identity, lower(player.app?.get_name()), ...ids].filter(text => text);
 
         const streams = this._mixer.get_sink_inputs().filter(
             s => names.includes(lower(s.name)) || ids.includes(lower(s.application_id)));
