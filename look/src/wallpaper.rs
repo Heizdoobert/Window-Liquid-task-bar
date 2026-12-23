@@ -73,6 +73,19 @@ impl Backdrop {
         }
     }
 
+    /// The band without its picture, for solid glass, which does not show it.
+    pub fn unread(x: i32, y: i32, w: usize, h: usize) -> Self {
+        let (rim, core) = (Vec::new(), Vec::new());
+        Self {
+            x,
+            y,
+            w,
+            h,
+            rim,
+            core,
+        }
+    }
+
     /// Bilinear sample at desktop point (`x`, `y`): B, G, R from 0 to 255.
     fn sample(&self, px: &[u8], x: f32, y: f32) -> [f32; 3] {
         let fx = (x - self.x as f32 - 0.5).clamp(0.0, (self.w - 1) as f32);
@@ -95,7 +108,7 @@ pub fn compose(backdrop: &Backdrop, at: (i32, i32), pane: &Pane, style: &Style) 
     let glass = &style.theme.glass;
     let solid = style.mode == GlassMode::Solid;
     let mut out = light(pane, glass, style.palette(), solid);
-    if solid || backdrop.w == 0 || backdrop.h == 0 {
+    if solid || backdrop.rim.is_empty() {
         return out;
     }
     let map = bend_map(pane, glass);
@@ -235,5 +248,9 @@ mod tests {
         let solid = compose(&b, (20, top as i32), &pane, &style(GlassMode::Solid));
         let t = s.palette().tint.color;
         assert_eq!(&solid[(24 * 160 + 80) * 4..][..4], [t.b, t.g, t.r, 255]);
+        let unread = Backdrop::unread(0, 0, w, h);
+        assert_eq!(compose(&unread, (20, 40), &pane, &style(GlassMode::Solid)), solid);
+        // Kept by mistake after the mode changed: no backdrop, but no crash.
+        compose(&unread, (20, 40), &pane, &s);
     }
 }

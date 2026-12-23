@@ -8,7 +8,7 @@
 use crate::draw::Color;
 use crate::glass::{self, Screen};
 use liquid_look::glass::{Pane, bend, bend_map, light};
-use liquid_look::mode::{ModeConfig, choose};
+use liquid_look::mode::{GlassMode, ModeConfig, choose};
 use liquid_look::style::Style;
 use liquid_look::theme::{self, Theme};
 pub use liquid_look::wallpaper::Backdrop;
@@ -159,12 +159,16 @@ fn wallpaper_of(screen: &Screen) -> Wallpaper {
 
 /// Reads the wallpaper behind the band of `screen` from `top` to `bottom` (screen pixels), and
 /// blurs it. One file decoded and a few hundred thousand pixels: call it when the wallpaper or
-/// the band changes, not per frame.
+/// the band changes, not per frame. Solid glass shows none of it, so nothing is read then: call
+/// it again when the mode changes (`restyle`).
 pub fn backdrop(screen: &Screen, top: i32, bottom: i32) -> Backdrop {
     let a = screen.area;
     let (sw, sh) = ((a.right - a.left).max(1) as usize, (a.bottom - a.top).max(1) as usize);
     let y0 = (top - a.top).clamp(0, sh as i32 - 1) as usize;
     let y1 = ((bottom - a.top).clamp(y0 as i32 + 1, sh as i32)) as usize;
+    if style().mode == GlassMode::Solid {
+        return Backdrop::unread(a.left, a.top + y0 as i32, sw, y1 - y0);
+    }
     let (path, fit, bg) = wallpaper_of(screen);
     let mut px = [bg[0], bg[1], bg[2], 255].repeat(sw * (y1 - y0));
     if let Some(path) = path
