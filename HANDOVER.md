@@ -187,7 +187,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **C4 (còn phần dọn).** Màu đã lấy từ `liquid::style()` (`26b499c`). Còn: `view::TINT` (và tham số không đọc của `glass::make_glass`), `view::glass_surface`, `view::step_weight`, `gfx::Look`, `gfx::Warp` (`draw_glass` không đọc hai tham số này). Theme sáng và high contrast chưa từng được nhìn thấy.
 - **Render bước 5.** Nối `liquid::picture` và phần bóng.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
-- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all`.
+- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all`. Phần không dùng Win32 cho `combine`, `windows_on`, `edge` đã có trong `app/src/layout.rs` (`app_room`, `combining`, `showing`, `From<config::Edge>`, `impl Edge`, `Frame::reserve_rect`, `Frame::input_area`), có test, **chưa nối**. `cargo clippy --locked --workspace --all-targets` không cảnh báo; `cargo test --locked --workspace`: 114 qua và 1 bỏ qua (app), 27 (look), 6 (taskband).
 - **Live glass lỗi** chỉ được thử mở lại sau 60 giây (`host.rs`, `behind_tried`).
 - **`Taskband::install` lỗi** chỉ được ghi log, không thử lại: phiên đó không có badge và progress.
 
