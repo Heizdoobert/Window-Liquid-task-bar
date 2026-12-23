@@ -188,7 +188,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **B12 (còn một phần).** `view::metrics` luôn trả `Metrics::STANDARD` (dock nổi, cỡ standard); cần đọc `size` và `docked` (cùng D7). `bar_frame` và `bar_layout` cũng luôn dùng `Edge::Bottom` (khóa `edge`).
 - **C4 (còn phần nhìn).** Theme sáng và high contrast chưa từng được nhìn thấy.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
-- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`.
+- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`. Phần không dùng Win32 cho `combine`, `windows_on`, `edge` đã có trong `app/src/layout.rs` (`app_room`, `combining`, `showing`, `From<config::Edge>`, `impl Edge`, `Frame::reserve_rect`, `Frame::input_area`), có test, **chưa nối**. `cargo clippy --locked --workspace --all-targets` không cảnh báo; `cargo test --locked --workspace`: 114 qua và 1 bỏ qua (app), 27 (look), 6 (taskband).
 
 ### Đã xong
 

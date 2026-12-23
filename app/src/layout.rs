@@ -3,8 +3,10 @@
 //! in `Metrics` are device-independent pixels; everything else is pixels, with the dock's top left
 //! corner at 0, 0.
 
-use crate::config::Size;
+use crate::config::{self, Size, WindowsOn};
 use crate::draw::Rect;
+use crate::logic;
+use crate::taskgroup::{Combine, Show};
 use crate::traydata::TrayId;
 use liquid_look::theme::Theme;
 use std::ops::Range;
@@ -553,9 +555,154 @@ impl ButtonState {
     }
 }
 
+// ---------- The `combine`, `windows_on` and `edge` settings ----------
+
+/// How many app buttons with icons only fit on the dock: the `room` of `Combine::WhenFull`.
+/// From the dock's width and what is beside the apps; `items` and `extras` are not looked at,
+/// else combining would make the room it then fills again.
+pub fn app_room(i: &Input) -> usize {
+    let px = |v: f32| (v * i.scale).round();
+    let m = &i.metrics;
+    let (button, small, gap, zone) = (px(m.button), px(m.small), px(m.gap), px(m.zone_gap));
+    let mut right = vec![(Target::Chevron, small); usize::from(i.tray_hidden)];
+    right.extend(i.tray.iter().map(|&t| (Target::Tray(t), small)));
+    right.extend_from_slice(i.end);
+    let taken = if right.is_empty() { 0.0 } else { row(&right, gap) + zone };
+    let room = i.w.max(0.0) - 2.0 * gap - taken;
+    (((room + gap) / (button + gap)).max(0.0) as usize).saturating_sub(i.start.len())
+}
+
+/// The `combine` setting; `room`: `app_room` of the dock.
+pub fn combining(setting: config::Combine, room: usize) -> Combine {
+    match setting {
+        config::Combine::Always => Combine::Always,
+        config::Combine::WhenFull => Combine::WhenFull { room },
+        config::Combine::Never => Combine::Never,
+    }
+}
+
+/// The `windows_on` setting for the dock on screen `bar`; `bars`: the screens with a dock, the
+/// main one first.
+pub fn showing(setting: WindowsOn, bar: isize, bars: &[isize]) -> Show<'_> {
+    match setting {
+        WindowsOn::All => Show::All,
+        WindowsOn::SameMonitor => Show::Own { bar, bars },
+    }
+}
+
+impl From<config::Edge> for Edge {
+    fn from(e: config::Edge) -> Edge {
+        match e {
+            config::Edge::Bottom => Edge::Bottom,
+            config::Edge::Top => Edge::Top,
+        }
+    }
+}
+
+/// What depends on the screen edge. `bar` is the dock as it is on the screen (where it rests),
+/// `room` its window's part on the inner side: above the dock at the bottom, below it at the top.
+impl Edge {
+    /// Where the dock's top is in its window.
+    pub fn inset(self, room: f32) -> f32 {
+        match self {
+            Edge::Bottom => room,
+            Edge::Top => 0.0,
+        }
+    }
+
+    /// Auto-hide: how far from its place the dock is (down is positive) when `shown` of the way
+    /// out (0 to 1), easing into its place. `distance`: `Frame::window.h`.
+    pub fn slide(self, shown: f32, distance: f32) -> f32 {
+        let gone = ((1.0 - shown.clamp(0.0, 1.0)).powi(3) * distance).round();
+        match self {
+            Edge::Bottom => gone,
+            Edge::Top => -gone,
+        }
+    }
+
+    /// The dock's window, `slide` from its place.
+    pub fn window_at(self, bar: Rect, room: f32, slide: f32) -> Rect {
+        Rect::new(bar.x, bar.y + slide - self.inset(room), bar.w, bar.h + room)
+    }
+
+    /// Whether a screen point is in the screen's row along this edge (it brings a hidden dock out).
+    pub fn at_edge(self, screen: Rect, x: f32, y: f32) -> bool {
+        let row = match self {
+            Edge::Bottom => screen.bottom() - 1.0,
+            Edge::Top => screen.y,
+        };
+        inside(&Rect::new(screen.x, row, screen.w, 1.0), x, y)
+    }
+
+    /// Whether a screen point is in the quarter of the screen by this edge (look more often).
+    pub fn near_edge(self, screen: Rect, x: f32, y: f32) -> bool {
+        let quarter = (screen.h / 4.0).floor();
+        let top = match self {
+            Edge::Bottom => screen.bottom() - quarter,
+            Edge::Top => screen.y,
+        };
+        inside(&Rect::new(screen.x, top, screen.w, quarter), x, y)
+    }
+
+    /// Whether the pointer still holds an auto-hidden dock out: on it, within `slack` of it, or
+    /// between it and the screen's edge.
+    pub fn keeps_out(self, bar: Rect, x: f32, y: f32, slack: f32) -> bool {
+        let inward = match self {
+            Edge::Bottom => y >= bar.y - slack,
+            Edge::Top => y < bar.bottom() + slack,
+        };
+        inward && x >= bar.x - slack && x < bar.right() + slack
+    }
+
+    /// The app bar's strip after `ABM_QUERYPOS` moved it: `thick` again, from the side of
+    /// `granted` that faces the screen's edge.
+    pub fn after_query(self, granted: Rect, thick: f32) -> Rect {
+        let y = match self {
+            Edge::Bottom => granted.bottom() - thick,
+            Edge::Top => granted.y,
+        };
+        Rect::new(granted.x, y, granted.w, thick)
+    }
+
+    /// Where a `w` x `h` pop-up of the dock goes (top left, whole pixels): centred on `cx`, `gap`
+    /// from the dock on its inner side, and `keep` inside `area`.
+    pub fn popup_at(self, bar: Rect, cx: i32, (w, h): (i32, i32), gap: i32, keep: i32, area: Rect) -> (i32, i32) {
+        let y = match self {
+            Edge::Bottom => bar.y as i32 - h - gap,
+            Edge::Top => bar.bottom() as i32 + gap,
+        };
+        let x = logic::fit(cx - w / 2, area.x as i32 + keep, area.right() as i32 - keep - w);
+        (x, logic::fit(y, area.y as i32 + keep, area.bottom() as i32 - keep - h))
+    }
+}
+
+impl Frame {
+    /// The strip of screen an app bar keeps free of maximized windows.
+    pub fn reserve_rect(&self) -> Rect {
+        let y = match self.edge {
+            Edge::Bottom => self.reach.bottom() - self.reserve,
+            Edge::Top => self.reach.y,
+        };
+        Rect::new(self.reach.x, y, self.reach.w, self.reserve)
+    }
+
+    /// `click_area` for either edge (the window's pixels): the dock and its margin on the inner
+    /// side.
+    pub fn input_area(&self, room: f32) -> Rect {
+        match self.edge {
+            Edge::Bottom => self.click_area(room),
+            Edge::Top => {
+                let margin = (self.reserve - self.bar.h) / 2.0;
+                Rect::new(0.0, 0.0, self.bar.w, self.bar.h + margin.min(room))
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::taskgroup;
 
     const START: [Target; 3] = [Target::Start, Target::Search, Target::TaskView];
 
@@ -878,5 +1025,114 @@ mod tests {
         assert_eq!(ButtonState::default().words(), "pinned");
         let s = ButtonState { windows: 1, attention: true, progress: Progress::Error(0.42), badge: Badge::Dot, ..Default::default() };
         assert_eq!(s.words(), "1 window, needs attention, error at 42 percent, has a badge");
+    }
+
+    #[test]
+    fn room_comes_from_the_width_and_is_exactly_what_fits() {
+        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked()];
+        let tray = [TrayId::Window(1, 0), TrayId::Window(1, 1)];
+        for metrics in metrics {
+            for scale in [1.0f32, 1.25, 1.5, 2.0] {
+                for width in (0..2000).step_by(7).map(|w| w as f32) {
+                    for tray_hidden in [false, true] {
+                        let end = [(Target::Net, (metrics.small * scale).round()), (Target::Clock, (71.3 * scale).ceil())];
+                        let lay = |items: &[ItemIn], extras: &[(Target, f32)]| {
+                            let i = Input { w: width, h: metrics.bar_h * scale, scale, edge: Edge::Bottom, metrics, start: &START, items, extras, tray: &tray, tray_hidden, end: &end };
+                            (app_room(&i), layout(&i))
+                        };
+                        let room = lay(&[], &[]).0;
+                        let busy = vec![ItemIn { label: 300.0, active: true }; room + 3];
+                        assert_eq!(lay(&busy, &[(Target::Media, 200.0)]).0, room, "items and extras move it");
+                        if room == 0 {
+                            continue;
+                        }
+                        let fits = lay(&vec![ItemIn::default(); room], &[]).1;
+                        assert!(fits.hidden.is_empty() && fits.tray == tray.len(), "{room} at {width}: {fits:?}");
+                        let over = lay(&vec![ItemIn::default(); room + 1], &[]).1;
+                        assert!(!over.hidden.is_empty() || over.tray < tray.len(), "more than {room} at {width}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn combining_when_full_settles() {
+        let windows: Vec<taskgroup::Window> = (0..30).map(|n| taskgroup::Window { hwnd: n, monitor: 1, group: format!("app{}", n % 4) }).collect();
+        for width in (100..2000).step_by(13) {
+            let i = Input { w: width as f32, h: 48.0, scale: 1.0, edge: Edge::Bottom, metrics: Metrics::STANDARD, start: &START, items: &[], extras: &[], tray: &[], tray_hidden: false, end: &[] };
+            let room = app_room(&i);
+            let buttons = taskgroup::arrange(&[], &windows, |_, _| None, Show::All, combining(config::Combine::WhenFull, room));
+            let items = vec![ItemIn::default(); buttons.len()];
+            assert_eq!(app_room(&Input { items: &items, ..i }), room);
+            assert!(buttons.len() <= room.max(4), "{} buttons in {room}", buttons.len());
+        }
+    }
+
+    #[test]
+    fn settings_become_what_arranging_takes() {
+        let bars = [10, 20];
+        assert_eq!(showing(WindowsOn::All, 20, &bars), Show::All);
+        assert_eq!(showing(WindowsOn::SameMonitor, 20, &bars), Show::Own { bar: 20, bars: &bars });
+        assert_eq!(combining(config::Combine::Always, 3), Combine::Always);
+        assert_eq!(combining(config::Combine::WhenFull, 3), Combine::WhenFull { room: 3 });
+        assert_eq!(combining(config::Combine::Never, 3), Combine::Never);
+        assert_eq!((Edge::from(config::Edge::Top), Edge::from(config::Edge::Bottom)), (Edge::Top, Edge::Bottom));
+    }
+
+    #[test]
+    fn each_edge_reserves_hides_and_takes_clicks_on_its_side() {
+        let screen = Rect::new(-1920.0, 100.0, 1920.0, 1080.0);
+        let room = 30.0;
+        let bottom = frame(screen, 1.5, Edge::Bottom, &Metrics::STANDARD, room);
+        let top = frame(screen, 1.5, Edge::Top, &Metrics::STANDARD, room);
+        assert_eq!(bottom.reserve_rect(), Rect::new(-1920.0, 1090.0, 1920.0, 90.0));
+        assert_eq!(top.reserve_rect(), Rect::new(-1920.0, 100.0, 1920.0, 90.0));
+        assert_eq!(Edge::Bottom.window_at(bottom.bar, room, 0.0), Rect::new(-1911.0, 1069.0, 1902.0, 102.0));
+        assert_eq!(Edge::Top.window_at(top.bar, room, 0.0), Rect::new(-1911.0, 109.0, 1902.0, 102.0));
+        assert_eq!((Edge::Bottom.inset(room), Edge::Top.inset(room)), (30.0, 0.0));
+        assert_eq!(bottom.input_area(room), bottom.click_area(room));
+        assert_eq!(top.input_area(room), Rect::new(0.0, 0.0, 1902.0, 81.0));
+        assert_eq!(top.input_area(0.0), Rect::new(0.0, 0.0, 1902.0, 72.0));
+        for f in [bottom, top] {
+            // Nothing past the reserved strip takes clicks.
+            let w = f.edge.window_at(f.bar, room, 0.0);
+            let a = f.input_area(room);
+            let s = f.reserve_rect();
+            assert!(w.y + a.y >= s.y && w.y + a.bottom() <= s.bottom(), "{f:?}");
+            assert_eq!(f.edge.slide(1.0, f.window.h), 0.0);
+            let gone = f.edge.window_at(f.bar, room, f.edge.slide(0.0, f.window.h));
+            assert!(gone.y >= screen.bottom() || gone.bottom() <= screen.y, "still on screen: {gone:?}");
+        }
+        assert_eq!((Edge::Bottom.slide(0.5, 80.0), Edge::Top.slide(0.5, 80.0)), (10.0, -10.0));
+        let asked = Rect::new(0.0, 40.0, 1920.0, 1000.0);
+        assert_eq!(Edge::Bottom.after_query(asked, 60.0), Rect::new(0.0, 980.0, 1920.0, 60.0));
+        assert_eq!(Edge::Top.after_query(asked, 60.0), Rect::new(0.0, 40.0, 1920.0, 60.0));
+    }
+
+    #[test]
+    fn the_pointer_at_each_edge() {
+        let s = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let (b, t) = (Edge::Bottom, Edge::Top);
+        assert!(b.at_edge(s, 0.0, 799.0) && !b.at_edge(s, 0.0, 798.0) && !b.at_edge(s, 0.0, 800.0));
+        assert!(t.at_edge(s, 999.0, 0.0) && !t.at_edge(s, 999.0, 1.0) && !t.at_edge(s, 1000.0, 0.0));
+        assert!(b.near_edge(s, 5.0, 600.0) && !b.near_edge(s, 5.0, 599.0));
+        assert!(t.near_edge(s, 5.0, 199.0) && !t.near_edge(s, 5.0, 200.0));
+        let low = Rect::new(6.0, 746.0, 988.0, 48.0);
+        assert!(b.keeps_out(low, 500.0, 799.0, 8.0) && b.keeps_out(low, 500.0, 738.0, 8.0) && !b.keeps_out(low, 500.0, 737.0, 8.0));
+        let high = Rect::new(6.0, 6.0, 988.0, 48.0);
+        assert!(t.keeps_out(high, 500.0, 0.0, 8.0) && t.keeps_out(high, 500.0, 61.0, 8.0) && !t.keeps_out(high, 500.0, 62.0, 8.0));
+        assert!(!t.keeps_out(high, 1002.0, 0.0, 8.0));
+    }
+
+    #[test]
+    fn popups_open_away_from_their_edge() {
+        let area = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let (low, high) = (Rect::new(6.0, 746.0, 988.0, 48.0), Rect::new(6.0, 6.0, 988.0, 48.0));
+        assert_eq!(Edge::Bottom.popup_at(low, 500, (301, 200), 10, 8, area), (350, 536));
+        assert_eq!(Edge::Top.popup_at(high, 500, (301, 200), 10, 8, area), (350, 64));
+        // Kept on the screen at its sides and, when too tall, at its top.
+        assert_eq!(Edge::Top.popup_at(high, 0, (300, 200), 10, 8, area), (8, 64));
+        assert_eq!(Edge::Bottom.popup_at(low, 990, (300, 900), 10, 8, area), (692, 8));
     }
 }
