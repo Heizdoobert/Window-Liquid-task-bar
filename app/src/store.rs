@@ -395,9 +395,47 @@ mod watch {
     }
 }
 
-/// `%APPDATA%\liquid-taskbar`.
+/// `%APPDATA%\liquid-taskbar`: the only place that says where the data is. A `taskbar.txt` left in
+/// Glassbar's folder is brought along first, so whoever hides the taskbar or gives it back sees it.
+/// Not in a QA run.
 pub fn data_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("liquid-taskbar")
+    let dir = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("liquid-taskbar");
+    #[cfg(windows)]
+    if !crate::qa() && !running() {
+        let old = dir.with_file_name("glassbar").join("taskbar.txt");
+        if let Err(e) = carry_over(&old, &dir.join("taskbar.txt")) {
+            // Still in the old folder: tried again the next time.
+            crate::log(&format!("taskbar.txt was not carried over: {e}"));
+        }
+    }
+    dir
+}
+
+/// Whether a dock is up. If it is a Glassbar from before the folder changed, it still needs its
+/// `taskbar.txt`, or it would leave the taskbar hidden when it quits.
+#[cfg(windows)]
+fn running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    // SAFETY: opens the mutex `host::run` holds, by name, and closes it again.
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, windows::core::w!("Local\\Glassbar")).map(|h| CloseHandle(h)).is_ok() }
+}
+
+/// Moves the taskbar's saved setting from the `old` file to the `new` one. The old file goes only
+/// once the new one is on the disk.
+pub fn carry_over(old: &Path, new: &Path) -> io::Result<()> {
+    let Some(from) = read(old)? else { return Ok(()) };
+    let state = |t: &str| t.trim().parse::<u32>().ok();
+    let better = match read(new)?.map(|t| state(&t)) {
+        None => true,
+        // Both: a hidden taskbar is on auto-hide (1), so the one saved second says that whatever
+        // the user had. One that says otherwise is the user's own.
+        Some(have) => state(&from).is_some_and(|s| have.is_none_or(|h| h & 1 != 0 && s & 1 == 0)),
+    };
+    if better {
+        write(new, &from)?;
+    }
+    std::fs::remove_file(old)
 }
 
 #[cfg(test)]
@@ -453,6 +491,41 @@ mod tests {
         assert_eq!(s.list("recent"), [json!("A.App")]);
         assert_eq!(std::fs::read_to_string(old.join("glassbar.json")).unwrap(), json);
         assert_eq!(std::fs::read_dir(&old).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn the_saved_taskbar_setting_is_never_lost() {
+        let new = dir("taskbar").join("taskbar.txt");
+        let old = new.parent().unwrap().with_file_name("glassbar").join("taskbar.txt");
+        std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+        // In the old folder, in the new one; what is kept.
+        for (was, have, want) in [
+            (Some("0"), None, Some("0")),
+            (Some("3"), None, Some("3")),
+            (Some("?"), None, Some("?")),
+            (None, Some("0"), Some("0")),
+            (None, None, None),
+            (Some("0"), Some("1"), Some("0")),
+            (Some("1"), Some("2"), Some("2")),
+            (Some("1"), Some("1"), Some("1")),
+            (Some("?"), Some("1"), Some("1")),
+            (Some("1"), Some(""), Some("1")),
+        ] {
+            for (file, text) in [(&old, was), (&new, have)] {
+                let _ = std::fs::remove_file(file);
+                if let Some(t) = text {
+                    std::fs::write(file, t).unwrap();
+                }
+            }
+            carry_over(&old, &new).unwrap();
+            assert_eq!(read(&new).unwrap().as_deref(), want, "{was:?} {have:?}");
+            assert!(!old.exists());
+        }
+        // It can't be written: the old one stays, for the next time.
+        std::fs::write(&old, "0").unwrap();
+        let blocked = old.join("no folder").join("taskbar.txt");
+        assert!(carry_over(&old, &blocked).is_err());
+        assert_eq!(read(&old).unwrap().as_deref(), Some("0"));
     }
 
     #[test]
