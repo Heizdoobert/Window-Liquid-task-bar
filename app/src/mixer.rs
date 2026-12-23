@@ -275,6 +275,42 @@ pub fn set_app_volume(key: &str, pct: u32) {
     });
 }
 
+/// The key of the program playing `app`, a player's display name from `media` ("Spotify",
+/// "Edge"): the one whose exe file has that name, or its alias. Never the system sounds, nor the
+/// WebView2 runtime, which plays for many programs.
+pub fn playing_key<'a>(app: &str, keys: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    let app = app.to_lowercase();
+    let stem = match app.as_str() {
+        "edge" => "msedge",
+        "media player" => "microsoft.media.player",
+        other => other,
+    };
+    keys.into_iter().find(|&key| {
+        let file = key.rsplit('\\').next().unwrap_or(key);
+        key != SYSTEM && file != "msedgewebview2.exe" && file.strip_suffix(".exe") == Some(stem)
+    })
+}
+
+/// Changes the volume of the app playing `app` by `step` points (the mouse wheel over what is
+/// playing). Without a session of its own, nothing changes: no other app, never the output.
+pub fn nudge_app_volume(app: &str, step: i32) {
+    if crate::qa() {
+        crate::log(&format!("action app-volume {app} {step:+}"));
+        return;
+    }
+    let sessions = sessions();
+    let found = playing_key(app, sessions.iter().map(|s| s.0.as_str())).and_then(|key| {
+        let (_, _, c) = sessions.iter().find(|s| s.0 == key)?;
+        // SAFETY: a plain getter on a session this function holds.
+        let level = unsafe { c.cast::<ISimpleAudioVolume>().ok()?.GetMasterVolume().ok()? };
+        Some((key, (level * 100.0).round() as i32))
+    });
+    match found {
+        Some((key, now)) => set_app_volume(key, (now + step).clamp(0, 100) as u32),
+        None => crate::log(&format!("no sound session for {app}: volume unchanged")),
+    }
+}
+
 pub fn set_app_mute(key: &str, muted: bool) {
     // SAFETY: a plain setter; null event context.
     each_volume(key, |v| unsafe {
@@ -307,6 +343,31 @@ mod tests {
             println!("app {} {} muted {}", a.name, a.volume, a.muted);
         }
         assert!(!m.outputs.is_empty());
+    }
+
+    #[test]
+    fn the_playing_app_is_found_by_its_exe() {
+        let keys = [
+            SYSTEM,
+            r"c:\program files (x86)\microsoft\edgewebview\application\msedgewebview2.exe",
+            r"c:\users\a\appdata\roaming\spotify\spotify.exe",
+            r"c:\program files\google\chrome\application\chrome.exe",
+            r"c:\program files (x86)\microsoft\edge\application\msedge.exe",
+            r"c:\program files\mozilla firefox\firefox.exe",
+            r"c:\program files\videolan\vlc\vlc.exe",
+            r"c:\program files\windowsapps\microsoft.zunemusic\microsoft.media.player.exe",
+        ];
+        let found = |app| playing_key(app, keys);
+        assert_eq!(found("Spotify"), Some(keys[2]));
+        assert_eq!(found("Chrome"), Some(keys[3]));
+        assert_eq!(found("Edge"), Some(keys[4]));
+        assert_eq!(found("Firefox"), Some(keys[5]));
+        assert_eq!(found("VLC"), Some(keys[6]));
+        assert_eq!(found("Media Player"), Some(keys[7]));
+        assert_eq!(found("foobar2000"), None);
+        assert_eq!(found("System"), None);
+        assert_eq!(found("msedgewebview2"), None);
+        assert_eq!(playing_key("Edge", [SYSTEM, keys[1]]), None);
     }
 
     #[test]

@@ -894,11 +894,20 @@ impl App {
     }
 
     pub fn wheel(&mut self, spot: Spot, delta: i32) {
-        if spot == Spot::Volume
-            && let Some(v) = status::nudge_volume(if delta > 0 { 2 } else { -2 })
-        {
-            self.status.volume = Some(v);
-            self.dirty_bars();
+        let step = if delta > 0 { 2 } else { -2 };
+        match spot {
+            Spot::Volume => {
+                if let Some(v) = status::nudge_volume(step) {
+                    self.status.volume = Some(v);
+                    self.dirty_bars();
+                }
+            }
+            Spot::Media | Spot::MediaPlay => {
+                if let Some(p) = &self.playing {
+                    crate::mixer::nudge_app_volume(&p.app, step);
+                }
+            }
+            _ => {}
         }
     }
 
