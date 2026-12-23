@@ -217,6 +217,10 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **`tray.show_all`** (không icon nào nằm sau mũi tên): đã nối; mở overflow cũng đọc tray qua `tray_changed`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed. Commit `c60b413`.
 - **Giữ focus bàn phím** khi nút tray, pin, ngôn ngữ nhập hoặc media đang được chọn biến mất: chuyển sang nút bên cạnh (`layout::refocus`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 110 passed, 1 ignored (app) + 27 + 6 passed. Commit `e2fa119`.
 - **Icon tray không vừa dock nằm trong mũi tên** (review): overflow liệt kê icon ẩn và cả icon được ghim nhưng bị gập vì dock hẹp (`layout::overflow`, có test); menu tự đóng khi danh sách rỗng. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 111 passed, 1 ignored (app) + 27 + 6 passed. Commit `6773792`.
+
+- **Menu overflow đang mở theo kịp dock**: kích thước được tính lại, hoặc menu đóng khi danh sách rỗng, cả khi app, media hay trạng thái đổi (trước đây chỉ khi tray đổi). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy `-D warnings` và test đều exit 0: 122 passed, 1 ignored (app) + 31 + 6 passed.
+
+- **Focus bàn phím sau hai lần rebuild liền nhau**: hàng cũ được dàn lại từ các nút cũ thay vì lấy `hits` của lần vẽ trước, nên focus sang đúng nút bên cạnh. Lỗi suy từ đường code và có test cho `after_rebuild` (`layout.rs`); chưa tái hiện và chưa kiểm trên Windows.
 - **Focus bàn phím được giữ cả khi danh sách app đổi** (review): nút đang chọn đóng đi thì sang nút bên cạnh, bị gập vào menu More thì sang More (`layout::after_rebuild`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed. Commit `c71dfab`.
 - **Live glass chập chờn không còn bị mở lại mỗi 2 giây** (review): chỉ tính lại từ đầu khi mất hình sau hơn 60 giây kể từ lần mở (`watch::lost_again`, có test). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed. Commit `40ba009`.
 - **Timer thử lại live glass có giới hạn** (review): `BEHIND_RETRIES` = 6. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed. Commit `81656c3`.
@@ -241,7 +245,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
 - Người dùng báo click trên dock bị trễ khi chạy `--qa`. Chưa đo; nghi do `view::step_weight` vẽ lại liên tục, chưa xác nhận.
-- Menu overflow của tray chỉ được tính lại kích thước, hoặc đóng, khi tray đổi. Nếu app, media hay trạng thái đổi lúc menu đang mở, danh sách có thể lệch với menu cho đến lần tray đổi kế tiếp. Suy từ code, chưa chạy để xác nhận.
 - File theme trong `themes\` không được theo dõi: sửa nó chỉ có tác dụng khi giá trị một thiết lập trong `config.toml` đổi (ví dụ đổi `theme` sang `default`, lưu, rồi đổi lại) hoặc khi khởi động lại app. Lưu lại mà không đổi giá trị nào thì không đủ.
 
 ## 8. Checklist Windows 11, theo ưu tiên

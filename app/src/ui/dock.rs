@@ -183,11 +183,15 @@ impl App {
             self.want_icon(it);
         }
         let changed = items != self.items || buttons != self.buttons;
+        // The keyboard's row (the first dock), laid out from the old buttons: `hits` is from the
+        // last draw, which a rebuild before this one may have outrun.
+        let row: Vec<Spot> = if changed && self.pad.is_some() { crate::view::bar_layout(self, 0).places.iter().map(|p| crate::view::spot_of(p.target)).collect() } else { Vec::new() };
         self.items = items;
         let old = std::mem::replace(&mut self.buttons, buttons);
         if changed {
-            self.follow_items(&old);
+            self.follow_items(&old, &row);
         }
+        self.fit_overflow();
         changed
     }
 
@@ -217,7 +221,7 @@ impl App {
     /// The buttons changed: whatever names one by its place (the pointer, a press, where it was
     /// drawn) stays with that app wherever it is now, and goes when the app is gone. So does a
     /// menu, previews or a drag of a button that is gone.
-    fn follow_items(&mut self, old: &[Button]) {
+    fn follow_items(&mut self, old: &[Button], row: &[Spot]) {
         let is = &self.buttons;
         let at = |i: usize| taskgroup::find(is, &old.get(i)?.id);
         let spot = |s: Spot| match s {
@@ -226,9 +230,9 @@ impl App {
         };
         self.hover = self.hover.and_then(|(b, s)| Some((b, spot(s)?)));
         self.press = self.press.and_then(|(b, s, x)| Some((b, spot(s)?, x)));
-        // The first dock's row as it was last laid out, by today's names (the keyboard's dock).
-        let row: Vec<(Spot, Option<Spot>)> = if self.pad.is_some() { self.bars.first().map(|b| b.hits.iter().map(|(s, _)| (*s, spot(*s))).collect()).unwrap_or_default() } else { Vec::new() };
-        let focus = self.pad.and_then(|p| row.iter().position(|(s, _)| *s == p));
+        // The keyboard's row as it was, by today's names.
+        let focus = self.pad.and_then(|p| row.iter().position(|s| *s == p));
+        let row: Vec<Option<Spot>> = row.iter().map(|s| spot(*s)).collect();
         self.pad = self.pad.map(|s| spot(s).unwrap_or(Spot::Launcher));
         for b in &mut self.bars {
             b.hits = b.hits.iter().filter_map(|(s, r)| Some((spot(*s)?, *r))).collect();
@@ -245,9 +249,8 @@ impl App {
         }
         // The focused button may be gone or no longer on the dock.
         if let Some(at) = focus {
-            let old: Vec<Option<Spot>> = row.iter().map(|r| r.1).collect();
             let new: Vec<Spot> = crate::view::bar_layout(self, 0).places.iter().map(|p| crate::view::spot_of(p.target)).collect();
-            self.pad = crate::layout::after_rebuild(&old, at, &new, Spot::More).or(self.pad);
+            self.pad = crate::layout::after_rebuild(&row, at, &new, Spot::More).or(self.pad);
         }
     }
 
