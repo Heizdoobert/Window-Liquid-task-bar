@@ -1,6 +1,7 @@
 //! The launcher: opening it in Start's place, searching, its keys and rows.
 
 use super::*;
+use crate::layout::Edge;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum LSpot {
@@ -109,7 +110,12 @@ impl App {
         let (w, h) = ((size::LAUNCHER_W * s) as i32, (size::LAUNCHER_H * s) as i32);
         let area = b.screen.area;
         let x = area.left + (area.right - area.left - w) / 2;
-        let y = (b.y - h - (12.0 * s) as i32).max(area.top + 8);
+        let gap = (12.0 * s) as i32;
+        let y = match crate::view::edge(self) {
+            Edge::Bottom => b.y - h - gap,
+            Edge::Top => (b.y + b.h + gap).min(area.bottom - 8 - h),
+        }
+        .max(area.top + 8);
         self.launcher.query.clear();
         self.launcher.scroll = 0.0;
         self.launcher.sel = 0;

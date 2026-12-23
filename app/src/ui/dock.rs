@@ -2,6 +2,7 @@
 //! a click, a wheel turn or a controller does on it.
 
 use super::*;
+use crate::layout::Edge;
 use crate::taskgroup::{self, Button, Combine, Show};
 use crate::tasks::Task;
 
@@ -103,13 +104,13 @@ pub struct Bar {
     pub appbar: bool,
     /// A program covers this screen (a game, a video): the dock steps aside.
     pub covered: bool,
-    /// Auto-hide: the dock is out (the pointer reached the bottom edge).
+    /// Auto-hide: the dock is out (the pointer reached its screen edge).
     pub out: bool,
     /// A maximized window is in front on this screen while the dock is always shown: the dock
-    /// steps aside as with auto-hide (the pointer at the bottom edge brings it out) and gives
+    /// steps aside as with auto-hide (the pointer at the screen's edge brings it out) and gives
     /// its reserved space to the window.
     pub maxed: bool,
-    /// The invisible window at the bottom edge: under the dock and its margin while it is up, so
+    /// The invisible window at the screen's edge: under the dock and its margin while it is up, so
     /// that clicks there are the dock's; a thin strip that brings it out while it is hidden.
     pub edge: Option<HWND>,
     pub dirty: bool,
@@ -426,8 +427,8 @@ impl App {
         asked || (!b.covered && (!auto || b.out))
     }
 
-    /// Puts a dock where it belongs and shows or hides it. With auto-hide it slides up from the
-    /// bottom edge and back down (`slide_step`); otherwise it just shows.
+    /// Puts a dock where it belongs and shows or hides it. With auto-hide it slides out from the
+    /// screen's edge and back (`slide_step`); otherwise it just shows.
     pub fn place_bar(&mut self, i: usize) {
         let auto = self.hides(i);
         let show = self.bar_wanted(i);
@@ -463,20 +464,20 @@ impl App {
 
     /// Moves a dock window to where its slide has got to, showing or hiding it.
     fn move_bar(&mut self, i: usize) {
+        let edge = crate::view::edge(self);
         let fall = crate::view::bar_frame(self, &self.bars[i].screen).window.h;
         let b = &mut self.bars[i];
         let t = b.shown.clamp(0.0, 1.0);
-        // Ease out going up, ease in going down.
-        let e = 1.0 - (1.0 - t).powi(3);
-        let drop = ((1.0 - e) * fall).round() as i32;
+        // Ease out coming out, ease in going away.
+        let drop = edge.slide(t, fall) as i32;
         b.slide_y = drop;
         let visible = t > 0.0;
         // SAFETY: moves and shows our own window without activating it.
         unsafe {
             let flags = SWP_NOACTIVATE | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
-            let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - b.room, b.w, b.h + b.room, flags);
+            let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - edge.inset(b.room as f32) as i32, b.w, b.h + b.room, flags);
         }
-        // Not one about to slide up either.
+        // Not one about to slide out either.
         if (0..self.bars.len()).all(|n| self.bars[n].shown <= 0.0 && !self.bar_wanted(n)) {
             crate::watch_status(self.main, false);
         }
@@ -492,7 +493,7 @@ impl App {
             b.maps_for = None;
         }
         if !visible {
-            // Down: the strip at the bottom edge brings it out again (it was hidden while up).
+            // Away: the strip at the screen's edge brings it out again (it was hidden while up).
             let auto = self.hides(i);
             if let Some(e) = self.bars[i].edge
                 && auto
@@ -526,7 +527,7 @@ impl App {
             let step = dt / 150.0;
             b.shown = if target > b.shown { (b.shown + step).min(target) } else { (b.shown - step).max(target) };
             // Ends exactly at its end: a dock left a hair above hidden stays a shown window just
-            // off the screen, over the strip at the bottom edge, and the pointer can't bring it out.
+            // off the screen, over the strip at the screen's edge, and the pointer can't bring it out.
             if (b.shown - target).abs() <= 0.001 {
                 b.shown = target;
                 // Drawn once more where it came to rest: assistive programs are told where it is.
@@ -538,9 +539,9 @@ impl App {
         moving
     }
 
-    /// The pointer reached the bottom edge of an auto-hidden dock's screen.
+    /// The pointer reached the dock's edge of an auto-hidden dock's screen.
     pub fn bring_out(&mut self, i: usize) {
-        // (Over something full screen the pointer at the bottom belongs to it, as with the taskbar.)
+        // (Over something full screen the pointer at the edge belongs to it, as with the taskbar.)
         if i < self.bars.len() && !self.bars[i].out && !self.bars[i].covered {
             self.bars[i].out = true;
             self.place_bar(i);
@@ -557,6 +558,7 @@ impl App {
         unsafe {
             let _ = GetCursorPos(&mut p);
         }
+        let edge = crate::view::edge(self);
         let mut any = false;
         for i in 0..self.bars.len() {
             let hides = self.hides(i);
@@ -564,7 +566,8 @@ impl App {
             if !b.out || !hides {
                 continue;
             }
-            let near = p.x >= b.x - 8 && p.x < b.x + b.w + 8 && p.y >= b.y - 8 || self.on_dock(i, p);
+            let bar = Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32);
+            let near = edge.keeps_out(bar, p.x as f32, p.y as f32, 8.0) || self.on_dock(i, p);
             let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
             let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
             if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || (i == 0 && self.pad.is_some()) {
@@ -579,10 +582,10 @@ impl App {
 
     // ---------- Clicks on the dock ----------
 
-    /// The spot at window point (`x`, `y`) of a dock (its window has room above the dock).
+    /// The spot at window point (`x`, `y`) of a dock (its window has room beside the dock).
     pub fn spot_at(&self, bar: usize, x: f32, y: f32) -> Option<Spot> {
         let b = self.bars.get(bar)?;
-        let y = y - b.room as f32;
+        let y = y - crate::view::edge(self).inset(b.room as f32);
         b.hits.iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom()).map(|(s, _)| *s)
     }
 
@@ -594,13 +597,17 @@ impl App {
         margin || (p.x >= b.x && p.x < b.x + b.w && p.y >= b.y && p.y < b.y + b.h)
     }
 
-    /// The middle of a spot, on the screen (menus and tray icons open there). One that did not fit
-    /// is behind the button of the menu it is in.
+    /// The middle of a spot along the dock, on the dock's inner side, on the screen (menus and
+    /// tray icons open there). One that did not fit is behind the button of the menu it is in.
     pub fn spot_screen(&self, bar: usize, spot: Spot) -> (i32, i32) {
         let Some(b) = self.bars.get(bar) else { return (0, 0) };
         let at = |spot: Spot| b.hits.iter().find(|(s, _)| *s == spot);
         let r = at(spot).or_else(|| at(Spot::More)).map_or(Rect::default(), |(_, r)| *r);
-        (b.x + (r.x + r.w / 2.0) as i32, b.y + r.y as i32)
+        let y = match crate::view::edge(self) {
+            Edge::Bottom => b.y + r.y as i32,
+            Edge::Top => b.y + b.h,
+        };
+        (b.x + (r.x + r.w / 2.0) as i32, y)
     }
 
     /// A click on the dock. `shift`, `ctrl`: the keys held.

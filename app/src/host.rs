@@ -75,7 +75,7 @@ thread_local! {
     static SHELLHOOK: Cell<u32> = const { Cell::new(0) };
     static TASKBAR_CREATED: Cell<u32> = const { Cell::new(0) };
     static FIRST_FRAME: Cell<bool> = const { Cell::new(false) };
-    /// Since when the pointer has rested at the bottom edge under a hidden dock (ms; < 0: not).
+    /// Since when the pointer has rested at the screen's edge by a hidden dock (ms; < 0: not).
     static EDGE_SINCE: Cell<f64> = const { Cell::new(-1.0) };
     /// How often the edge is looked at now (ms).
     static EDGE_EVERY: Cell<u32> = const { Cell::new(0) };
@@ -207,7 +207,7 @@ fn saved_pins(app: &App) -> Vec<apps::Pin> {
 
 /// `config.toml` was edited: takes what is new in it.
 fn config_changed(app: &mut App) {
-    let screens = |app: &App| (app.store.config().autohide, app.store.config().monitors);
+    let screens = |app: &App| (app.store.config().autohide, app.store.config().monitors, app.store.config().edge);
     let before = screens(app);
     let measures = view::metrics(app);
     match app.store.reload() {
@@ -457,12 +457,12 @@ fn draw_all(app: &mut App) {
     }
 }
 
-/// Cuts dock `i`'s window down to where it takes clicks (`Frame::click_area`), so the room above
-/// the dock leaves the windows under it alone. A window region, as `HTTRANSPARENT` does not pass
+/// Cuts dock `i`'s window down to where it takes clicks (`Frame::input_area`), so the room for its
+/// shadow leaves the windows under it alone. A window region, as `HTTRANSPARENT` does not pass
 /// a click on to another program's window. It clips what is drawn above it too.
 fn limit_clicks(app: &App, i: usize) {
     let b = &app.bars[i];
-    let a = view::bar_frame(app, &b.screen).click_area(b.room as f32);
+    let a = view::bar_frame(app, &b.screen).input_area(b.room as f32);
     // SAFETY: a region for our own window, which owns it once set; deleted if it is not taken.
     unsafe {
         let region = CreateRectRgn(a.x as i32, a.y as i32, a.right() as i32, a.bottom() as i32);
@@ -526,13 +526,14 @@ fn glass_shot() -> bool {
 }
 
 /// The strip of screen a dock's live glass is made from: the dock and a little around it (the
-/// edges bend what lies just beyond them, the blur reaches a little further), down to the
-/// bottom (where it slides). Opened again when the dock changes size.
+/// edges bend what lies just beyond them, the blur reaches a little further), and the dock's
+/// window. Opened again when the dock changes size.
 fn behind_band(app: &App, i: usize) -> RECT {
     let b = &app.bars[i];
     let a = b.screen.area;
     let reach = (48.0 * b.screen.scale) as i32;
-    let mut r = RECT { left: b.x - reach, top: b.y - b.room - reach, right: b.x + b.w + reach, bottom: b.y + b.h + reach };
+    let top = b.y - view::edge(app).inset(b.room as f32) as i32;
+    let mut r = RECT { left: b.x - reach, top: top - reach, right: b.x + b.w + reach, bottom: top + b.h + b.room + reach };
     // The launcher and pop-ups over this dock's screen are glass too: the band reaches them.
     let on_screen = |x: i32, y: i32| x >= a.left && x < a.right && y >= a.top && y < a.bottom;
     let mut add = |x: i32, y: i32, w: i32, h: i32| {
@@ -715,6 +716,7 @@ fn make_liquid(app: &mut App, i: usize) {
 /// (or the wallpaper changed: its backdrop was dropped).
 fn make_wallpaper_glass(app: &mut App, i: usize) {
     let shape = view::dock_shape(app, i);
+    let inset = view::edge(app).inset(app.bars[i].room as f32) as i32;
     let b = &mut app.bars[i];
     let at = (b.x, b.y, b.w, b.h);
     let key = format!("liquid:{i}");
@@ -740,9 +742,9 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
         return;
     }
     let s = b.screen.scale;
-    // The whole window: the shadow falls into the room above the dock.
+    // The whole window: the shadow falls into the room beside the dock.
     let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
-    let px = liquid::picture(bd, b.x, b.y - b.room, w as usize, h as usize, &shape, s);
+    let px = liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s);
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
 }
@@ -797,7 +799,7 @@ fn glass_ex(activate: bool) -> WINDOW_EX_STYLE {
 }
 
 /// The docks: one per screen (or the main one only), with their app bar space and, for
-/// auto-hide, the strip along the bottom edge that brings them out.
+/// auto-hide, the strip along the screen's edge that brings them out.
 fn make_bars(app: &mut App) {
     // The dock with the keyboard goes: it can't tell while the app is busy here.
     if app.keys_from != 0 {
@@ -826,15 +828,15 @@ fn make_bars(app: &mut App) {
         // The dock draws its own glass (`liquid`): no system blur, no DWM corners or border.
         glass::plain(hwnd);
         let room = (size::ROOM * screen.scale) as i32;
-        let a = screen.area;
         // The strip that brings a hidden dock out (auto-hide, or stepped aside for a maximized
         // window); shown only while the dock is down.
+        let strip = view::bar_frame(app, &screen).edge_window(false);
         let edge = {
             let e = create(c.edge, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED, w!(""));
             // SAFETY: our own layered window: almost transparent, but still under the pointer.
             unsafe {
                 let _ = SetLayeredWindowAttributes(e, COLORREF(0), 1, LWA_ALPHA);
-                let _ = SetWindowPos(e, Some(HWND_TOPMOST), a.left, a.bottom - 2, a.right - a.left, 2, SWP_NOACTIVATE);
+                let _ = SetWindowPos(e, Some(HWND_TOPMOST), strip.x as i32, strip.y as i32, strip.w as i32, strip.h as i32, SWP_NOACTIVATE);
             }
             Some(e)
         };
@@ -882,7 +884,7 @@ fn rescale_bar(app: &mut App, i: usize) {
     }
 }
 
-/// Watches the bottom edge (`edge_poll`) while a dock hides, and only then.
+/// Watches the screen's edge (`edge_poll`) while a dock hides, and only then.
 pub fn watch_edge(main: HWND, on: bool) {
     if on {
         set_timer(main, T_EDGE, 50);
@@ -918,34 +920,30 @@ fn clock_tick(app: &mut App) {
 /// Keeps a dock's strip free of maximized windows (`on`), or gives it to them.
 pub fn reserve(app: &App, i: usize, on: bool) {
     let b = &app.bars[i];
-    let a = b.screen.area;
-    let top = a.bottom - view::bar_frame(app, &b.screen).reserve as i32;
-    appbar(b.hwnd, on.then_some(RECT { left: a.left, top, right: a.right, bottom: a.bottom }));
+    let f = view::bar_frame(app, &b.screen);
+    let r = f.reserve_rect();
+    let rc = RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 };
+    appbar(b.hwnd, on.then_some((f.edge, rc)));
 }
 
-/// Auto-hide: the pointer resting at the bottom edge under a hidden dock for 150 ms brings it out.
+/// Auto-hide: the pointer resting at the screen's edge by a hidden dock for 150 ms brings it out.
 /// The strip along the edge does it at once, but another program's topmost window can end up above
 /// the strip (Sofa and games re-assert topmost when they come forward): looking at the pointer
 /// itself works whatever is stacked there. Twenty quick looks a second while the pointer is in the
-/// lower quarter of a screen, five while it is anywhere else; no drawing.
+/// quarter of a screen by that edge, five while it is anywhere else; no drawing.
 fn edge_poll(app: &mut App) {
     let mut p = POINT::default();
     // SAFETY: reads the pointer position into a local.
     if unsafe { GetCursorPos(&mut p) }.is_err() {
         return;
     }
-    let near = app.bars.iter().any(|b| {
-        let a = b.screen.area;
-        p.x >= a.left && p.x < a.right && p.y < a.bottom && p.y >= a.bottom - (a.bottom - a.top) / 4
-    });
+    let (edge, x, y) = (view::edge(app), p.x as f32, p.y as f32);
+    let near = app.bars.iter().any(|b| edge.near_edge(view::area(&b.screen.area), x, y));
     let every = if near { 50 } else { 200 };
     if EDGE_EVERY.replace(every) != every {
         set_timer(app.main, T_EDGE, every);
     }
-    let under = app.bars.iter().position(|b| {
-        let a = b.screen.area;
-        !b.out && b.shown <= 0.0 && p.y >= a.bottom - 1 && p.y < a.bottom && p.x >= a.left && p.x < a.right
-    });
+    let under = app.bars.iter().position(|b| !b.out && b.shown <= 0.0 && edge.at_edge(view::area(&b.screen.area), x, y));
     let Some(i) = under else {
         EDGE_SINCE.set(-1.0);
         return;
@@ -961,25 +959,27 @@ fn edge_poll(app: &mut App) {
     }
 }
 
-/// Registers a dock as an app bar keeping `rc` (the bottom strip) free of maximized windows,
-/// or removes it (`None`).
-fn appbar(hwnd: HWND, rc: Option<RECT>) {
-    let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: hwnd, uCallbackMessage: WM_APPBAR, uEdge: ABE_BOTTOM, ..Default::default() };
+/// Registers a dock as an app bar keeping `rc` (the strip along its screen edge) free of
+/// maximized windows, or removes it (`None`).
+fn appbar(hwnd: HWND, at: Option<(layout::Edge, RECT)>) {
+    let mut d = APPBARDATA { cbSize: std::mem::size_of::<APPBARDATA>() as u32, hWnd: hwnd, uCallbackMessage: WM_APPBAR, ..Default::default() };
     // SAFETY: a struct of the size it is given, for our own window.
     unsafe {
-        match rc {
+        match at {
             None => {
                 SHAppBarMessage(ABM_REMOVE, &mut d);
             }
-            Some(rc) => {
+            Some((edge, rc)) => {
+                d.uEdge = if edge == layout::Edge::Top { ABE_TOP } else { ABE_BOTTOM };
                 let new = SHAppBarMessage(ABM_NEW, &mut d);
                 let h = rc.bottom - rc.top;
                 d.rc = rc;
                 let q = SHAppBarMessage(ABM_QUERYPOS, &mut d);
                 let asked = (d.rc.top, d.rc.bottom);
-                d.rc.top = d.rc.bottom - h;
+                let strip = edge.after_query(view::area(&d.rc), h as f32);
+                (d.rc.top, d.rc.bottom) = (strip.y as i32, strip.bottom() as i32);
                 let s = SHAppBarMessage(ABM_SETPOS, &mut d);
-                log(&format!("appbar new {new} query {q} {asked:?} set {s} -> {}..{}", d.rc.top, d.rc.bottom));
+                log(&format!("appbar new {new} query {q} {asked:?} set {s} -> {}..{} {edge:?}", d.rc.top, d.rc.bottom));
             }
         }
     }
@@ -1053,7 +1053,8 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                         let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut p);
                     }
                     let b = &app.bars[i];
-                    let (x, y) = layout::in_window((p.x, p.y), (b.x, b.y + b.slide_y), b.room);
+                    let inset = view::edge(app).inset(b.room as f32) as i32;
+                    let (x, y) = layout::in_window((p.x, p.y), (b.x, b.y + b.slide_y), inset);
                     bar_message(app, i, hwnd, msg, w, LPARAM(((y as u16 as u32) << 16 | x as u16 as u32) as i32 as isize))
                 }
                 _ => None,
@@ -1828,7 +1829,7 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
 extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     if msg == WM_GETMINMAXINFO {
         // Our windows take the sizes they are given: without this Windows keeps each at least its
-        // minimum tracking size (160 x 28), which made the 2-pixel strip at the bottom edge 28
+        // minimum tracking size (160 x 28), which made the 2-pixel strip at the screen's edge 28
         // tall and moved it off the edge (the dock stopped coming out). Answered here, not
         // through the app: it arrives inside SetWindowPos, while the app is busy.
         // SAFETY: for WM_GETMINMAXINFO, lparam points to a MINMAXINFO.

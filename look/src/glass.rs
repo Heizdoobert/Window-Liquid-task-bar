@@ -25,7 +25,8 @@ use crate::theme::{Glass, Paint, Palette};
 /// A pane inside its window, all in physical pixels. The window can
 /// be larger than the pane; the shadow fills what room there is.
 ///
-/// `radius` 0 is a docked bar: it spans the screen, so only its top edge is glass. Bending at
+/// `radius` 0 is a docked bar: it spans the screen, so only its inner edge is glass (the top one,
+/// or with `edge_below` the bottom one). Bending at
 /// the other edges would show as diagonal seams in square corners.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Pane {
@@ -36,6 +37,8 @@ pub struct Pane {
     pub w: f32,
     pub h: f32,
     pub radius: f32,
+    /// A docked bar at the top of the screen: its glass edge is the bottom one.
+    pub edge_below: bool,
     /// Pixels per DIP.
     pub scale: f32,
 }
@@ -60,7 +63,10 @@ impl Pane {
     /// Depth inside the outline (negative outside) and the outward normal of the nearest edge.
     fn at(&self, x: f32, y: f32) -> (f32, [f32; 2]) {
         if self.radius <= 0.0 {
-            return (y - self.y, [0.0, -1.0]);
+            return match self.edge_below {
+                false => (y - self.y, [0.0, -1.0]),
+                true => (self.y + self.h - y, [0.0, 1.0]),
+            };
         }
         let half = [self.w / 2.0, self.h / 2.0];
         let r = self.radius.min(half[0]).min(half[1]);
@@ -201,6 +207,7 @@ mod tests {
             w: w as f32,
             h: h as f32,
             radius: 16.0 * s,
+            edge_below: false,
             scale: s,
         }
     }
@@ -285,6 +292,34 @@ mod tests {
     }
 
     #[test]
+    fn a_docked_bar_at_the_top_bends_at_the_bottom() {
+        let t = Theme::default();
+        for s in SCALES {
+            let mut floating = pane(s);
+            let (map, lit) = (bend_map(&floating, &t.glass), light(&floating, &t.glass, &t.dark, false));
+            floating.edge_below = true;
+            // The flag is for docked bars only.
+            assert!(bend_map(&floating, &t.glass) == map);
+            assert!(light(&floating, &t.glass, &t.dark, false) == lit);
+
+            let mut p = Pane { radius: 0.0, ..pane(s) };
+            p.h = p.window.1 as f32;
+            let top = bend_map(&p, &t.glass);
+            p.edge_below = true;
+            let bottom = bend_map(&p, &t.glass);
+            let row = p.window.0 * 4;
+            for (a, b) in top.chunks(row).rev().zip(bottom.chunks(row)) {
+                for (a, b) in a.chunks(4).zip(b.chunks(4)) {
+                    assert_eq!((a[0], a[2]), (b[0], b[2]));
+                    assert!((i32::from(a[1]) + i32::from(b[1]) - 256).abs() <= 1);
+                }
+            }
+            assert!(bottom[bottom.len() - 3] > 128, "looks down");
+            assert_eq!(bottom[..4], [0, 128, 128, 255]);
+        }
+    }
+
+    #[test]
     fn light_levels() {
         let t = Theme::default();
         for s in SCALES {
@@ -329,6 +364,7 @@ mod tests {
                     w: w as f32,
                     h: h as f32,
                     radius,
+                    edge_below: false,
                     scale: 3.0,
                 };
                 assert_eq!(bend_map(&p, &t.glass).len(), w * h * 4);

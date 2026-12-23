@@ -235,6 +235,7 @@ mod tests {
             w: 160.0,
             h: 48.0,
             radius: 16.0,
+            edge_below: false,
             scale: 1.0,
         };
         let glass = compose(&b, (20, top as i32), &pane, &s);

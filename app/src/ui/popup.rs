@@ -2,6 +2,7 @@
 //! panels (control center, calendar, power) and the menus with their commands.
 
 use super::*;
+use crate::layout::Edge;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PopupSpot {
@@ -102,7 +103,7 @@ impl PopupKind {
     pub fn sticky(&self) -> bool {
         matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
     }
-    /// A page of the control center (it keeps its bottom edge when it changes size).
+    /// A page of the control center (it keeps its edge by the dock when it changes size).
     pub fn page(&self) -> bool {
         matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
     }
@@ -248,19 +249,23 @@ impl App {
         self.show_menu(bar, spot, m, MenuOn::Bar);
     }
 
-    /// Shows a menu just above a dock spot.
+    /// Shows a menu just off a dock spot, on the dock's inner side.
     pub(super) fn show_menu(&mut self, bar: usize, spot: Spot, m: Vec<MenuLine>, on: MenuOn) {
-        let (x, top) = self.spot_screen(bar, spot);
-        let top = self.bars.get(bar).map_or(top, |b| top.min(b.y + b.room));
+        let (x, mut y) = self.spot_screen(bar, spot);
+        let edge = crate::view::edge(self);
+        if edge == Edge::Bottom {
+            y = self.bars.get(bar).map_or(y, |b| y.min(b.y + b.room));
+        }
         let s = self.scale(bar);
         self.popup.bar = bar;
-        self.open_menu(x, top, true, s, m, on);
+        self.open_menu(x, y, Some(edge), s, m, on);
     }
 
-    /// Shows a menu: centred above (`above`) or hanging from the point (`x`, `y`) on the
-    /// screen, kept on that screen. It is glass like the panels, stays until a row is picked or
-    /// it is clicked off, and Start or a click on the dock puts it away.
-    pub fn open_menu(&mut self, x: i32, y: i32, above: bool, s: f32, m: Vec<MenuLine>, on: MenuOn) {
+    /// Shows a menu: centred off a dock on `dock`'s edge (`y`: the dock's inner side), or hanging
+    /// from the point (`x`, `y`) on the screen, kept on that screen. It is glass like the panels,
+    /// stays until a row is picked or it is clicked off, and Start or a click on the dock puts it
+    /// away.
+    pub fn open_menu(&mut self, x: i32, y: i32, dock: Option<Edge>, s: f32, m: Vec<MenuLine>, on: MenuOn) {
         self.hide_popup();
         self.menu = m;
         self.menu_on = Some(on);
@@ -270,8 +275,11 @@ impl App {
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let area = work_area_at(x, y);
         let gap = (8.0 * s) as i32;
-        let (mut px, mut py) = if above { (x - w / 2, y - h - gap) } else { (x + 2, y + 2) };
-        if !above && py + h > area.bottom - gap {
+        let (mut px, mut py) = match dock {
+            Some(edge) => edge.popup_at(Rect::new(x as f32, y as f32, 0.0, 0.0), x, (w, h), gap, gap, crate::view::area(&area)),
+            None => (x + 2, y + 2),
+        };
+        if dock.is_none() && py + h > area.bottom - gap {
             py = y - h - 2;
         }
         px = logic::fit(px, area.left + gap, area.right - gap - w);
@@ -568,8 +576,8 @@ impl App {
         }
     }
 
-    /// The control center grows or shrinks (brightness found, a track started), keeping its
-    /// bottom edge where it is.
+    /// The control center grows or shrinks (brightness found, a track started), keeping the
+    /// edge by the dock where it is.
     fn fit_panel(&mut self) {
         let Some(kind) = self.popup.kind.clone().filter(PopupKind::page) else { return };
         let (w, h) = crate::view::popup_size(self, &kind, self.popup.scale);
@@ -577,7 +585,9 @@ impl App {
         if (w, h) == (self.popup.w, self.popup.h) {
             return;
         }
-        self.popup.y += self.popup.h - h;
+        if crate::view::edge(self) == Edge::Bottom {
+            self.popup.y += self.popup.h - h;
+        }
         (self.popup.w, self.popup.h) = (w, h);
         // The new page drawn at its size first, then the window moved: no stretched frame.
         crate::draw_popup_now(self);
@@ -702,7 +712,7 @@ impl App {
     }
 
     /// Turns the open control center to one of its pages, its data read first. The panel keeps
-    /// its bottom edge where it is.
+    /// its edge by the dock where it is.
     pub(super) fn go_page(&mut self, kind: PopupKind) {
         self.load_page(&kind);
         crate::log(&format!("panel {kind:?}"));
@@ -849,6 +859,7 @@ impl App {
             return;
         };
         let (w, h) = crate::view::popup_size(self, &kind, s);
+        let edge = crate::view::edge(self);
         let (cx, top) = match spot {
             Some(sp) => {
                 let (x, y) = self.spot_screen(bar, sp);
@@ -860,8 +871,11 @@ impl App {
         let area = b.screen.area;
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let x = logic::fit(cx - w / 2, area.left + 8, area.right - 8 - w);
-        let top = if top == 0 { b.y } else { b.y.min(top) };
-        let y = top - h - (10.0 * s) as i32;
+        let gap = (10.0 * s) as i32;
+        let y = match edge {
+            Edge::Bottom => (if top == 0 { b.y } else { b.y.min(top) }) - h - gap,
+            Edge::Top => edge.popup_at(Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32), cx, (w, h), gap, 8, crate::view::area(&area)).1,
+        };
         let same = self.popup.kind.as_ref() == Some(&kind) && (self.popup.x, self.popup.y, self.popup.w, self.popup.h) == (x, y, w, h);
         self.popup.kind = Some(kind);
         self.popup.scale = s;
@@ -996,7 +1010,12 @@ impl App {
         unsafe {
             let _ = GetCursorPos(&mut p);
         }
-        let on_popup = p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h + 14;
+        // With the gap between the pop-up and the dock.
+        let (above, below) = match crate::view::edge(self) {
+            Edge::Bottom => (0, 14),
+            Edge::Top => (14, 0),
+        };
+        let on_popup = p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y - above && p.y < self.popup.y + self.popup.h + below;
         !on_popup && !self.on_dock(self.popup.bar, p)
     }
 
@@ -1011,7 +1030,7 @@ impl App {
             }
         }
         let s = self.launcher.scale;
-        self.open_menu(x, y, false, s, m, MenuOn::LauncherRow(r));
+        self.open_menu(x, y, None, s, m, MenuOn::LauncherRow(r));
     }
 
     /// The launcher's power button: the power panel just above it, its right edge on the

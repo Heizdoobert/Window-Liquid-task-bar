@@ -348,7 +348,7 @@ impl Frame {
 }
 
 /// A point on the screen, in the pixels of the dock's window: `bar` is the dock's top left corner
-/// on the screen, `room` the window's part above it.
+/// on the screen, `room` the window's part above it (`Edge::inset`).
 pub fn in_window(at: (i32, i32), bar: (i32, i32), room: i32) -> (i32, i32) {
     (at.0 - bar.0, at.1 - bar.1 + room)
 }

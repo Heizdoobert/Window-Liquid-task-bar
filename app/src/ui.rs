@@ -36,7 +36,7 @@ pub use popup::*;
 
 /// Measures (the dock's own: `layout::Metrics`) in device-independent pixels (scaled by each screen's DPI).
 pub mod size {
-    /// The room above the dock for its shadow.
+    /// The room for the dock's shadow, on its side away from the screen's edge.
     pub const ROOM: f32 = 20.0;
     pub const LAUNCHER_W: f32 = 620.0;
     pub const LAUNCHER_H: f32 = 600.0;

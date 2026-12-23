@@ -108,9 +108,14 @@ pub fn metrics(app: &App) -> Metrics {
     Metrics::from_theme(app.themes.current(), c.size, c.docked)
 }
 
+/// The screen edge the docks are on.
+pub fn edge(app: &App) -> Edge {
+    app.store.config().edge.into()
+}
+
 /// Where a dock and its windows go on a screen.
 pub fn bar_frame(app: &App, screen: &glass::Screen) -> layout::Frame {
-    layout::frame(area(&screen.area), screen.scale, Edge::Bottom, &metrics(app), (size::ROOM * screen.scale).round())
+    layout::frame(area(&screen.area), screen.scale, edge(app), &metrics(app), (size::ROOM * screen.scale).round())
 }
 
 /// What `ui.rs` calls a place on the dock.
@@ -140,7 +145,7 @@ pub fn spot_of(t: Target) -> Spot {
 /// Where everything on dock `i` goes, left to right.
 pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     let s = app.scale(i);
-    let m = metrics(app);
+    let (m, edge) = (metrics(app), edge(app));
     let Some(bar) = app.bars.get(i).map(|b| bar_frame(app, &b.screen).bar) else { return Layout::default() };
     let small = (m.small * s).round();
 
@@ -177,10 +182,10 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     end.extend([(Target::Clock, clock.ceil()), (Target::Notifications, small), (Target::ShowDesktop, (m.strip * s).round())]);
 
     let tray: Vec<TrayId> = app.tray.iter().filter(|t| t.promoted).map(|t| t.id()).collect();
-    layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge: Edge::Bottom, metrics: m, start: &start, items: &items, extras: &extras, tray: &tray, tray_hidden: app.tray.len() > tray.len(), end: &end })
+    layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge, metrics: m, start: &start, items: &items, extras: &extras, tray: &tray, tray_hidden: app.tray.len() > tray.len(), end: &end })
 }
 
-fn area(r: &RECT) -> Rect {
+pub fn area(r: &RECT) -> Rect {
     Rect::new(r.left as f32, r.top as f32, (r.right - r.left) as f32, (r.bottom - r.top) as f32)
 }
 
@@ -340,11 +345,12 @@ pub fn more_menu(app: &mut App, i: usize) -> (Vec<MenuLine>, Vec<Pick>) {
     (lines, picks)
 }
 
-/// The dock's liquid shape, at the bottom of its window.
+/// The dock's liquid shape, on its window's side by the screen's edge.
 pub fn dock_shape(app: &App, i: usize) -> crate::liquid::Shape {
     let b = &app.bars[i];
-    let s = b.screen.scale;
-    crate::liquid::Shape::new(b.room as f32, b.w as f32, b.h as f32, metrics(app).radius * s, s, true)
+    let (s, edge) = (b.screen.scale, edge(app));
+    let shape = crate::liquid::Shape::new(edge.inset(b.room as f32), b.w as f32, b.h as f32, metrics(app).radius * s, s, true);
+    crate::liquid::Shape { edge_below: edge == Edge::Top, ..shape }
 }
 
 pub fn draw_bar(app: &mut App, i: usize) {
@@ -352,10 +358,11 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let b = &app.bars[i];
     let room = b.room as f32;
     let (w, h) = (b.w as f32, b.h as f32);
+    let inset = edge(app).inset(room);
     // The glass under everything: live (what is behind the dock) or from the wallpaper.
     match b.behind.as_ref().filter(|x| x.has_frame) {
         Some(live) => {
-            let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - b.room - live.band.top) as f32);
+            let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - inset as i32 - live.band.top) as f32);
             let outline = dock_shape(app, i).outline();
             if let Err(e) = app.gfx.draw_glass(live, x, y, &outline, &format!("bend:{i}"), &format!("light:{i}")) {
                 crate::log(&format!("live glass draw: {e}"));
@@ -370,8 +377,8 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let round = m.button_radius * s;
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     for p in &l.places {
-        // The buttons sit in the dock, below the room kept for its shadow.
-        let r = Rect::new(p.rect.x, p.rect.y + room, p.rect.w, p.rect.h);
+        // The buttons sit in the dock, past any of the room for its shadow that is above it.
+        let r = Rect::new(p.rect.x, p.rect.y + inset, p.rect.w, p.rect.h);
         let spot = spot_of(p.target);
         let active = match p.target {
             Target::Item(n) => app.active_window(n).is_some(),

@@ -28,6 +28,7 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - Người dùng đã chạy app với `--qa` và báo click bị trễ (phần 7). Chạy thường (không `--qa`) chưa có lần nào được ghi nhận; `qa\*.ps1` chưa chạy. "Xong" trong tài liệu này nghĩa là xong phía code.
 - **Sau dọn C4 và render bước 5** (cùng máy, GNU host): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0: 108 passed, 1 ignored (`glassbar`) + 27 (`liquid-look`) + 6 (`liquid-taskband`) passed; `roundtrip` tự bỏ qua. App không được chạy.
 - **Nối `theme`, `size`, `docked`** (đọc lúc khởi động và mỗi khi `config.toml` được lưu; `size`, `docked` hoặc số đo của theme đổi thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 30 (`liquid-look`) + 6 (`liquid-taskband`). App không được chạy.
+- **Nối `edge`** (`"top"` hoặc `"bottom"`, lúc khởi động và khi lưu `config.toml`; đổi cạnh thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -129,8 +130,8 @@ cargo clippy --locked --workspace --all-targets
 
 Khóa trong `config.toml` (mẫu và giá trị mặc định ở `app/src/config.rs`, `TEMPLATE`):
 
-- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`, `tray.show_all`, `size`, `docked`, `theme`.
-- Đọc và kiểm tra được nhưng chưa có tác dụng: `edge`, `windows_on`, `combine` (D7).
+- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`, `tray.show_all`, `size`, `docked`, `theme`, `edge`.
+- Đọc và kiểm tra được nhưng chưa có tác dụng: `windows_on`, `combine` (D7).
 
 Cross-build từ Linux: `cargo zigbuild --locked --release --target x86_64-pc-windows-gnu`.
 
@@ -186,13 +187,13 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 ### Còn mở
 
-- **B12 (còn một phần).** `bar_frame` và `bar_layout` luôn dùng `Edge::Bottom` (khóa `edge`). `size`, `docked` và `theme` đã nối.
 - **C4 (còn phần nhìn).** Theme sáng và high contrast chưa từng được nhìn thấy.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
-- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`. Phần không dùng Win32 cho `combine`, `windows_on`, `edge` đã có trong `app/src/layout.rs` (`app_room`, `combining`, `showing`, `From<config::Edge>`, `impl Edge`, `Frame::reserve_rect`, `Frame::input_area`), có test, **chưa nối**. `cargo clippy --locked --workspace --all-targets` không cảnh báo; `cargo test --locked --workspace`: 114 qua và 1 bỏ qua (app), 27 (look), 6 (taskband).
+- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`). Phần không dùng Win32 cho `combine`, `windows_on` đã có trong `app/src/layout.rs` (`app_room`, `combining`, `showing`), có test, **chưa nối**.
 
 ### Đã xong
 
+- **B12** (`size`, `docked`, `theme`, `edge` đã nối): xong code, chưa kiểm trên Windows (mục 24 đến 27 phần 8).
 - **A1, A2** (một guard; trả taskbar khi sign-out): `84c87a5`; từ `d171b27` sign-out luôn trả taskbar rồi thoát, kể cả khi autostart bật.
 - **A3, A4** (một thư mục dữ liệu `store::data_dir()`, mang theo `taskbar.txt`; autostart chỉ là Run key, mặc định tắt): `59b3acf`, `07463d6`.
 - **A5, A6** (message ID ở `messages.rs`, không dùng +60 đến +71 là message QA; lỗi khi gỡ): `777ba41`.
@@ -314,3 +315,5 @@ Bản mẫu ở `docs/prototype/` có bộ giá trị khởi đầu khác; khi k
 - Trước khi phát hành exe: thêm licence text đầy đủ của các crate.
 24. [ ] `size` (compact, standard, touch) và `docked` đổi khi app đang chạy: dock đổi cỡ ngay, dải app bar đổi theo, cửa sổ phóng to không bị dock che hay hở; auto-hide vẫn trượt đúng.
 25. [ ] `theme`: đặt file trong `%APPDATA%\liquid-taskbar\themes\`, đổi `theme` khi app đang chạy; tên file không có hoặc nội dung sai thì hiện hộp báo lỗi và giữ theme cũ.
+26. [ ] `edge = "top"`: app bar giữ dải trên cùng, cửa sổ phóng to nằm dưới dock; auto-hide trượt lên khỏi màn hình và hiện lại khi trỏ vào mép trên; dock tránh sang bên khi có cửa sổ phóng to. Menu, preview, panel, launcher, nút nguồn mở xuống dưới và nằm trong màn hình. Kính docked có viền ở mép dưới.
+27. [ ] Đổi `edge` giữa `bottom` và `top` khi app đang chạy (cả auto-hide, nhiều màn hình, màn hình xếp dọc): không còn dải app bar cũ; `bottom` giống như trước.

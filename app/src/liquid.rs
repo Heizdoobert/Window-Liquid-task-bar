@@ -233,7 +233,7 @@ fn paint_wallpaper(path: &str, fit: Fit, screen: &Screen, y0: usize, out: &mut [
 // ---------- Glass ----------
 
 /// A pane of glass inside its window, in window pixels. `radius` 0 is a docked bar: it spans
-/// the screen and only its top edge is glass.
+/// the screen and only its inner edge is glass.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub x: f32,
@@ -241,12 +241,14 @@ pub struct Shape {
     pub w: f32,
     pub h: f32,
     pub radius: f32,
+    /// `Pane::edge_below`.
+    pub edge_below: bool,
 }
 
 impl Shape {
-    /// A `w` x `h` pane `room` pixels below its window's top.
+    /// A `w` x `h` pane `room` pixels below its window's top, its glass edge at the top if docked.
     pub fn new(room: f32, w: f32, h: f32, radius: f32, _s: f32, _bold: bool) -> Shape {
-        Shape { x: 0.0, y: room, w, h, radius }
+        Shape { x: 0.0, y: room, w, h, radius, edge_below: false }
     }
 
     /// The outline, as points around it, for the mask that cuts the glass.
@@ -269,7 +271,7 @@ impl Shape {
     }
 
     fn pane(&self, ww: usize, wh: usize, s: f32) -> Pane {
-        Pane { window: (ww, wh), x: self.x, y: self.y, w: self.w, h: self.h, radius: self.radius, scale: s }
+        Pane { window: (ww, wh), x: self.x, y: self.y, w: self.w, h: self.h, radius: self.radius, edge_below: self.edge_below, scale: s }
     }
 }
 
