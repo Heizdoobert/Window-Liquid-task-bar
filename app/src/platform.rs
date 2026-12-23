@@ -15,7 +15,6 @@ use windows::core::*;
 pub const GLASSBAR_MARK: usize = 0x6C61_7373;
 const NO_WINDOW: u32 = 0x0800_0000;
 
-/// Brings a window to the front, restoring it when minimized.
 /// Whether Windows says something full screen is running (a Direct3D game, a presentation,
 /// a full-screen app): its taskbar stays away then, and so does the dock.
 pub fn full_screen_busy() -> bool {
@@ -69,6 +68,10 @@ pub fn known_game(exe: &str) -> bool {
     found
 }
 
+/// Brings a window to the front, restoring it when minimized.
+///
+/// A QA run only asks: it types nothing (the Alt tap is logged) and joins no other thread's input.
+/// Windows may then refuse to bring the window forward.
 pub fn focus(h: HWND) {
     // SAFETY: Win32 calls on window handles; AttachThreadInput is undone before returning.
     unsafe {
@@ -88,16 +91,19 @@ pub fn focus(h: HWND) {
         // Tapping Alt lets a background process take the foreground. An unassigned key (0xE8)
         // pressed while Alt is down keeps the window in front from opening its menu bar on the
         // release (a lone Alt would, and its next key would then ring the alert sound).
-        keybd_event(VK_MENU.0 as u8, 0, Default::default(), GLASSBAR_MARK);
-        keybd_event(0xE8, 0, Default::default(), GLASSBAR_MARK);
-        keybd_event(0xE8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
-        keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
+        crate::log("action focus-tap");
+        if !crate::qa() {
+            keybd_event(VK_MENU.0 as u8, 0, Default::default(), GLASSBAR_MARK);
+            keybd_event(0xE8, 0, Default::default(), GLASSBAR_MARK);
+            keybd_event(0xE8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
+            keybd_event(VK_MENU.0 as u8, 0, KEYEVENTF_KEYUP, GLASSBAR_MARK);
+        }
         // The tap is normally enough. Only if Windows still refuses is our input joined to the
         // front window's for the one call, and never while a mouse button is down (joined input
         // shares the pointer's capture: the pointer could stay with the other program).
         let _ = SetForegroundWindow(h);
         let buttons = [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON].iter().any(|b| GetAsyncKeyState(b.0 as i32) < 0);
-        let attach = GetForegroundWindow() != h && fg_thread != 0 && fg_thread != me && !buttons && std::env::var_os("GLASSBAR_BISECT_C").is_none();
+        let attach = crate::logic::joins_input(crate::qa(), GetForegroundWindow() == h, fg_thread, me, buttons, std::env::var_os("GLASSBAR_BISECT_C").is_some());
         if attach && AttachThreadInput(me, fg_thread, true).as_bool() {
             let _ = SetForegroundWindow(h);
             let _ = AttachThreadInput(me, fg_thread, false);

@@ -204,6 +204,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **D1 đến D3** (tray trên thread riêng, `ButtonId`, jump list): `aad5750`.
 - **D4, D5, D6, D8** (config theo dõi file, status theo thông báo, `own_launcher`, giữ pin khi đích vắng mặt): `59b3acf`, `1536054`.
 - **D9, D10** (nối `taskband/`, vẽ badge và progress; một bản crate `windows`): `7d31e29`, `1536054`, `6cc7468`.
+- **`--qa` không còn đụng bàn phím hay luồng nhập**: `platform::focus` chỉ ghi log `action focus-tap` thay cho cú gõ Alt, và không `AttachThreadInput` (`logic::joins_input`, có test). Chưa kiểm trên Windows.
 
 ### E. Sau khi chạy ổn
 
@@ -222,6 +223,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Với `--log`, tooltip của tray và giá trị đã copy được ghi vào log. Xem lại log trước khi chia sẻ.
 - App đã lấy `ITaskbarList3` trước khi `Taskband` chạy có thể không gửi badge cho đến khi app đó khởi động lại.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
+- Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
 
 ## 8. Checklist Windows 11, theo ưu tiên
 

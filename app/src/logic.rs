@@ -43,6 +43,13 @@ pub fn removed(path: &str, exists: impl Fn(&str) -> bool) -> bool {
     !exists(path) && root(path).is_none_or(|r| exists(&r))
 }
 
+/// Whether bringing a window forward may join our input to the front window's thread: only when
+/// Windows refused without that (`in_front` false), there is another thread to join, no mouse
+/// button is down, it is not switched off (`off`), and never in a QA run.
+pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_down: bool, off: bool) -> bool {
+    !qa && !in_front && front_thread != 0 && front_thread != me && !button_down && !off
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +97,16 @@ mod tests {
         assert!(removed(r"\\nas\apps\a.exe", there(&[r"\\nas\apps\"])));
         assert!(removed("a.exe", there(&[r"C:\"])));
         assert!(removed("é:", there(&[])), "odd text does not panic");
+    }
+
+    #[test]
+    fn input_is_joined_only_when_refused_and_never_in_qa() {
+        assert!(joins_input(false, false, 7, 8, false, false));
+        assert!(!joins_input(true, false, 7, 8, false, false), "QA run");
+        assert!(!joins_input(false, true, 7, 8, false, false), "already in front");
+        assert!(!joins_input(false, false, 0, 8, false, false), "nothing in front");
+        assert!(!joins_input(false, false, 8, 8, false, false), "our own thread");
+        assert!(!joins_input(false, false, 7, 8, true, false), "mouse button down");
+        assert!(!joins_input(false, false, 7, 8, false, true), "switched off");
     }
 }
