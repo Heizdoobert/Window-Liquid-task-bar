@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A made-up MPRIS player. Usage: fake_mpris.py NAME IDENTITY DESKTOP_ENTRY TITLE ARTIST
 
-Reads "play", "pause" and "quit" lines on stdin; prints each method it is asked to run.
+Reads "play", "pause", "title X" and "quit" lines on stdin; prints each method it is asked to run.
 """
 import sys
 
@@ -57,6 +57,14 @@ def set_status(value):
                     GLib.Variant('(sa{sv}as)', (PLAYER, changed, [])))
 
 
+def set_title(value):
+    global title
+    title = value
+    changed = {'Metadata': get(None, None, None, None, 'Metadata')}
+    bus.emit_signal(None, PATH, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                    GLib.Variant('(sa{sv}as)', (PLAYER, changed, [])))
+
+
 def call(_bus, _sender, _path, _iface, method, _args, invocation):
     print(method, flush=True)
     if method == 'PlayPause':
@@ -70,6 +78,8 @@ def command(channel, _condition):
         set_status('Playing')
     elif line == 'pause':
         set_status('Paused')
+    elif line.startswith('title '):
+        set_title(line[len('title '):])
     else:
         loop.quit()
         return False

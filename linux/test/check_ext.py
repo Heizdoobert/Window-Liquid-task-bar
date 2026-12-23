@@ -231,6 +231,11 @@ try:
     alpha = Player('alpha', 'Alpha')
     point('chip-shows-playing', wait(lambda: chip() == 'Song Alpha - Artist Alpha'), repr(chip()))
 
+    alpha.send('title Next Track')
+    point('chip-follows-a-new-track', wait(lambda: chip() == 'Next Track - Artist Alpha'), repr(chip()))
+    alpha.send('title Song Alpha')
+    wait(lambda: chip() == 'Song Alpha - Artist Alpha')
+
     move(*centre('liquidDockChip'))
     js(f'(() => {{ {find}globalThis.liquidEvents = []; globalThis.liquidChip = find(Main.uiGroup, "liquidDockChip"); '
        'globalThis.liquidSpy = liquidChip.connect("captured-event", (o, e) => { '
