@@ -1203,6 +1203,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             app.jumplist_ready();
             Some(LRESULT(0))
         }
+        WM_TASKBAND => {
+            app.badges.sync(&mut app.gfx);
+            app.dirty_bars();
+            Some(LRESULT(0))
+        }
         WM_SCREENS => {
             make_bars(app);
             Some(LRESULT(0))
