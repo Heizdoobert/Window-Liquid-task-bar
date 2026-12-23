@@ -16,12 +16,12 @@ chains. The dock draws its own glass from what is behind it (desktop duplication
 with Direct2D effects) or, without that, from the wallpaper (`liquid.rs`); the launcher and pop-ups use
 the same live picture (the dock's band reaches them, `view::panel_glass`), over the system's
 acrylic blur, which shows until the picture is there. The dock's window is `size::ROOM` taller
-than the dock: its top edge swells into it under the pointer (`view::step_weight`).
+than the dock; that room above the dock only holds the glass's shadow.
 
 ## Commands
 
 ```powershell
-$env:Path = "$env:USERPROFILE\.cargo\bin;C:\tools\winlibs\mingw64\bin;$env:Path"
+$env:Path = "$env:USERPROFILE\.cargo\bin;<folder with windres>;$env:Path"   # windres must be on PATH
 $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
 cargo build --release                       # target\release\glassbar.exe
 cargo test                                  # grouping, search, tray parsing, store, icons
@@ -126,5 +126,5 @@ labels. Sizes are in `ui::size` (device-independent pixels, scaled per screen).
 
 ## Toolchain (Windows, no Visual Studio)
 
-- Rust stable, GNU host, plus WinLibs MinGW-w64 (`windres`) in `C:\tools\winlibs\mingw64\bin`.
+- Rust stable, GNU host, plus `windres` on PATH (WinLibs MinGW-w64 provides it, for example in `C:\tools\winlibs\mingw64\bin`).
 - Builds go to `CARGO_TARGET_DIR=%LOCALAPPDATA%\glassbar-build\target`.

@@ -28,8 +28,7 @@ each screen. It does what the taskbar does, faster, and nothing else.
   over full-screen windows on, only games (and presentations) put it away: over a full-screen
   video or app it acts as anywhere else.
 - **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
-  a rim of light, a colour fringe, smooth corners). The pointer weighs on it: the top edge swells
-  under the pointer, follows it on a spring and is pushed in by a press. The launcher and panels
+  a rim of light, a colour fringe, smooth corners). The launcher and panels
   are the same live glass. Without the live picture the dock uses the wallpaper and the panels
   the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
   a full-screen window.
@@ -48,13 +47,14 @@ each screen. It does what the taskbar does, faster, and nothing else.
 ## On purpose, not in Glassbar
 
 - CPU, memory or uptime read-outs, phone links, widgets, weather, news.
-- Themes and a settings window. The few settings are on the control center's dock page (and
+- A settings window. The few settings are on the control center's dock page (and
   Always show the dock in the dock's right-click menu): always show, all displays, start with
-  Windows, web search engine.
+  Windows, web search engine. The theme is only the `theme` key in `config.toml`, a file name in
+  `themes\`, not a theme picker.
 
 ## Not in 0.1 yet
 
-- Badges and progress bars on buttons (`ITaskbarList3`): apps send them to Explorer's hidden
-  taskbar, which Glassbar cannot read.
+- Badges and progress bars on buttons (`ITaskbarList3`): in the code (`taskband/`), but not yet
+  checked with real apps on Windows, so not promised.
 - Apps' own jump-list tasks (only recent files are shown).
 - Dragging files onto a button to open them with that app.
