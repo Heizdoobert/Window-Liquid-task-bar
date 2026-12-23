@@ -234,8 +234,6 @@ fn paint_wallpaper(path: &str, fit: Fit, screen: &Screen, y0: usize, out: &mut [
 
 /// A pane of glass inside its window, in window pixels. `radius` 0 is a docked bar: it spans
 /// the screen and only its top edge is glass.
-///
-/// `swell` and `at` are not drawn: they go once `view.rs` and `main.rs` stop setting them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     pub x: f32,
@@ -243,14 +241,12 @@ pub struct Shape {
     pub w: f32,
     pub h: f32,
     pub radius: f32,
-    pub swell: f32,
-    pub at: f32,
 }
 
 impl Shape {
     /// A `w` x `h` pane `room` pixels below its window's top.
     pub fn new(room: f32, w: f32, h: f32, radius: f32, _s: f32, _bold: bool) -> Shape {
-        Shape { x: 0.0, y: room, w, h, radius, swell: 0.0, at: 0.0 }
+        Shape { x: 0.0, y: room, w, h, radius }
     }
 
     /// The outline, as points around it, for the mask that cuts the glass.
@@ -288,11 +284,6 @@ pub fn glass_maps(ww: usize, wh: usize, shape: &Shape, s: f32, _scale: f32) -> M
     (bend_map(&pane, &style.theme.glass), light(&pane, &style.theme.glass, style.palette(), false))
 }
 
-/// The maps no longer follow the pointer: the pictures at rest. Goes with `Shape::swell`.
-pub fn swell_maps(_ww: usize, _wh: usize, _shape: &Shape, _s: f32, _scale: f32, rest: &Maps) -> Maps {
-    rest.clone()
-}
-
 /// The displacement effect's scale at `s` pixels per DIP.
 pub fn bend_scale(s: f32) -> f32 {
     bend(&style().theme.glass, s).scale
@@ -302,9 +293,4 @@ pub fn bend_scale(s: f32) -> f32 {
 /// premultiplied BGRA rows. Solid does not read the backdrop.
 pub fn picture(b: &Backdrop, wx: i32, wy: i32, ww: usize, wh: usize, shape: &Shape, s: f32) -> Vec<u8> {
     wallpaper::compose(b, (wx, wy), &shape.pane(ww, wh, s), &style())
-}
-
-/// `picture` for a pane that fills its window (no room for a shadow).
-pub fn compose(b: &Backdrop, wx: i32, wy: i32, w: usize, h: usize, radius: f32, s: f32) -> Vec<u8> {
-    picture(b, wx, wy, w, h, &Shape::new(0.0, w as f32, h as f32, radius, s, true), s)
 }

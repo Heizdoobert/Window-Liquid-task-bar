@@ -297,7 +297,7 @@ pub struct Frame {
     /// The dock (screen pixels).
     pub bar: Rect,
     /// The window it needs: with the margin around it, so clicks at the screen's edge reach it,
-    /// and `room` on its inner side for the glass to swell into.
+    /// and `room` on its inner side for the glass's shadow.
     pub window: Rect,
     /// Where the pointer is on the dock: the dock and its margin, to the screen's edge and corners.
     pub reach: Rect,
