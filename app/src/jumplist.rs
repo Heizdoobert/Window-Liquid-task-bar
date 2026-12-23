@@ -5,9 +5,6 @@
 //! Only what `IApplicationDocumentLists` gives. An app's own tasks and categories
 //! (`customDestinations`) are not read.
 
-// Allowed until `ui` asks here instead of reading them itself.
-#![allow(dead_code)]
-
 use crate::taskgroup::ButtonId;
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};

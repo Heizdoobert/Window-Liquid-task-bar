@@ -180,14 +180,37 @@ pub struct MenuLine {
 impl App {
     // ---------- Menus ----------
 
+    /// A button's menu. Its app's recent files join it when they have been read (`jumplist_ready`).
     pub(super) fn item_menu(&mut self, bar: usize, i: usize) {
+        let (Some(it), Some(id)) = (self.items.get(i), self.id_of(i)) else { return };
+        let windows = self.tracker.tasks.iter().filter(|t| it.windows.contains(&t.hwnd)).filter_map(|t| t.aumid.clone());
+        let entry = it.entry.and_then(|e| self.entries.get(e)).map(|e| e.app_id.clone());
+        let ids = windows.chain(it.aumid.clone()).chain(entry).collect();
+        self.jumplists.ask(id, ids, it.exe.clone());
+        self.recent_docs.clear();
+        self.show_item_menu(bar, i);
+    }
+
+    /// The recent files asked for came: the menu shows them if it is still that button's.
+    pub fn jumplist_ready(&mut self) {
+        let Some((id, files)) = self.jumplists.take() else { return };
+        if files.is_empty() || self.popup.kind != Some(PopupKind::Menu) || self.menu_on.as_ref() != Some(&MenuOn::Item(id.clone())) {
+            return;
+        }
+        let Some(i) = self.item(&id) else { return };
+        self.recent_docs = files;
+        // Drawn again in place: hiding it first (`open_menu`) would blink.
+        self.popup.kind = None;
+        self.show_item_menu(self.popup.bar, i);
+    }
+
+    fn show_item_menu(&mut self, bar: usize, i: usize) {
         let (Some(it), Some(id)) = (self.items.get(i).cloned(), self.id_of(i)) else { return };
         let mut m = Vec::new();
-        self.recent_docs = recent_documents(it.pin.and_then(|p| self.pins[p].app_id.clone()).or(it.aumid.clone()).or_else(|| it.entry.map(|e| self.entries[e].app_id.clone())).as_deref());
         if !self.recent_docs.is_empty() {
             m.push(line(0, "Recent"));
-            for (n, (name, _)) in self.recent_docs.iter().enumerate() {
-                m.push(with_icon(cmd::RECENT + n as u32, name, "file"));
+            for (n, file) in self.recent_docs.iter().enumerate() {
+                m.push(with_icon(cmd::RECENT + n as u32, &file.name, "file"));
             }
             m.push(sep());
         }
@@ -411,8 +434,8 @@ impl App {
                 }
             }
             cmd::RECENT.. => {
-                if let Some((_, path)) = self.recent_docs.get((c - cmd::RECENT) as usize).cloned() {
-                    apps::launch(&Launch::Open(path), false);
+                if let Some(file) = self.recent_docs.get((c - cmd::RECENT) as usize) {
+                    crate::jumplist::open(file.path.clone());
                 }
             }
             _ => {}
@@ -1030,40 +1053,6 @@ fn open_location(exe: &str) {
     if !crate::qa() {
         crate::platform::shell("explorer.exe", Some(&format!("/select,\"{exe}\"")), false);
     }
-}
-
-/// The files an app opened lately (its jump list's Recent), as (name, path).
-fn recent_documents(app_id: Option<&str>) -> Vec<(String, String)> {
-    use windows::Win32::System::Com::*;
-    use windows::Win32::UI::Shell::Common::IObjectArray;
-    use windows::Win32::UI::Shell::*;
-    let Some(id) = app_id else { return Vec::new() };
-    if crate::qa() {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    // SAFETY: COM objects created and released here; strings copied before they are freed.
-    unsafe {
-        let Ok(lists) = CoCreateInstance::<_, IApplicationDocumentLists>(&ApplicationDocumentLists, None, CLSCTX_INPROC_SERVER) else { return out };
-        if lists.SetAppID(&windows::core::HSTRING::from(id)).is_err() {
-            return out;
-        }
-        let Ok(arr) = lists.GetList::<IObjectArray>(ADLT_RECENT, 8) else { return out };
-        let n = arr.GetCount().unwrap_or(0);
-        for i in 0..n {
-            let Ok(item) = arr.GetAt::<IShellItem>(i) else { continue };
-            let text = |k: SIGDN| -> Option<String> {
-                let p = item.GetDisplayName(k).ok()?;
-                let s = p.to_string().ok();
-                CoTaskMemFree(Some(p.0 as _));
-                s
-            };
-            if let (Some(name), Some(path)) = (text(SIGDN_NORMALDISPLAY), text(SIGDN_DESKTOPABSOLUTEPARSING)) {
-                out.push((name, path));
-            }
-        }
-    }
-    out
 }
 
 /// The work area (the screen less app bars) of the screen a point is on.

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, controls, gfx, glass, install, liquid, logic, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::{apps, controls, gfx, glass, install, jumplist, liquid, logic, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::HBRUSH;
@@ -36,6 +36,8 @@ const WM_SECOND: u32 = 0x8000 + 28;
 const WM_PUT_AWAY: u32 = 0x8000 + 29;
 /// A dock's screen may have a new scale.
 const WM_DPI: u32 = 0x8000 + 33;
+/// The recent files asked for came (`jumplist`).
+const WM_JUMPLIST: u32 = 0x8000 + 36;
 // QA only.
 const WM_QA_WIN: u32 = 0x8000 + 60;
 const WM_QA_CLICK: u32 = 0x8000 + 61;
@@ -999,6 +1001,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_TRAY => {
             app.tray_changed();
+            Some(LRESULT(0))
+        }
+        WM_JUMPLIST => {
+            app.jumplist_ready();
             Some(LRESULT(0))
         }
         WM_SCREENS => {
@@ -1976,6 +1982,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         menu_on: None,
         last_active: Default::default(),
         recent_docs: Vec::new(),
+        jumplists: jumplist::JumpLists::start(main.0 as isize, WM_JUMPLIST),
         quit: false,
         frames: 0,
         mag: Vec::new(),

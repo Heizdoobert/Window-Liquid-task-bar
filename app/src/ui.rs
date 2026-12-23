@@ -89,7 +89,9 @@ pub struct App {
     pub menu_on: Option<MenuOn>,
     /// When each window was last in front (cycling through an app's windows).
     pub last_active: HashMap<isize, f64>,
-    pub recent_docs: Vec<(String, String)>,
+    /// The recent files in the open button menu, and the thread that reads them.
+    pub recent_docs: Vec<crate::jumplist::Recent>,
+    pub jumplists: crate::jumplist::JumpLists,
     pub quit: bool,
     pub frames: u64,
     /// Each button's magnification (1.0 at rest), and when it was last stepped.
