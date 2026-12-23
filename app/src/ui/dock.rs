@@ -124,8 +124,8 @@ pub struct Bar {
     pub slid_at: f64,
     /// The live picture of what is behind the dock (desktop duplication), when Windows gives
     /// one (it also holds the launcher's and the panel's part of the screen while they are
-    /// open); when it was last tried or lost, and the failures in a row since it last gave a
-    /// picture of its own; the shape its glass maps were made for.
+    /// open); when it was last tried or lost, and the failures in a row (from 1 again
+    /// once one held for over a minute); the shape its glass maps were made for.
     pub behind: Option<crate::gfx::Behind>,
     pub behind_tried: f64,
     pub behind_failures: u32,

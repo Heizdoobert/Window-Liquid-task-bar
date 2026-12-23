@@ -48,6 +48,9 @@ const T_BAND: usize = 16;
 
 /// Tries after the first to take the taskband.
 const BAND_RETRIES: u32 = 6;
+/// Timed tries after a failure to open live glass. Some causes stay (an HDR screen, one on
+/// another adapter); after these, only a dock that is drawn anyway tries again.
+const BEHIND_RETRIES: u32 = 6;
 
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -552,7 +555,7 @@ fn retry_behind_later(app: &App) {
     let left = app
         .bars
         .iter()
-        .filter(|b| b.behind.is_none() && b.behind_failures > 0 && b.shown > 0.0 && b.h != 0)
+        .filter(|b| b.behind.is_none() && (1..=BEHIND_RETRIES).contains(&b.behind_failures) && b.shown > 0.0 && b.h != 0)
         .map(|b| (b.behind_tried + behind_wait(b.behind_failures) - t).max(0.0))
         .min_by(f64::total_cmp);
     if let Some(left) = left {
