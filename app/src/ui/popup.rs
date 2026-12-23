@@ -562,6 +562,7 @@ impl App {
             self.dirty_bars();
             self.popup.dirty = true;
             self.fit_panel();
+            self.fit_overflow();
         }
     }
 

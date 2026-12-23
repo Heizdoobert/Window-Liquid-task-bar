@@ -207,8 +207,16 @@ impl App {
             }
         }
         self.dirty_bars();
+        self.fit_overflow();
+    }
+
+    /// An open overflow menu lists what the dock has no room for now: it grows, shrinks or,
+    /// with nothing left to list, closes. Called when the tray or the dock's row may have changed.
+    fn fit_overflow(&mut self) {
         if self.popup.kind == Some(PopupKind::Overflow) {
-            if crate::view::overflow_icons(self, self.popup.bar).is_empty() {
+            // A dock just made or rescaled has no place on screen yet, and may be gone.
+            let drawn = self.bars.get(self.popup.bar).is_some_and(|b| b.w > 0);
+            if !drawn || crate::view::overflow_icons(self, self.popup.bar).is_empty() {
                 self.hide_popup();
             } else {
                 self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
@@ -224,6 +232,7 @@ impl App {
             self.keep_focus(|app| app.status = s);
             self.dirty_bars();
             self.check_room();
+            self.fit_overflow();
         }
     }
 

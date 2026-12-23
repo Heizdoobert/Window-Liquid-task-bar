@@ -1073,6 +1073,15 @@ mod tests {
     }
 
     #[test]
+    fn focus_neighbour_needs_the_row_of_the_buttons_it_replaces() {
+        // 2 is focused; a first rebuild added 3 after it, this one closes 2.
+        let new = [1, 3, 4];
+        assert_eq!(after_rebuild(&[Some(1), None, Some(3), Some(4)], 1, &new, 9), Some(3));
+        // A row drawn before the first rebuild does not know 3, and passes it by.
+        assert_eq!(after_rebuild(&[Some(1), None, Some(4)], 1, &new, 9), Some(4));
+    }
+
+    #[test]
     fn states_in_words() {
         let s = ButtonState { windows: 3, active: true, ..Default::default() };
         assert_eq!(s.words(), "3 windows, active");
