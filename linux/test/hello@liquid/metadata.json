@@ -1,0 +1,6 @@
+{
+  "uuid": "hello@liquid",
+  "name": "Liquid hello",
+  "description": "Test bed probe: one coloured actor at the bottom that counts scroll events.",
+  "shell-version": ["50"]
+}
