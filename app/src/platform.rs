@@ -136,6 +136,31 @@ pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
     unsafe { ShellExecuteExW(&mut info) }.is_ok()
 }
 
+/// Where a launcher system tool is on this PC, by its full path; None when it is not there. By
+/// its bare name Windows would also look in other folders, and it can be run as administrator.
+pub fn tool_path(name: &str) -> Option<String> {
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+    let path = match name {
+        // Windows Terminal is a per-user app: what is on disk is its app execution alias.
+        "wt.exe" => {
+            let local = std::env::var_os("LOCALAPPDATA")?;
+            Path::new(&local).join(r"Microsoft\WindowsApps").join(name).to_str()?.to_owned()
+        }
+        "explorer.exe" | "regedit.exe" => {
+            let mut buf = [0u16; 260];
+            // SAFETY: writes into a local buffer of the given size.
+            let n = unsafe { GetSystemWindowsDirectoryW(Some(&mut buf)) } as usize;
+            if n == 0 || n >= buf.len() {
+                return None;
+            }
+            format!("{}\\{name}", String::from_utf16_lossy(&buf[..n]))
+        }
+        _ => crate::controls::system_file(name)?,
+    };
+    // Not `exists`: that follows the alias, which cannot be opened as a file.
+    (Path::new(&path).is_absolute() && std::fs::symlink_metadata(&path).is_ok()).then_some(path)
+}
+
 /// Runs a program as administrator with no window (Windows' consent prompt shows first) and
 /// waits for it, at most 30 s. True when it ran and finished with exit code 0. Called on a
 /// worker thread: it waits.
@@ -398,6 +423,19 @@ pub fn power(p: Power) {
                 let args: &[&str] = if p == Power::ShutDown { &["/s", "/hybrid", "/t", "0"] } else { &["/r", "/t", "0"] };
                 let _ = Command::new("shutdown.exe").args(args).creation_flags(NO_WINDOW).spawn();
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tool_tests {
+    #[test]
+    fn launcher_tools_resolve_to_existing_full_paths() {
+        // wt.exe is left out: Windows Terminal need not be installed.
+        for name in crate::search::tool_programs().filter(|n| *n != "wt.exe") {
+            let p = super::tool_path(name).unwrap_or_else(|| panic!("{name} not found"));
+            let p = std::path::Path::new(&p);
+            assert!(p.is_absolute() && p.exists(), "{name}: {}", p.display());
         }
     }
 }

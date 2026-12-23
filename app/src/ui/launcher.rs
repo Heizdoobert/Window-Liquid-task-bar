@@ -205,7 +205,14 @@ impl App {
             }
             self.launcher.rows = rows;
         } else {
-            self.launcher.rows = search::find(&q, &self.entries, &self.recent(), &self.web_search());
+            let mut rows = search::find(&q, &self.entries, &self.recent(), &self.web_search());
+            // Tools open by full path, here so that Enter, a click and the row menu's "Run as
+            // administrator" all get it. One that is not on this PC has no row.
+            rows.retain_mut(|f| match &mut f.launch {
+                Launch::Open(t) if f.kind == Kind::Tool && !t.starts_with("shell:") => crate::platform::tool_path(t).map(|p| *t = p).is_some(),
+                _ => true,
+            });
+            self.launcher.rows = rows;
         }
         // An open row menu stays with its row, or goes with it.
         if let Some(MenuOn::LauncherRow(r)) = &mut self.menu_on {

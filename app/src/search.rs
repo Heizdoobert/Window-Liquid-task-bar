@@ -106,6 +106,12 @@ const TOOLS: &[(&str, &str, &str, &str)] = &[
     ("Pictures", "photos images", "shell:My Pictures", "folder"),
 ];
 
+/// The tools that are programs or consoles, by file name: to be found on disk before they are
+/// opened. The `shell:` ones are not files.
+pub fn tool_programs() -> impl Iterator<Item = &'static str> {
+    TOOLS.iter().map(|t| t.2).filter(|t| !t.starts_with("shell:"))
+}
+
 /// How well `name` (with `extra` words) answers `query`; 0 when it does not. Higher is better:
 /// the whole name, then its start, then the start of one of its words, then its initials
 /// ("vsc" for Visual Studio Code), then anywhere in it, then the extra words.
