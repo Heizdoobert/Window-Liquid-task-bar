@@ -620,7 +620,7 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
     for c in 0..7u32 {
         let wd = (first + c) % 7;
         let name: String = date_text(2026, 1, 4 + wd, "ddd").chars().take(2).collect();
-        app.gfx.text(&name, gx + c as f32 * cw, 106.0 * s, cw, 12.0 * s, 500, paint::faint(Fill::None), Align::Center, 1, 0.0);
+        app.gfx.text(&name, gx + c as f32 * cw, 106.0 * s, cw, 12.0 * s, 500, paint::dim(Fill::None), Align::Center, 1, 0.0);
     }
     let lead = (weekday(y, m, 1) + 7 - first) % 7;
     let (py, pm) = add_months(y, m, -1);

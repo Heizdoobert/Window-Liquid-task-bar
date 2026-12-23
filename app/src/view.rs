@@ -39,40 +39,29 @@ fn glass_surface(app: &mut App, w: f32, h: f32, radius: f32, s: f32) {
 }
 
 /// Every colour the dock, the launcher and the pop-ups draw with, by what it is for and what it
-/// is drawn on: the one place a theme has to answer.
+/// is drawn on, from the look in force (`liquid::style`).
 pub mod paint {
     use crate::draw::Color;
-
-    /// What is under a text or a line icon.
-    #[derive(Clone, Copy, Debug, PartialEq)]
-    pub enum Fill {
-        /// The bare glass.
-        None,
-        Hover,
-        /// The active window's button, an open panel's button, a selected row.
-        Active,
-    }
+    use crate::liquid::style;
+    pub use liquid_look::style::Fill;
 
     pub fn text(on: Fill) -> Color {
-        tone(on, 0.95)
+        style().text(on).into()
     }
     pub fn dim(on: Fill) -> Color {
-        tone(on, 0.62)
-    }
-    pub fn faint(on: Fill) -> Color {
-        tone(on, 0.42)
+        style().text_dim(on).into()
     }
     /// A thin separating line.
     pub fn line() -> Color {
-        tone(Fill::None, 0.09)
+        tone(Fill::None, 0.12)
     }
     /// The text's colour at another strength: marks, tracks, soft cards.
-    pub fn tone(_on: Fill, strength: f32) -> Color {
-        Color(1.0, 1.0, 1.0, strength)
+    pub fn tone(on: Fill, strength: f32) -> Color {
+        text(on).alpha(strength)
     }
     /// Text and marks on a solid patch of the text's colour (a switched-on tile, today's date).
     pub fn ink(strength: f32) -> Color {
-        Color(0.07, 0.07, 0.09, strength)
+        Color::from(style().palette().tint.color).alpha(strength)
     }
     /// Light on the glass's own surface and rims.
     pub fn sheen(strength: f32) -> Color {
@@ -84,25 +73,20 @@ pub mod paint {
     }
 
     pub fn hover() -> Color {
-        tone(Fill::None, 0.10)
+        style().palette().hover.into()
     }
+    /// The active window's button, a pressed one, a selected row.
     pub fn active() -> Color {
-        tone(Fill::None, 0.08)
-    }
-    pub fn pressed() -> Color {
-        tone(Fill::None, 0.16)
-    }
-    pub fn selected() -> Color {
-        tone(Fill::None, 0.13)
+        style().palette().active.into()
     }
 
-    /// The one accent: a window asking for attention, an app's work paused, a low battery.
-    pub fn attention(_on: Fill) -> Color {
-        Color::hex(0xFFB547)
+    /// A window asking for attention, an app's work paused, a low battery.
+    pub fn attention(on: Fill) -> Color {
+        style().paused(on).into()
     }
     /// An app's work stopped on an error.
-    pub fn error(_on: Fill) -> Color {
-        Color::hex(0xFF6B5E)
+    pub fn error(on: Fill) -> Color {
+        style().error(on).into()
     }
     /// Behind a close button under the pointer.
     pub fn close() -> Color {
@@ -460,7 +444,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         };
         let hovered = app.hover == Some((i, spot));
         let bg = if pressed == Some(spot) {
-            Some(paint::pressed())
+            Some(paint::active())
         } else if hovered {
             Some(paint::hover())
         } else {
@@ -752,7 +736,7 @@ pub fn draw_launcher(app: &mut App) {
     let ty = field.y + (field.h - 20.0 * s) / 2.0;
     let q = app.launcher.query.clone();
     if q.is_empty() {
-        app.gfx.text("Search apps, settings and files", tx, ty, field.w - 60.0 * s, 15.0 * s, 400, paint::faint(Fill::None), Align::Left, 0, 0.0);
+        app.gfx.text("Search apps, settings and files", tx, ty, field.w - 60.0 * s, 15.0 * s, 400, paint::dim(Fill::None), Align::Left, 0, 0.0);
     } else {
         app.gfx.text(&q, tx, ty, field.w - 60.0 * s, 15.0 * s, 400, paint::text(Fill::None), Align::Left, 0, 0.0);
     }
@@ -774,13 +758,13 @@ pub fn draw_launcher(app: &mut App) {
             break;
         }
         if let Some((_, title)) = sections.iter().find(|(at, _)| *at == n) {
-            app.gfx.text(title, list.x + 12.0 * s, list.y + top - scroll - size::HEADER_H * s + 8.0 * s, list.w, 12.0 * s, 600, paint::faint(Fill::None), Align::Left, 0, 0.0);
+            app.gfx.text(title, list.x + 12.0 * s, list.y + top - scroll - size::HEADER_H * s + 8.0 * s, list.w, 12.0 * s, 600, paint::dim(Fill::None), Align::Left, 0, 0.0);
         }
         let r = Rect::new(list.x, list.y + top - scroll, list.w, bottom - top);
         hits.push((LSpot::Row(n), r));
         let mut on = Fill::None;
         if n == app.launcher.sel && (searching || app.launcher.hover.is_none()) {
-            app.gfx.fill(r, paint::selected(), 8.0 * s);
+            app.gfx.fill(r, paint::active(), 8.0 * s);
             on = Fill::Active;
         } else if app.launcher.hover == Some(LSpot::Row(n)) {
             app.gfx.fill(r, paint::hover(), 8.0 * s);
@@ -798,7 +782,7 @@ pub fn draw_launcher(app: &mut App) {
         let label_w = if searching { 90.0 * s } else { 0.0 };
         app.gfx.text(&row.name, ir.right() + 12.0 * s, r.y + (r.h - 18.0 * s) / 2.0, r.w - 70.0 * s - label_w, 14.0 * s, 400, paint::text(on), Align::Left, 0, 0.0);
         if searching {
-            app.gfx.text(row.kind.label(), r.right() - label_w - 12.0 * s, r.y + (r.h - 16.0 * s) / 2.0, label_w, 12.0 * s, 400, paint::faint(on), Align::Right, 0, 0.0);
+            app.gfx.text(row.kind.label(), r.right() - label_w - 12.0 * s, r.y + (r.h - 16.0 * s) / 2.0, label_w, 12.0 * s, 400, paint::dim(on), Align::Right, 0, 0.0);
         }
     }
     if rows.is_empty() && !app.entries.is_empty() {
@@ -866,7 +850,7 @@ pub fn scroll_popup(app: &mut App, delta: i32) {
 fn draw_scroll_mark(app: &mut App, v: &std::ops::Range<usize>, n: usize, w: f32, h: f32, s: f32) {
     if v.len() < n {
         let (top, tall) = (6.0 * s, h - 12.0 * s);
-        app.gfx.fill(Rect::new(w - 5.0 * s, top + tall * v.start as f32 / n as f32, 3.0 * s, tall * v.len() as f32 / n as f32), paint::faint(Fill::None), 1.5 * s);
+        app.gfx.fill(Rect::new(w - 5.0 * s, top + tall * v.start as f32 / n as f32, 3.0 * s, tall * v.len() as f32 / n as f32), paint::dim(Fill::None), 1.5 * s);
     }
 }
 

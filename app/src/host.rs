@@ -304,13 +304,12 @@ fn restyle(app: &mut App) {
     use liquid_look::mode::{GlassMode, ModeConfig};
     let c = app.store.config();
     let mut mode = ModeConfig { mode: c.glass_mode, on_battery: c.glass_on_battery };
+    let mut sys = glass::system();
     if app.qa {
         // Pictures of the dock stay the same from run to run, unless live glass is asked for.
         mode.mode = if std::env::args().any(|a| a == "--live-glass") { GlassMode::Live } else { GlassMode::Wallpaper };
+        sys.dark = true;
     }
-    let mut sys = glass::system();
-    // The views draw white text for now: a dark look with it, in high contrast too.
-    (sys.dark, sys.contrast) = (true, None);
     sys.env.no_gpu = app.gfx.software();
     sys.env.capture_lost = CAPTURE_LOST.get();
     if !liquid::restyle(Default::default(), mode, c.glass_max_fps, sys) {

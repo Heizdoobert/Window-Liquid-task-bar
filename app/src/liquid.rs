@@ -32,11 +32,7 @@ pub fn style() -> Rc<Style> {
     if let Some(s) = STYLE.with_borrow(Clone::clone) {
         return s;
     }
-    let mut sys = glass::system();
-    // The dock's text is still white whatever the system theme: remove this line once `view.rs`
-    // takes its colours from here.
-    sys.dark = true;
-    restyle(Theme::default(), ModeConfig::default(), 30, sys);
+    restyle(Theme::default(), ModeConfig::default(), 30, glass::system());
     style()
 }
 
