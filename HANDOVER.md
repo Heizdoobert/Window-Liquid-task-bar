@@ -246,7 +246,16 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - App đã lấy `ITaskbarList3` trước khi `Taskband` chạy có thể không gửi badge cho đến khi app đó khởi động lại.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn (lượt chạy đầu đã gặp, xem dòng dưới).
-- Lượt `qa\qa.ps1` đầu tiên (2026-12-24): 90 PASS, 6 FAIL. Đã sửa script: S3 chờ 120 s; D6, D8, B13, L2 (và D4, D5) báo SKIP khi Windows từ chối đổi foreground; C2 chờ file được ghi; F1 giới hạn 90 MB khi dock đang hiện; lỗi giữa chừng vẫn tắt app. Mới chỉ parse, chưa chạy lại.
+- Lượt `qa\qa.ps1` đầu tiên (2026-12-24): 90 PASS, 6 FAIL. Đã sửa script: S3 chờ 120 s; D6, D8, B13, L2 (và D4, D5) báo SKIP khi Windows từ chối đổi foreground; C2 chờ file được ghi; F1 giới hạn 90 MB khi dock đang hiện; lỗi giữa chừng vẫn tắt app. Lúc sửa mới chỉ parse; lượt chạy lại ở dòng dưới.
+- **QA cuối (2026-12-24, commit `c2451df`, exe release, `qa\qa.ps1 -NoBuild`)**: 91 PASS, 1 FAIL, 4 SKIP trên 96 mục; X1 PASS. Build, clippy `-D warnings` và test đều exit 0: 132 passed, 1 ignored (app) + 31 + 6 passed. Chạy 3 lượt:
+  - SKIP (cả 3 lượt, Windows từ chối đổi foreground, chưa được kiểm): D6, D8, B13, L2.
+  - FAIL F3 (cả 3 lượt, 11 hoặc 12 thread, giới hạn 10): Glassbar gốc trên cùng máy đo được 9. Bản fork có thêm hai thread chạy cả trong `--qa`: `config` (theo dõi `config.toml`) và `status`. Phần còn lại dao động theo thread pool/COM của Windows. Giới hạn chưa đổi, chờ người dùng quyết định.
+  - T3 FAIL ở lượt 1, PASS ở lượt 2 và 3: log lượt 1 cho thấy menu overflow có mở (`"overflow":1`) nhưng state ghi trễ khoảng 0,8 s sau khi bấm mũi tên, nên script đọc state cũ. Chưa đo nguyên nhân lần trễ đó.
+  - Q1 FAIL ở lượt 3 là do script chẩn đoán (bản sao của `qa.ps1` có biến `$m` đè bảng message `$M`), không phải lỗi app; lượt 1 và 2 PASS.
+- **UI đứng khoảng 1 s sau khi bật/tắt auto-hide: đã tái hiện, chưa sửa.** Nguyên nhân là `Store::flush()` ghi đĩa ngay trên UI thread. 20 lần bật tắt: 1 lần flush mất 1,46 s, `make_bars` chỉ 3 đến 9 ms. 80 lần nữa, đo từng bước ghi: tạo file `.tmp` lâu nhất 872 ms (1 lần), `sync_all` lâu nhất 101 ms, `rename` dưới 3 ms. Đo với `%TEMP%` trong `--qa`, chưa đo `%APPDATA%`. Hướng sửa: ghi file trên thread riêng, vẫn giữ `sync_all`, và ghi xong trước khi thoát; chưa làm vì đụng tới cách `Store` báo lỗi và nhận biết file bị sửa.
+- **Bộ nhớ F1 (75 đến 76 MB khi dock đang hiện) không phải do bản fork**: build `b48ae25` (Glassbar 1.0.0 gốc) và chạy `qa.ps1` của chính nó trên cùng máy cũng được 75,7 MB (FAIL với giới hạn cũ 60 MB; bản đó còn FAIL W1). Số 54 đến 57 MB trong `QA.md` đo ở điều kiện hoặc máy khác. Giới hạn 90 MB trong `qa.ps1` vì vậy chỉ phản ánh máy này.
+- Trang "Dock settings" giờ vẫn mở khi các dock được tạo lại (`make_bars`). Trên nhiều màn hình, trang đang mở ở màn hình mất dock được chuyển về dock cuối; chưa thử vì `--qa` chỉ có một màn hình.
+- Vẫn chưa kiểm trên Windows thật (chạy không có `--qa`): toàn bộ checklist phần 8.
 - Người dùng báo click trên dock bị trễ khi chạy `--qa`. Chưa đo; nghi do `view::step_weight` vẽ lại liên tục, chưa xác nhận.
 - File theme trong `themes\` không được theo dõi: sửa nó chỉ có tác dụng khi giá trị một thiết lập trong `config.toml` đổi (ví dụ đổi `theme` sang `default`, lưu, rồi đổi lại) hoặc khi khởi động lại app. Lưu lại mà không đổi giá trị nào thì không đủ.
 

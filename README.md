@@ -8,8 +8,8 @@
 A replacement for the Windows 11 taskbar, written in Rust.
 
 > [!WARNING]
-> **Experimental and unfinished. This version has never run on real Windows 11.** It hides the
-> Windows taskbar and hooks the keyboard. Use a virtual machine or a spare Windows account, and read
+> **Experimental and unfinished. On real Windows 11 this version has only run in QA mode (`--qa`),
+> never in a normal run.** A normal run hides the Windows taskbar and hooks the keyboard. Use a virtual machine or a spare Windows account, and read
 > [Getting the Windows taskbar back](#getting-the-windows-taskbar-back) before you start it.
 
 Explorer keeps running and nothing is injected into it. The app hides Explorer's taskbar and draws
@@ -32,10 +32,12 @@ The program, its folders and its menus are still named Glassbar.
 
 ## <img src="docs/readme/item-tested.svg" width="40" height="40" align="absmiddle" alt="Magnifying glass"> What has been tested
 
-All development so far was on Linux, building for Windows.
+Most development was on Linux, building for Windows. One Windows 11 PC has built it and run the
+automated checks in QA mode, which uses made-up windows and leaves the taskbar and keyboard alone.
 
 | Tested | Result |
 | --- | --- |
+| `qa\qa.ps1` on Windows 11, QA mode | 91 of 92 checks passed, 4 focus checks skipped. The failed check counts threads: 11, limit 10 |
 | Cross-build from Linux for `x86_64-pc-windows-gnu` | The merged code builds; Clippy passes |
 | Logic that needs no Windows (layout, glass maths, search and others) | Unit tests pass on Linux. Tests that need Windows only compile |
 | Original Glassbar tests under Wine 10 | Passed, with some tests ignored |
@@ -44,11 +46,11 @@ All development so far was on Linux, building for Windows.
 
 Not tested:
 
-- anything on real Windows
-- the dock, menus and drawing, anywhere
+- a normal run on real Windows
+- how the dock, menus and drawing look to a person on a real desktop
 - how the glass looks and what it costs in CPU and GPU time
 - the notification area, sign-out, multiple screens, HDR and screen readers
-- a build made on Windows, with either toolchain
+- a build made on Windows with MSVC
 
 [HANDOVER.md](HANDOVER.md) has any newer results.
 
@@ -121,6 +123,26 @@ only made-up windows:
 
 Then follow the first-run steps in [HANDOVER.md](HANDOVER.md). Do not put "setup" in the program's
 file name: a copy named that way installs itself when it is started.
+
+### Settings
+
+The settings are in `%APPDATA%\liquid-taskbar\config.toml`. Saved changes apply at once; a mistake
+keeps the last good settings. **These keys are wired in the code and covered by unit tests in part,
+but none has been checked in a normal run.**
+
+| Key | Values (first is the default) | What it does |
+| --- | --- | --- |
+| `size` | `"standard"`, `"compact"`, `"touch"` | Size of the dock and its buttons |
+| `docked` | `false`, `true` | Attached to the screen edge instead of floating |
+| `theme` | `"default"` or a file name | A theme file in `%APPDATA%\liquid-taskbar\themes\` |
+| `edge` | `"bottom"`, `"top"` | The screen edge of the dock |
+| `combine` | `"always"`, `"when-full"`, `"never"` | When an app's windows share one button |
+| `windows_on` | `"all"`, `"same-monitor"` | Which windows each screen's dock lists |
+| `preview.delay_ms` | `400`, from 0 to 2000 | Time over a button before its preview shows |
+| `tray.show_all` | `false`, `true` | Show every tray icon, none behind the arrow |
+
+`preview.delay_ms` is the key `delay_ms` under `[preview]`, and `tray.show_all` is `show_all` under
+`[tray]`.
 
 <a id="getting-the-windows-taskbar-back"></a>
 
