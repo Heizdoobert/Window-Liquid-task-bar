@@ -167,6 +167,17 @@ fn inside(r: &Rect, x: f32, y: f32) -> bool {
 }
 
 impl Layout {
+    /// The same with the apps numbered from `first`: the dock's own start in a list of every
+    /// dock's buttons.
+    pub fn items_from(mut self, first: usize) -> Layout {
+        for t in self.places.iter_mut().map(|p| &mut p.target).chain(&mut self.hidden) {
+            if let Target::Item(n) = t {
+                *n += first;
+            }
+        }
+        self
+    }
+
     /// What a click at a point (dock pixels; outside the dock in its margin too) is on.
         pub fn hit(&self, x: f32, y: f32) -> Option<Target> {
         self.places.iter().find(|p| inside(&p.hit, x, y)).map(|p| p.target)
@@ -850,6 +861,17 @@ mod tests {
         assert!(on.len() > 5 && on[..on.len() - 1].iter().enumerate().all(|(i, n)| i == *n));
         assert_eq!(on.len() + l.hidden.len(), 60);
         assert_eq!(l.tray, 4);
+    }
+
+    #[test]
+    fn a_second_docks_apps_keep_their_own_numbers() {
+        let l = Case::new(1024.0, 1.0, 60).run();
+        let moved = l.clone().items_from(100);
+        let items = |l: &Layout| l.places.iter().map(|p| p.target).chain(l.hidden.iter().copied()).filter_map(|t| if let Target::Item(n) = t { Some(n) } else { None }).collect::<Vec<_>>();
+        assert_eq!(items(&l).len(), 60);
+        assert_eq!(items(&moved), items(&l).iter().map(|n| n + 100).collect::<Vec<_>>());
+        assert_eq!(moved.places[0], l.places[0]);
+        assert_eq!(l.clone().items_from(0), l);
     }
 
     #[test]

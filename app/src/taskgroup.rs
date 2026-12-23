@@ -2,6 +2,8 @@
 //! per-screen choice. No Win32 here, so it is tested on any system:
 //! `rustc --test --edition 2024 src/taskgroup.rs`.
 
+use std::ops::Range;
+
 /// What a button is, however the list around it changes. Menus, previews and clicks keep this
 /// (never a place in the list) and look it up again with `find`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -125,6 +127,17 @@ pub fn find(buttons: &[Button], id: &ButtonId) -> Option<usize> {
     })
 }
 
+/// `find` on one dock: `buttons` holds every dock's one after another, `dock` is that dock's part.
+/// Several docks can have the same button; the place is the one in `buttons`.
+pub fn find_on(buttons: &[Button], dock: &Range<usize>, id: &ButtonId) -> Option<usize> {
+    find(buttons.get(dock.clone())?, id).map(|i| dock.start + i)
+}
+
+/// Where the button at `i` of `old` is now on its dock, whose part of `new` is `dock`.
+pub fn follow(old: &[Button], i: usize, new: &[Button], dock: &Range<usize>) -> Option<usize> {
+    find_on(new, dock, &old.get(i)?.id)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +228,42 @@ mod tests {
         let b = lay(&["p", "p", "p"], &[win(1, 1, "p")], Show::All, Combine::Always);
         assert_eq!(ids(&b), [app("p"), app("p#2"), app("p#2#2")]);
         assert_eq!(b[0].windows, [1]);
+    }
+
+    #[test]
+    fn a_button_on_two_docks_is_found_on_the_one_asked() {
+        let w = [win(1, 10, "a"), win(2, 10, "b"), win(3, 20, "b")];
+        // Each dock's buttons one after another, and each dock's part.
+        let docks = |w: &[Window]| {
+            let (mut all, mut parts) = (Vec::new(), Vec::new());
+            for bar in [10, 20] {
+                let from = all.len();
+                all.extend(lay(&["p"], w, Show::Own { bar, bars: &[10, 20] }, Combine::Always));
+                parts.push(from..all.len());
+            }
+            (all, parts)
+        };
+        let (old, was) = docks(&w);
+        assert_eq!(was, [0..3, 3..5]);
+        assert_eq!([find_on(&old, &was[0], &app("b")), find_on(&old, &was[1], &app("b"))], [Some(2), Some(4)]);
+        assert_eq!([find_on(&old, &was[0], &app("p")), find_on(&old, &was[1], &app("p"))], [Some(0), Some(3)]);
+        assert_eq!([find_on(&old, &was[1], &app("a")), find_on(&old, &was[1], &W(2))], [None, None], "on the other dock only");
+        assert_eq!(find_on(&old, &(4..9), &app("b")), None, "no such dock");
+        // `a` closed: every place after it moves, and each `b` stays on its own dock.
+        let (new, now) = docks(&w[1..]);
+        assert_eq!([follow(&old, 2, &new, &now[0]), follow(&old, 4, &new, &now[1])], [Some(1), Some(3)]);
+        assert_eq!([follow(&old, 1, &new, &now[0]), follow(&old, 9, &new, &now[0])], [None, None]);
+        // `b`'s window went to the first screen: gone from the second, though the first has it.
+        let (new, now) = docks(&[win(2, 10, "b"), win(3, 10, "b")]);
+        assert_eq!(follow(&old, 4, &new, &now[1]), None);
+    }
+
+    #[test]
+    fn a_window_that_changed_screens_may_leave_the_list_the_same() {
+        let on = |screen| [10, 20].map(|bar| lay(&[], &[win(1, screen, "a")], Show::Own { bar, bars: &[10, 20] }, Combine::Always));
+        let (before, after) = (on(10), on(20));
+        assert_eq!(before.concat(), after.concat());
+        assert_ne!(before.map(|b| b.len()), after.map(|b| b.len()), "so each dock's part is compared too");
     }
 
     #[test]

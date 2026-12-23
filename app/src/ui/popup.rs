@@ -203,7 +203,7 @@ impl App {
         if files.is_empty() || self.popup.kind != Some(PopupKind::Menu) || self.menu_on.as_ref() != Some(&MenuOn::Item(id.clone())) {
             return;
         }
-        let Some(i) = self.item(&id) else { return };
+        let Some(i) = self.item(self.popup.bar, &id) else { return };
         self.recent_docs = files;
         // Drawn again in place: hiding it first (`open_menu`) would blink.
         self.popup.kind = None;
@@ -343,7 +343,7 @@ impl App {
         crate::log(&format!("command {c} on {on:?}"));
         match (on, c) {
             (Some(MenuOn::Item(id)), cmd::OPEN_NEW | cmd::ADMIN | cmd::PIN | cmd::CLOSE | cmd::LOCATION | cmd::RECENT..) => {
-                if let Some(i) = self.item(&id) {
+                if let Some(i) = self.item(self.popup.bar, &id) {
                     self.item_command(i, c);
                 }
             }

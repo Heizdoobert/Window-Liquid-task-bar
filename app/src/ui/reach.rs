@@ -25,7 +25,7 @@ impl App {
                 self.tracker.flashing.retain(|f| f != w);
             }
             Pick::Item(id) => {
-                if let Some(i) = self.item(id) {
+                if let Some(i) = self.item(bar, id) {
                     self.activate_item(i);
                 }
             }

@@ -22,7 +22,7 @@ use crate::taskgroup::{Button, ButtonId};
 use crate::tasks::Tracker;
 use crate::tray::{self, Press};
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,6 +68,7 @@ pub struct App {
     pub pins: Vec<Pin>,
     /// The pins whose program is not there now (`look_for_pins`): drawn dim.
     pub missing: Arc<Mutex<Vec<Pin>>>,
+    /// Every dock's buttons, one dock after another (`Bar::items`: which are whose).
     pub items: Vec<Item>,
     /// What each of `items` is, in the same order (`App::item` finds one again).
     pub buttons: Vec<Button>,
@@ -79,8 +80,8 @@ pub struct App {
     pub hover: Option<(usize, Spot)>,
     /// A press on a dock button, waiting to become a click or a drag: (dock, spot, x).
     pub press: Option<(usize, Spot, i32)>,
-    /// The button being dragged.
-    pub drag: Option<ButtonId>,
+    /// The button being dragged, and on which dock.
+    pub drag: Option<(usize, ButtonId)>,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
     pub loose: Vec<String>,
     pub menu: Vec<MenuLine>,
@@ -248,10 +249,10 @@ impl App {
     /// What the QA run reads after each step.
     pub fn state(&mut self) -> Value {
         let overflow = if self.popup.kind == Some(PopupKind::Overflow) { crate::view::overflow_icons(self, self.popup.bar).len() } else { 0 };
+        // The first dock's.
         let items: Vec<Value> = self
-            .items
-            .iter()
-            .enumerate()
+            .dock(0)
+            .filter_map(|i| Some((i, self.items.get(i)?)))
             .map(|(i, it)| json!({ "name": it.name, "pinned": it.pin.is_some(), "windows": it.windows.len(), "active": self.active_window(i).is_some(), "flashing": self.flashing(i), "icon": self.icon_of(&it.icon_key).is_some() }))
             .collect();
         let tray: Vec<Value> = self.tray.iter().map(|t| json!({ "tip": t.tip, "shown": t.promoted })).collect();

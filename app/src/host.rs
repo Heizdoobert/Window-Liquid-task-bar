@@ -841,11 +841,13 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1, true);
         }
     }
+    // Each new dock's buttons, from the windows as they are now: they may be on other screens.
+    app.read_windows();
     // The old docks' live glass went with them.
     show_in_captures(app);
     watch_zoom(!(app.store.flag("autoHide") && !app.qa));
@@ -1382,9 +1384,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_WINNUM | WM_QA_WINNUM => {
             use keys::NumberKey::*;
-            if let Some((n, what)) = keys::NumberKey::decode(w.0).map(|(n, k)| (n - 1, k))
-                && n < app.items.len()
-            {
+            // On the first dock.
+            if let Some((n, what)) = keys::NumberKey::decode(w.0).and_then(|(n, k)| Some((app.dock(0).nth(n - 1)?, k))) {
                 app.hide_popup();
                 if app.launcher.open {
                     app.close_launcher();
@@ -1548,16 +1549,17 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 && (x - px).abs() as f32 > 6.0 * s
                 && n < app.items.len()
             {
-                app.drag = app.id_of(n);
+                app.drag = app.id_of(n).map(|id| (i, id));
                 app.hide_popup();
             }
-            if let Some(id) = app.drag.clone() {
-                if let Some(d) = app.item(&id)
+            if let Some((bar, id)) = app.drag.clone() {
+                if bar == i
+                    && let Some(d) = app.item(bar, &id)
                     && let Some(to) = app.drag_slot_at(i, x as f32)
                     && to != d
                 {
                     app.move_item(d, to);
-                    app.drag = app.id_of(to);
+                    app.drag = app.id_of(to).map(|id| (bar, id));
                 }
                 app.dirty_bars();
                 return Some(LRESULT(0));
@@ -1613,8 +1615,8 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 let _ = ReleaseCapture();
             }
             let pressed = app.press.take();
-            if let Some(id) = app.drag.take() {
-                if app.item(&id).and_then(|d| app.items.get(d)).is_some_and(|it| it.pin.is_some()) {
+            if let Some((bar, id)) = app.drag.take() {
+                if app.item(bar, &id).and_then(|d| app.items.get(d)).is_some_and(|it| it.pin.is_some()) {
                     app.save_pins();
                 }
                 app.dirty_bars();
@@ -2414,7 +2416,6 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         log("no session notices");
     }
     hook_events(qa);
-    app.windows_changed();
     make_bars(&mut app);
     app.tray_changed();
     watch_status(main, true);

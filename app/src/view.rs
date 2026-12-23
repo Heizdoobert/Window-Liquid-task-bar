@@ -155,8 +155,9 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     }
 
     let labels = app.store.flag("taskbarLabels");
-    let names: Vec<String> = app.items.iter().map(|it| if labels { it.name.clone() } else { String::new() }).collect();
-    let items: Vec<ItemIn> = names.iter().enumerate().map(|(n, name)| ItemIn { label: if labels { app.gfx.measure(name, m.label_text * s, 400).0 } else { 0.0 }, active: app.active_window(n).is_some() }).collect();
+    let dock = app.dock(i);
+    let names: Vec<String> = app.items[dock.clone()].iter().map(|it| if labels { it.name.clone() } else { String::new() }).collect();
+    let items: Vec<ItemIn> = dock.clone().zip(&names).map(|(n, name)| ItemIn { label: if labels { app.gfx.measure(name, m.label_text * s, 400).0 } else { 0.0 }, active: app.active_window(n).is_some() }).collect();
 
     // What is playing: art and title, then play/pause.
     let mut extras = Vec::new();
@@ -182,7 +183,7 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     end.extend([(Target::Clock, clock.ceil()), (Target::Notifications, small), (Target::ShowDesktop, (m.strip * s).round())]);
 
     let tray: Vec<TrayId> = app.tray.iter().filter(|t| t.promoted).map(|t| t.id()).collect();
-    layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge, metrics: m, start: &start, items: &items, extras: &extras, tray: &tray, tray_hidden: app.tray.len() > tray.len(), end: &end })
+    layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge, metrics: m, start: &start, items: &items, extras: &extras, tray: &tray, tray_hidden: app.tray.len() > tray.len(), end: &end }).items_from(dock.start)
 }
 
 pub fn area(r: &RECT) -> Rect {
@@ -401,7 +402,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         if let Some(c) = bg {
             app.gfx.fill(r, c, round);
         }
-        if matches!(p.target, Target::Item(n) if app.drag.is_some() && app.id_of(n) == app.drag) {
+        if matches!(p.target, Target::Item(n) if app.drag.as_ref().is_some_and(|(bar, id)| *bar == i && app.id_of(n).as_ref() == Some(id))) {
             app.gfx.stroke(r.inset(0.5 * s), paint::tone(Fill::None, 0.35), round, 1.0 * s);
         }
         let on = match bg {
@@ -861,7 +862,7 @@ pub fn draw_popup(app: &mut App) {
             app.gfx.text(t, 13.0 * s, (h - 17.0 * s) / 2.0, w - 26.0 * s, 13.0 * s, 400, paint::text(Fill::None), Align::Center, 0, 0.0);
         }
         PopupKind::Previews { windows, item } => {
-            let button = app.item(item);
+            let button = app.item(app.popup.bar, item);
             let icon_path = button.and_then(|i| app.items.get(i)).and_then(|it| app.icon_of(&it.icon_key).cloned());
             let card = preview_card(s);
             let strip = layout::as_strip(windows.len(), card, 8.0 * s, popup_room(app, s));
@@ -870,7 +871,7 @@ pub fn draw_popup(app: &mut App) {
                 _ => None,
             };
             let row = if strip { 0.0 } else { LIST_ROW * s };
-            let v = if strip { 0..windows.len() } else { rows_in_view(&vec![row; windows.len()], button.map_or(usize::MAX, |i| i + 1), hover, h - 8.0 * s) };
+            let v = if strip { 0..windows.len() } else { rows_in_view(&vec![row; windows.len()], button.map_or(usize::MAX, |i| i - app.dock(app.popup.bar).start + 1), hover, h - 8.0 * s) };
             for (at, n) in v.clone().enumerate() {
                 let (hwnd, title) = &windows[n];
                 let r = if strip { Rect::new(4.0 * s + at as f32 * card.0, 4.0 * s, card.0, h - 8.0 * s) } else { Rect::new(4.0 * s, 4.0 * s + at as f32 * row, w - 12.0 * s, row) };
