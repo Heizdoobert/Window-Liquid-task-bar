@@ -13,7 +13,7 @@
 //! The rules are in `rescue.rs`, with tests. A named mutex keeps one process from hiding while
 //! another gives back.
 
-use crate::rescue::{self, AfterExit, Restored, Stock};
+use crate::rescue::{self, AfterExit, EndSession, GuardStep, Restored, Stock};
 use std::os::windows::io::{AsHandle, AsRawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -105,6 +105,9 @@ impl Stock for Explorer {
     fn state(&self) -> u32 {
         windows().first().map_or(0, |&h| state(h))
     }
+    fn visible(&self) -> bool {
+        windows().first().is_some_and(|&h| visible(h))
+    }
     fn hide(&self) {
         if let Some(&main) = windows().first() {
             set_state(main, ABS_AUTOHIDE);
@@ -179,65 +182,86 @@ pub fn hide(data: &Path) -> bool {
     if !start_guard() {
         crate::log("no guard: Windows' taskbar stays");
         // It may still be hidden from before a crash.
-        restore_within(data, Duration::ZERO);
+        try_restore(data, Duration::ZERO);
         return false;
     }
-    let Some(_turn) = Turn::take() else { return false };
-    let done = !GIVEN_BACK.load(Ordering::SeqCst) && rescue::hide(&Explorer, file);
+    let turn = Turn::take();
+    let given_back = GIVEN_BACK.load(Ordering::SeqCst);
+    let done = turn.is_some() && !given_back && rescue::hide(&Explorer, file);
+    if !done {
+        // The same.
+        show_windows(true);
+    }
     crate::log(if done { "Windows' taskbar hidden" } else { "Windows' taskbar not hidden" });
     done
 }
 
 /// Hides the taskbar's windows again (Explorer shows them on some changes), unless the taskbar
-/// was given back meanwhile.
+/// was given back meanwhile or no guard can be had.
 pub fn hide_again() {
     let Some(file) = FILE.get() else { return };
     if !windows().into_iter().any(visible) {
         return;
     }
+    let guarded = start_guard();
     let Some(_turn) = Turn::take() else { return };
-    if !GIVEN_BACK.load(Ordering::SeqCst) && rescue::saved(file).is_some() {
+    if rescue::may_hide_again(GIVEN_BACK.load(Ordering::SeqCst), guarded, file) {
         show_windows(false);
     }
 }
 
+/// WM_ENDSESSION: does what the taskbar needs before the message is answered, as Windows may end
+/// the process right after. The caller quits unless the answer is `Stay`, and on `KeepHidden`
+/// does not call `restore` on its way out. `starts_again`: `install::autostart()`.
+pub fn end_session(data: &Path, wparam: usize, lparam: isize, starts_again: bool) -> EndSession {
+    let what = rescue::end_session(wparam, lparam, starts_again);
+    match what {
+        EndSession::Stay => {}
+        EndSession::KeepHidden => stop_guard(),
+        EndSession::Restore => {
+            GIVEN_BACK.store(true, Ordering::SeqCst);
+            // Once: Windows waits five seconds at most. The guard has the rest.
+            try_restore(data, Duration::ZERO);
+        }
+    }
+    crate::log(&format!("session ending: {what:?}"));
+    what
+}
+
 fn restore_once(data: &Path) -> Restored {
     let r = rescue::restore(&Explorer, &data.join(STATE_FILE));
-    if r == Restored::Done {
+    if matches!(r, Restored::Done | Restored::FileStuck) {
         crate::tray::announce();
     }
     r
 }
 
-/// Gives the taskbar back as it was, trying for `limit` (at least once). False when Explorer did
-/// not show it; `taskbar.txt` is then kept.
-pub fn restore_within(data: &Path, limit: Duration) -> bool {
+/// Gives the taskbar back as it was, trying for `limit` (at least once).
+fn try_restore(data: &Path, limit: Duration) -> Restored {
     let from = Instant::now();
     loop {
-        {
+        let r = {
             // Without the turn too: better twice than not at all.
             let _turn = Turn::take();
-            match restore_once(data) {
-                Restored::Done => return true,
-                Restored::NotHidden => {
-                    // Even should the file have been lost.
-                    show_windows(true);
-                    return true;
-                }
-                Restored::NoTaskbar | Restored::NotYet => {}
-            }
-        }
-        if from.elapsed() >= limit {
-            return false;
+            restore_once(data)
+        };
+        if !matches!(r, Restored::NoTaskbar | Restored::NotYet) || from.elapsed() >= limit {
+            return r;
         }
         std::thread::sleep(Duration::from_millis(250));
     }
 }
 
-/// Gives the taskbar back as it was. When Explorer has none now, a guard is left behind that
-/// does it once Explorer is back.
+/// Gives the taskbar back as it was, trying for `limit` (at least once). False when Explorer did
+/// not show it; `taskbar.txt` is then kept.
+pub fn restore_within(data: &Path, limit: Duration) -> bool {
+    !matches!(try_restore(data, limit), Restored::NoTaskbar | Restored::NotYet)
+}
+
+/// Gives the taskbar back as it was. When that is not finished within a second (Explorer has none
+/// now, the file is in use), a guard is left behind that goes on trying.
 pub fn restore(data: &Path) {
-    if !restore_within(data, Duration::from_secs(1)) {
+    if !matches!(try_restore(data, Duration::from_secs(1)), Restored::Done | Restored::NotHidden) {
         let _ = spawn_guard(0);
     }
 }
@@ -304,17 +328,18 @@ fn spawn_guard(pid: u32) -> std::io::Result<Child> {
 /// could not be started. `hide` calls this.
 pub fn start_guard() -> bool {
     let mut g = guard_slot();
-    if g.stopped {
-        return false;
-    }
-    if g.child.is_none() {
-        match spawn_guard(std::process::id()) {
+    let ended = g.child.as_mut().and_then(|c| c.try_wait().ok()).map(|code| code.is_some());
+    match rescue::guard_step(g.stopped, ended) {
+        GuardStep::Refuse => return false,
+        GuardStep::Keep => {}
+        GuardStep::Start => match spawn_guard(std::process::id()) {
             Ok(c) => g.child = Some(c),
             Err(e) => {
                 crate::log(&format!("guard: {e}"));
+                g.child = None;
                 return false;
             }
-        }
+        },
     }
     if !g.watched {
         g.watched = std::thread::Builder::new().name("guard".into()).spawn(watch_guard).is_ok();
@@ -341,11 +366,9 @@ fn watch_guard() {
             unsafe {
                 WaitForSingleObject(HANDLE(h.as_raw_handle()), INFINITE);
             }
-            let mut g = guard_slot();
-            if g.stopped {
+            if guard_slot().stopped {
                 return;
             }
-            g.child = None;
             crate::log("the guard ended: starting it again");
         }
         // Not in a tight loop when it cannot start or ends at once.
@@ -394,7 +417,8 @@ pub fn guard(pid: u32, data: &Path, main_class: PCWSTR) {
         std::thread::sleep(Duration::from_secs(5));
     }
     std::thread::sleep(Duration::from_millis(800));
-    let mut unseen = 0;
+    let mut failed = 0;
+    let mut file_only = false;
     loop {
         {
             // The look and the giving back in one turn: a new Glassbar has its window before it
@@ -404,16 +428,21 @@ pub fn guard(pid: u32, data: &Path, main_class: PCWSTR) {
             if unsafe { FindWindowW(main_class, None) }.is_ok_and(|h| !h.is_invalid()) {
                 return;
             }
-            match restore_once(data) {
-                Restored::Done | Restored::NotHidden => return,
-                Restored::NoTaskbar => {}
-                Restored::NotYet => unseen += 1,
+            if file_only {
+                // The setting was put back; the person may have changed it since.
+                if rescue::remove(&data.join(STATE_FILE)) {
+                    return;
+                }
+                failed += 1;
+            } else {
+                match restore_once(data) {
+                    Restored::Done | Restored::NotHidden => return,
+                    Restored::NoTaskbar => {}
+                    Restored::NotYet => failed += 1,
+                    Restored::FileStuck => file_only = true,
+                }
             }
         }
-        // Another program may be keeping it hidden: do not fight that for ever.
-        if unseen >= 60 {
-            return;
-        }
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(Duration::from_secs(rescue::retry_secs(failed)));
     }
 }

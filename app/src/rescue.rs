@@ -35,6 +35,7 @@ pub trait Stock {
     fn present(&self) -> bool;
     /// Its auto-hide setting (`ABM_GETSTATE`).
     fn state(&self) -> u32;
+    fn visible(&self) -> bool;
     fn hide(&self);
     /// Shows it with this setting; true once it is seen to be so.
     fn show(&self, state: u32) -> bool;
@@ -47,31 +48,40 @@ pub enum Restored {
     Done,
     /// Explorer has no taskbar now; the saved setting is kept.
     NoTaskbar,
-    /// Asked, but it does not show yet; the saved setting is kept.
+    /// Asked, but it does not show yet, or the saved setting cannot be read now; it is kept.
     NotYet,
+    /// The taskbar is back, but the saved setting could not be removed.
+    FileStuck,
 }
 
 fn parse(text: &str) -> Option<u32> {
     text.trim().parse().ok().filter(|s| *s <= 3)
 }
 
-/// The setting from before Glassbar. A file that is there but cannot be read counts as
-/// "always shown": the taskbar comes back either way.
-pub fn saved(file: &Path) -> Option<u32> {
-    match std::fs::read_to_string(file) {
-        Ok(t) => Some(parse(&t).unwrap_or(0)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => Some(0),
+/// The setting from before Glassbar; `None` when there is no file. A damaged file counts as
+/// "always shown". An error when the file is there but cannot be read now.
+fn read(file: &Path) -> std::io::Result<Option<u32>> {
+    match std::fs::read(file) {
+        Ok(b) => Ok(Some(std::str::from_utf8(&b).ok().and_then(parse).unwrap_or(0))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
     }
+}
+
+/// `read`, where one that cannot be read counts as none.
+pub fn saved(file: &Path) -> Option<u32> {
+    read(file).ok().flatten()
 }
 
 /// Makes sure the setting is on disk; one already there is from before Glassbar and stays.
 fn save(file: &Path, state: impl FnOnce() -> u32) -> bool {
-    let on_disk = || std::fs::read_to_string(file).ok().and_then(|t| parse(&t));
-    if on_disk().is_some() {
-        return true;
-    }
-    let state = state();
+    let state = match read(file) {
+        // Written again only when damaged: the taskbar's state now may be our own auto-hide.
+        Ok(Some(s)) if std::fs::read_to_string(file).ok().and_then(|t| parse(&t)) == Some(s) => return true,
+        Ok(Some(s)) => s,
+        Ok(None) => state(),
+        Err(_) => return false,
+    };
     let tmp = file.with_extension("tmp");
     let write = || -> std::io::Result<()> {
         if let Some(dir) = file.parent() {
@@ -83,7 +93,7 @@ fn save(file: &Path, state: impl FnOnce() -> u32) -> bool {
         drop(f);
         std::fs::rename(&tmp, file)
     };
-    write().is_ok() && on_disk() == Some(state)
+    write().is_ok() && saved(file) == Some(state)
 }
 
 /// Hides the taskbar, only once its setting is saved. False when it was left alone.
@@ -95,17 +105,86 @@ pub fn hide(bar: &impl Stock, file: &Path) -> bool {
     true
 }
 
+/// Whether the taskbar, on screen again, may be hidden again: not when someone gave it back, nor
+/// when nothing would give it back after us.
+pub fn may_hide_again(given_back: bool, guarded: bool, file: &Path) -> bool {
+    !given_back && guarded && saved(file).is_some()
+}
+
 /// Gives the taskbar back; the saved setting goes only when that is seen to have worked.
 pub fn restore(bar: &impl Stock, file: &Path) -> Restored {
-    let Some(before) = saved(file) else { return Restored::NotHidden };
+    let before = match read(file) {
+        Ok(None) => return if unhide(bar) { Restored::NotHidden } else { Restored::NotYet },
+        Ok(Some(s)) => Some(s),
+        Err(_) => None,
+    };
     if !bar.present() {
         return Restored::NoTaskbar;
     }
+    let Some(before) = before else {
+        // On screen at least; the setting once the file can be read.
+        unhide(bar);
+        return Restored::NotYet;
+    };
     if !bar.show(before) {
         return Restored::NotYet;
     }
-    let _ = std::fs::remove_file(file);
-    Restored::Done
+    if remove(file) { Restored::Done } else { Restored::FileStuck }
+}
+
+/// Shows a hidden taskbar with the setting it has. True when none is hidden.
+fn unhide(bar: &impl Stock) -> bool {
+    !bar.present() || bar.visible() || bar.show(bar.state())
+}
+
+/// Removes the saved setting; true when it is gone.
+pub fn remove(file: &Path) -> bool {
+    std::fs::remove_file(file).is_ok() || matches!(file.try_exists(), Ok(false))
+}
+
+/// How long the guard waits before it tries again. After a minute of the taskbar not staying it
+/// slows down (another program may be hiding it), but it never gives up.
+pub fn retry_secs(failed: u32) -> u64 {
+    if failed < 60 { 1 } else { 30 }
+}
+
+/// What to do for a guard process to be running.
+#[derive(Debug, PartialEq, Eq)]
+pub enum GuardStep {
+    Refuse,
+    Keep,
+    Start,
+}
+
+/// `stopped`: ended for good (signing out). `ended`: whether the guard we know has ended, if
+/// that could be told.
+pub fn guard_step(stopped: bool, ended: Option<bool>) -> GuardStep {
+    match (stopped, ended) {
+        (true, _) => GuardStep::Refuse,
+        (false, Some(false)) => GuardStep::Keep,
+        (false, _) => GuardStep::Start,
+    }
+}
+
+/// What WM_ENDSESSION asks for.
+#[derive(Debug, PartialEq, Eq)]
+pub enum EndSession {
+    /// Shutting down was called off: carry on.
+    Stay,
+    /// Quit, the taskbar left on auto-hide: Glassbar starts again at sign-in.
+    KeepHidden,
+    /// Quit, the taskbar given back.
+    Restore,
+}
+
+/// From the message's parameters. `starts_again`: Windows starts Glassbar at sign-in.
+pub fn end_session(wparam: usize, lparam: isize, starts_again: bool) -> EndSession {
+    const CLOSEAPP: isize = 1; // only this program is closed, for an update: nobody signs out
+    match (wparam != 0, lparam & CLOSEAPP != 0 || !starts_again) {
+        (false, _) => EndSession::Stay,
+        (true, true) => EndSession::Restore,
+        (true, false) => EndSession::KeepHidden,
+    }
 }
 
 #[cfg(test)]
@@ -126,6 +205,9 @@ mod tests {
         }
         fn state(&self) -> u32 {
             self.state.get()
+        }
+        fn visible(&self) -> bool {
+            self.visible.get()
         }
         fn hide(&self) {
             self.state.set(1);
@@ -211,5 +293,75 @@ mod tests {
         b.visible.set(false);
         assert_eq!(restore(&b, &f), Restored::Done);
         assert_eq!((b.state.get(), b.visible.get()), (0, true));
+    }
+
+    #[test]
+    fn hiding_after_a_damaged_file_does_not_save_our_own_auto_hide() {
+        let f = file("damaged-hide");
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        for damaged in [&b""[..], b"7", b"\xFF\xFE"] {
+            std::fs::write(&f, damaged).unwrap();
+            let b = bar(1);
+            b.visible.set(false); // as we left it, before a crash
+            assert!(hide(&b, &f));
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), "0");
+            assert_eq!(restore(&b, &f), Restored::Done);
+            assert_eq!(b.state.get(), 0);
+        }
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_left_alone_and_nothing_is_hidden() {
+        let f = file("unreadable");
+        std::fs::create_dir_all(&f).unwrap(); // a folder: there, but no reading or removing it
+        let b = bar(0);
+        assert!(!hide(&b, &f));
+        assert!(b.visible.get() && f.exists());
+        assert!(!may_hide_again(false, true, &f));
+        b.visible.set(false);
+        assert_eq!(restore(&b, &f), Restored::NotYet);
+        assert!(b.visible.get(), "on screen at least");
+        assert!(!remove(&f));
+    }
+
+    #[test]
+    fn hidden_with_the_file_lost_it_is_shown_and_checked() {
+        let f = file("lost");
+        let b = bar(1);
+        b.visible.set(false);
+        b.answers.set(false);
+        assert_eq!(restore(&b, &f), Restored::NotYet);
+        b.answers.set(true);
+        assert_eq!(restore(&b, &f), Restored::NotHidden);
+        assert!(b.visible.get());
+    }
+
+    #[test]
+    fn hidden_again_only_with_a_guard_and_a_saved_setting() {
+        let f = file("again");
+        assert!(!may_hide_again(false, true, &f), "given back by --restore");
+        assert!(hide(&bar(0), &f));
+        assert!(may_hide_again(false, true, &f));
+        assert!(!may_hide_again(false, false, &f));
+        assert!(!may_hide_again(true, true, &f));
+        assert!(remove(&f) && remove(&f));
+    }
+
+    #[test]
+    fn the_guard_is_started_when_it_is_not_known_to_run() {
+        assert_eq!(guard_step(false, Some(false)), GuardStep::Keep);
+        assert_eq!(guard_step(false, Some(true)), GuardStep::Start);
+        assert_eq!(guard_step(false, None), GuardStep::Start);
+        assert_eq!(guard_step(true, Some(false)), GuardStep::Refuse);
+        assert_eq!((retry_secs(0), retry_secs(60), retry_secs(u32::MAX)), (1, 30, 30));
+    }
+
+    #[test]
+    fn the_end_of_the_session() {
+        assert_eq!(end_session(0, 0, true), EndSession::Stay);
+        assert_eq!(end_session(1, 0, true), EndSession::KeepHidden);
+        assert_eq!(end_session(1, 0x8000_0000, true), EndSession::KeepHidden, "signing out");
+        assert_eq!(end_session(1, 0, false), EndSession::Restore);
+        assert_eq!(end_session(1, 1, true), EndSession::Restore, "closed for an update");
     }
 }
