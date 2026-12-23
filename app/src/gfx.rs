@@ -242,19 +242,20 @@ struct Devices {
     software: bool,
 }
 
+const LEVELS: [D3D_FEATURE_LEVEL; 4] = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
+
 impl Devices {
     fn new(factory: &ID2D1Factory1) -> Result<Devices> {
         // SAFETY: D3D11/DXGI/Direct2D/DirectComposition creation with valid arguments; every
         // interface returned is owned by the struct.
         unsafe {
             let mut d3d: Option<ID3D11Device> = None;
-            let levels = [D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1, D3D_FEATURE_LEVEL_10_0];
             let mut created = Err(Error::from(E_FAIL));
             let mut software = false;
             for driver in [D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP] {
                 software = driver == D3D_DRIVER_TYPE_WARP;
                 // Only the UI thread uses the device: single-threaded skips Direct3D's locking.
-                created = D3D11CreateDevice(None, driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, Some(&levels), D3D11_SDK_VERSION, Some(&mut d3d), None, None);
+                created = D3D11CreateDevice(None, driver, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_SINGLETHREADED, Some(&LEVELS), D3D11_SDK_VERSION, Some(&mut d3d), None, None);
                 if created.is_ok() {
                     break;
                 }
@@ -842,6 +843,15 @@ impl Gfx {
     /// Drawn by the processor: solid glass is all it should be asked for.
     pub fn software(&self) -> bool {
         self.software
+    }
+
+    /// Whether the processor draws although the graphics hardware answers (again): do what is
+    /// done after `lost`. It makes a device to find out, so ask after a display change and
+    /// otherwise at the pace of `liquid_look::watch::hardware`.
+    #[allow(dead_code)] // until the host calls it
+    pub fn hardware_back(&self) -> bool {
+        // SAFETY: no device is asked for, only whether one could be made.
+        self.software && unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, Some(&LEVELS), D3D11_SDK_VERSION, None, None, None) }.is_ok()
     }
 
     /// The graphics device is gone (driver update or crash, the adapter unplugged): every draw
