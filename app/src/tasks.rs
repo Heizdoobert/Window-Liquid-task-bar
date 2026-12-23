@@ -235,8 +235,6 @@ impl Tracker {
 
     /// The buttons of one dock (`taskgroup::arrange`). `pins`: their `pin_key`s. `keep`: false
     /// leaves a window out. `rank`: how well a pin fits a window, lowest first.
-    // Allowed until `ui` builds its buttons with this.
-    #[allow(dead_code)]
     pub fn buttons(&self, pins: &[String], keep: impl Fn(&Task) -> bool, rank: impl Fn(usize, &Task) -> Option<u8>, show: Show, combine: Combine) -> Vec<Button> {
         let tasks: Vec<&Task> = self.tasks.iter().filter(|t| keep(t)).collect();
         // Programs that can't be read are told apart by process, not all put behind one button.

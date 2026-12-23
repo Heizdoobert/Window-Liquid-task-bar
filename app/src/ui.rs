@@ -17,6 +17,7 @@ use crate::logic;
 use crate::search::{self, Found, Kind};
 use crate::status::{self, Status};
 use crate::store::Store;
+use crate::taskgroup::{Button, ButtonId};
 use crate::tasks::Tracker;
 use crate::tray::{self, Press};
 use serde_json::{Value, json};
@@ -70,6 +71,8 @@ pub struct App {
     pub entries: Vec<Entry>,
     pub pins: Vec<Pin>,
     pub items: Vec<Item>,
+    /// What each of `items` is, in the same order (`App::item` finds one again).
+    pub buttons: Vec<Button>,
     pub icons: Icons,
     pub icon_files: HashMap<String, IconState>,
     pub status: Status,
@@ -78,9 +81,8 @@ pub struct App {
     pub hover: Option<(usize, Spot)>,
     /// A press on a dock button, waiting to become a click or a drag: (dock, spot, x).
     pub press: Option<(usize, Spot, i32)>,
-    /// The button being dragged. (Pinned buttons come first, so a pinned one's index is also
-    /// its pin's.)
-    pub drag: Option<usize>,
+    /// The button being dragged.
+    pub drag: Option<ButtonId>,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
     pub loose: Vec<String>,
     pub menu: Vec<MenuLine>,

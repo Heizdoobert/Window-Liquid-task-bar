@@ -2,6 +2,8 @@
 //! a click, a wheel turn or a controller does on it.
 
 use super::*;
+use crate::taskgroup::{self, Button, Combine, Show};
+use crate::tasks::Task;
 
 /// A place on the dock.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -140,87 +142,87 @@ impl App {
 
     /// Builds the buttons from the pins and the open windows. Returns true when they changed.
     pub fn rebuild(&mut self) -> bool {
-        let mut items: Vec<Item> = Vec::new();
-        for (i, p) in self.pins.iter().enumerate() {
-            let entry = self.entries.iter().position(|e| p.app_id.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&e.app_id)) || (p.app_id.is_none() && p.exe.is_some() && e.exe == p.exe));
-            items.push(Item { key: format!("pin:{i}"), name: p.name.clone(), pin: Some(i), entry, windows: Vec::new(), exe: p.exe.clone(), aumid: p.app_id.clone(), icon_key: format!("pin:{}", Launch::of_pin(p).map(|l| l.describe()).unwrap_or_default()) });
-        }
         // Sofa's windows belong to its own button, not to a button of their own.
         self.sofa_windows = self.tracker.tasks.iter().filter(|t| self.sofa.is_some() && apps::is_sofa(&t.exe)).map(|t| t.hwnd).collect();
-        for t in self.tracker.tasks.iter().filter(|t| !self.sofa_windows.contains(&t.hwnd)) {
-            // Several pins can match one program's window (each with its own app ID): the best
-            // match wins, the window's own app ID first, then a pin that names only the program.
-            let rank = |it: &Item| -> Option<u8> {
-                match it.pin {
-                    Some(pi) => {
-                        let p = &self.pins[pi];
-                        if !apps::belongs(p.app_id.as_deref(), p.exe.as_deref(), t) {
-                            return None;
-                        }
-                        Some(match (p.app_id.as_deref(), t.aumid.as_deref()) {
-                            (Some(a), Some(w)) if a.eq_ignore_ascii_case(w) => 0,
-                            (None, _) => 1,
-                            (Some(a), _) if apps::path_like(a) => 1,
-                            _ => 2,
-                        })
-                    }
-                    None => (it.key == t.group()).then_some(0),
-                }
-            };
-            let owner = items.iter().enumerate().filter_map(|(i, it)| rank(it).map(|r| (r, i))).min().map(|(_, i)| i);
-            match owner {
-                Some(o) => items[o].windows.push(t.hwnd),
-                None => {
-                    let entry = self.entries.iter().position(|e| apps::belongs(Some(&e.app_id), e.exe.as_deref(), t));
-                    let name = entry.map(|e| self.entries[e].name.clone()).unwrap_or_else(|| if t.exe.is_empty() || self.qa { t.title.clone() } else { apps::program_name(&t.exe) });
-                    items.push(Item { key: t.group(), name, pin: None, entry, windows: vec![t.hwnd], exe: (!t.exe.is_empty()).then(|| t.exe.clone()), aumid: t.aumid.clone(), icon_key: t.group() });
-                }
+        let pins: Vec<String> = self.pins.iter().map(|p| taskgroup::pin_key(p.app_id.as_deref(), p.exe.as_deref(), p.link.as_deref())).collect();
+        // Several pins can match one program's window (each with its own app ID): the best
+        // match wins, the window's own app ID first, then a pin that names only the program.
+        let rank = |pi: usize, t: &Task| -> Option<u8> {
+            let p = &self.pins[pi];
+            if !apps::belongs(p.app_id.as_deref(), p.exe.as_deref(), t) {
+                return None;
             }
-        }
+            Some(match (p.app_id.as_deref(), t.aumid.as_deref()) {
+                (Some(a), Some(w)) if a.eq_ignore_ascii_case(w) => 0,
+                (None, _) => 1,
+                (Some(a), _) if apps::path_like(a) => 1,
+                _ => 2,
+            })
+        };
+        // ponytail: every dock shows the same buttons, so there is one list; one per dock once
+        // the windows_on and combine settings are connected.
+        let mut buttons = self.tracker.buttons(&pins, |t| !self.sofa_windows.contains(&t.hwnd), rank, Show::All, Combine::Always);
         // Running apps in the order they were dragged into, the others after, as they opened.
-        items[self.pins.len()..].sort_by_key(|it| logic::place(&self.loose, &it.key));
+        buttons.sort_by_key(|b| (b.pin.is_none(), if b.pin.is_none() { logic::place(&self.loose, &b.group) } else { 0 }));
+        let (buttons, items): (Vec<Button>, Vec<Item>) = buttons.into_iter().filter_map(|b| self.item_of(&b).map(|it| (b, it))).unzip();
         for it in &items {
             self.want_icon(it);
         }
-        let changed = items != self.items;
-        let old = std::mem::replace(&mut self.items, items);
+        let changed = items != self.items || buttons != self.buttons;
+        self.items = items;
+        let old = std::mem::replace(&mut self.buttons, buttons);
         if changed {
             self.follow_items(&old);
         }
         changed
     }
 
-    /// The buttons changed: whatever was about one of them (a menu, previews, a press, where it
-    /// was drawn) stays with that app wherever it is now, and goes when the app is gone.
-    fn follow_items(&mut self, old: &[Item]) {
-        let was: Vec<&str> = old.iter().map(|it| it.icon_key.as_str()).collect();
-        let is: Vec<String> = self.items.iter().map(|it| it.icon_key.clone()).collect();
-        let is: Vec<&str> = is.iter().map(String::as_str).collect();
-        let at = |i: usize| logic::follow(&was, &is, i);
+    /// What the dock shows for a button.
+    fn item_of(&self, b: &Button) -> Option<Item> {
+        if let Some(i) = b.pin {
+            let p = self.pins.get(i)?;
+            let entry = self.entries.iter().position(|e| p.app_id.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&e.app_id)) || (p.app_id.is_none() && p.exe.is_some() && e.exe == p.exe));
+            return Some(Item { key: b.group.clone(), name: p.name.clone(), pin: Some(i), entry, windows: b.windows.clone(), exe: p.exe.clone(), aumid: p.app_id.clone(), icon_key: format!("pin:{}", Launch::of_pin(p).map(|l| l.describe()).unwrap_or_default()) });
+        }
+        let t = self.tracker.tasks.iter().find(|t| b.windows.first() == Some(&t.hwnd))?;
+        let entry = self.entries.iter().position(|e| apps::belongs(Some(&e.app_id), e.exe.as_deref(), t));
+        let name = entry.map(|e| self.entries[e].name.clone()).unwrap_or_else(|| if t.exe.is_empty() || self.qa { t.title.clone() } else { apps::program_name(&t.exe) });
+        Some(Item { key: b.group.clone(), name, pin: None, entry, windows: b.windows.clone(), exe: (!t.exe.is_empty()).then(|| t.exe.clone()), aumid: t.aumid.clone(), icon_key: b.group.clone() })
+    }
+
+    /// Where a button is now. None when it is gone.
+    pub fn item(&self, id: &ButtonId) -> Option<usize> {
+        taskgroup::find(&self.buttons, id)
+    }
+
+    /// What to keep of the button at `i` beyond this message.
+    pub fn id_of(&self, i: usize) -> Option<ButtonId> {
+        self.buttons.get(i).map(|b| b.id.clone())
+    }
+
+    /// The buttons changed: whatever names one by its place (the pointer, a press, where it was
+    /// drawn) stays with that app wherever it is now, and goes when the app is gone. So does a
+    /// menu, previews or a drag of a button that is gone.
+    fn follow_items(&mut self, old: &[Button]) {
+        let is = &self.buttons;
+        let at = |i: usize| taskgroup::find(is, &old.get(i)?.id);
         let spot = |s: Spot| match s {
             Spot::Item(i) => at(i).map(Spot::Item),
             s => Some(s),
         };
         self.hover = self.hover.and_then(|(b, s)| Some((b, spot(s)?)));
         self.press = self.press.and_then(|(b, s, x)| Some((b, spot(s)?, x)));
-        self.drag = self.drag.and_then(at);
         self.pad = self.pad.map(|s| spot(s).unwrap_or(Spot::Launcher));
         for b in &mut self.bars {
             b.hits = b.hits.iter().filter_map(|(s, r)| Some((spot(*s)?, *r))).collect();
         }
-        let mut gone = false;
-        if let Some(MenuOn::Item(i)) = &mut self.menu_on {
-            match at(*i) {
-                Some(n) => *i = n,
-                None => gone = true,
-            }
+        if self.drag.as_ref().is_some_and(|id| self.item(id).is_none()) {
+            self.drag = None;
         }
-        if let Some(PopupKind::Previews { item, .. }) = &mut self.popup.kind {
-            match at(*item) {
-                Some(n) => *item = n,
-                None => gone = true,
-            }
-        }
+        let gone = match (&self.menu_on, &self.popup.kind) {
+            (Some(MenuOn::Item(id)), _) | (_, Some(PopupKind::Previews { item: id, .. })) => self.item(id).is_none(),
+            _ => false,
+        };
         if gone {
             self.hide_popup();
         }
@@ -239,7 +241,8 @@ impl App {
             return;
         }
         let saved = apps::icon_file(&self.cache, &it.icon_key);
-        if saved.exists() {
+        // One saved for a process number may be another program's, from an earlier run.
+        if saved.exists() && !it.icon_key.starts_with("pid:") {
             self.icon_files.insert(it.icon_key.clone(), IconState::Ready(saved));
             return;
         }
@@ -306,8 +309,10 @@ impl App {
         let rebuilt = self.rebuild();
         if changed || rebuilt {
             self.dirty_bars();
-            if let Some(PopupKind::Previews { item, .. }) = self.popup.kind.clone() {
-                self.show_previews(item);
+            if let Some(PopupKind::Previews { item, .. }) = &self.popup.kind
+                && let Some(i) = self.item(item)
+            {
+                self.show_previews(i);
             }
         }
         self.check_covered();
@@ -738,7 +743,7 @@ impl App {
     /// The button nearest a point of the dock that a dragged one can take the place of: pinned
     /// for a pinned one, running for a running one.
     pub fn drag_slot_at(&self, bar: usize, x: f32) -> Option<usize> {
-        let pinned = self.items.get(self.drag?)?.pin.is_some();
+        let pinned = self.items.get(self.item(self.drag.as_ref()?)?)?.pin.is_some();
         let slots = self.bars.get(bar)?.hits.iter().filter_map(|(s, r)| match s {
             Spot::Item(i) if self.items.get(*i).is_some_and(|it| it.pin.is_some() == pinned) => Some((*i, (r.x + r.w / 2.0 - x).abs())),
             _ => None,

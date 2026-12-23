@@ -1152,8 +1152,13 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_QA_POPUP => {
+            // The n-th preview's window (0, no window's, when there is none).
+            let window = match &app.popup.kind {
+                Some(PopupKind::Previews { windows, .. }) => windows.get(w.0).map_or(0, |(h, _)| *h),
+                _ => 0,
+            };
             let spot = match l.0 {
-                1 => ui::PopupSpot::Close(w.0),
+                1 => ui::PopupSpot::Close(window),
                 2 => ui::PopupSpot::Tray(w.0),
                 3 => ui::PopupSpot::Tile(w.0 as u8),
                 // A slider: w = which * 1000 + value (0 to 100).
@@ -1170,7 +1175,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 11 => ui::PopupSpot::Wlan(w.0),
                 12 => ui::PopupSpot::Setting(w.0 as u8),
                 13 => ui::PopupSpot::Engine(w.0),
-                _ => ui::PopupSpot::Window(w.0),
+                _ => ui::PopupSpot::Window(window),
             };
             app.popup_click(spot, tray::Press::Left);
             Some(LRESULT(0))
@@ -1229,15 +1234,16 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 && (x - px).abs() as f32 > 6.0 * s
                 && n < app.items.len()
             {
-                app.drag = Some(n);
+                app.drag = app.id_of(n);
                 app.hide_popup();
             }
-            if let Some(d) = app.drag {
-                if let Some(to) = app.drag_slot_at(i, x as f32)
+            if let Some(id) = app.drag.clone() {
+                if let Some(d) = app.item(&id)
+                    && let Some(to) = app.drag_slot_at(i, x as f32)
                     && to != d
                 {
                     app.move_item(d, to);
-                    app.drag = Some(to);
+                    app.drag = app.id_of(to);
                 }
                 app.dirty_bars();
                 return Some(LRESULT(0));
@@ -1288,8 +1294,8 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 let _ = ReleaseCapture();
             }
             let pressed = app.press.take();
-            if let Some(d) = app.drag.take() {
-                if app.items.get(d).is_some_and(|it| it.pin.is_some()) {
+            if let Some(id) = app.drag.take() {
+                if app.item(&id).and_then(|d| app.items.get(d)).is_some_and(|it| it.pin.is_some()) {
                     app.save_pins();
                 }
                 app.dirty_bars();
@@ -1957,6 +1963,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         entries,
         pins: Vec::new(),
         items: Vec::new(),
+        buttons: Vec::new(),
         icons,
         icon_files: Default::default(),
         status: if qa { status::Status::qa() } else { status::Status::read() },

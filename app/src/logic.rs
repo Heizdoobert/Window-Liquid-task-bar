@@ -6,15 +6,6 @@ pub fn fit(v: i32, lo: i32, hi: i32) -> i32 {
     v.min(hi).max(lo)
 }
 
-/// Where the thing at `i` of the `old` list is in the `new` one, by its key. None when it is gone.
-pub fn follow<K: PartialEq>(old: &[K], new: &[K], i: usize) -> Option<usize> {
-    let key = old.get(i)?;
-    if new.get(i) == Some(key) {
-        return Some(i);
-    }
-    new.iter().position(|k| k == key)
-}
-
 /// Moves `from` to where `to` is in `order`, the order running apps were dragged into. `shown`
 /// is what the dock shows now, in order: apps not dragged before join `order` first. Apps
 /// closed since keep their places for when they open again.
@@ -64,16 +55,6 @@ mod tests {
         // 1080 wide screen, 1400 wide previews: the limits cross.
         assert_eq!(fit(-160, 8, 1080 - 8 - 1400), 8);
         assert_eq!(fit(-2000, -1920 + 8, -8 - 2500), -1912, "a screen left of the main one");
-    }
-
-    #[test]
-    fn an_index_follows_its_app() {
-        let old = ["a", "b", "c"];
-        assert_eq!(follow(&old, &["b", "c"], 2), Some(1));
-        assert_eq!(follow(&old, &["x", "a", "b", "c"], 0), Some(1));
-        assert_eq!(follow(&old, &["a", "c"], 1), None, "not the app now in its place");
-        assert_eq!(follow(&old, &["a"], 7), None);
-        assert_eq!(follow(&["a", "a"], &["a", "a"], 1), Some(1), "twins keep their places");
     }
 
     #[test]

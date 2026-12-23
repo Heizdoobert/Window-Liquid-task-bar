@@ -2,9 +2,6 @@
 //! per-screen choice. No Win32 here, so it is tested on any system:
 //! `rustc --test --edition 2024 src/taskgroup.rs`.
 
-// Allowed until `ui` builds its buttons with this.
-#![allow(dead_code)]
-
 /// What a button is, however the list around it changes. Menus, previews and clicks keep this
 /// (never a place in the list) and look it up again with `find`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
