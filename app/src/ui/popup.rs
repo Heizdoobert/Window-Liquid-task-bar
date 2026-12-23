@@ -832,8 +832,7 @@ impl App {
             return;
         }
         tray::refresh_promoted();
-        self.tray = tray::icons();
-        self.dirty_bars();
+        self.tray_changed();
         self.popup.bar = bar;
         self.set_popup(Some(PopupKind::Overflow), Some(Spot::Chevron));
     }

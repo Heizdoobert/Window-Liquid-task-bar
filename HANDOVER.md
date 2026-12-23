@@ -126,8 +126,8 @@ cargo clippy --locked --workspace --all-targets
 
 Khóa trong `config.toml` (mẫu và giá trị mặc định ở `app/src/config.rs`, `TEMPLATE`):
 
-- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`.
-- Đọc và kiểm tra được nhưng chưa có tác dụng: `edge`, `windows_on`, `combine`, `size`, `docked`, `theme`, `tray.show_all` (D7).
+- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`, `tray.show_all`.
+- Đọc và kiểm tra được nhưng chưa có tác dụng: `edge`, `windows_on`, `combine`, `size`, `docked`, `theme` (D7).
 
 Cross-build từ Linux: `cargo zigbuild --locked --release --target x86_64-pc-windows-gnu`.
 
@@ -187,7 +187,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **C4 (còn phần dọn).** Màu đã lấy từ `liquid::style()` (`26b499c`). Còn: `view::TINT` (và tham số không đọc của `glass::make_glass`), `view::glass_surface`, `view::step_weight`, `gfx::Look`, `gfx::Warp` (`draw_glass` không đọc hai tham số này). Theme sáng và high contrast chưa từng được nhìn thấy.
 - **Render bước 5.** Nối `liquid::picture` và phần bóng.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
-- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `tray.show_all`.
+- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`.
 
 ### Đã xong
 
@@ -211,6 +211,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **`preview.delay_ms`** (thời gian trỏ vào nút trước khi preview hiện): đã nối, xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **Live glass lỗi được thử lại** sau 2, 4, 8, 16, 32 rồi mỗi 60 giây (`watch::again`, timer `T_BEHIND`), kể cả khi dock đứng yên; dock đang ẩn thì không. Trên màn hình HDR mở live glass không được, nên dock nay vẽ lại khoảng mỗi phút một lần (suy từ code, chưa đo). Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 - **`Taskband::install` lỗi được thử lại** thêm 6 lần (2 đến 60 giây, timer `T_BAND`), và một đợt mới khi Explorer khởi động lại; không thử trong `--qa`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
+- **`tray.show_all`** (không icon nào nằm sau mũi tên): đã nối; mở overflow cũng đọc tray qua `tray_changed`. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 
 ### E. Sau khi chạy ổn
 
@@ -229,6 +230,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - App đã lấy `ITaskbarList3` trước khi `Taskband` chạy có thể không gửi badge cho đến khi app đó khởi động lại.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
+- Dock hẹp (nhiều app, màn hình nhỏ), nhất là khi `tray.show_all` bật: icon tray có thể không nằm trên dock mà cũng không nằm trong mũi tên (overflow). Suy từ code, chưa chạy để xác nhận.
 - Còn mở: nếu icon tray đang giữ focus bàn phím biến mất, vòng focus mất theo (`ui/reach.rs`).
 
 ## 8. Checklist Windows 11, theo ưu tiên

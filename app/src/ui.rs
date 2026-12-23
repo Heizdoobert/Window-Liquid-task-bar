@@ -185,6 +185,11 @@ impl App {
 
     pub fn tray_changed(&mut self) {
         self.tray = tray::icons();
+        // `tray.show_all`: none waits behind the arrow. These are copies, so turning it off
+        // brings Windows' own choice back with the next read.
+        if self.store.config().tray_show_all {
+            self.tray.iter_mut().for_each(|t| t.promoted = true);
+        }
         for icon in &self.tray {
             let key = icon.picture_key();
             if !self.gfx.has_raw(&key)
