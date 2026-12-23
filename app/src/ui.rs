@@ -22,6 +22,8 @@ use crate::tray::{self, Press};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -69,6 +71,8 @@ pub struct App {
     pub tracker: Tracker,
     pub entries: Vec<Entry>,
     pub pins: Vec<Pin>,
+    /// The pins whose program is not there now (`look_for_pins`): drawn dim.
+    pub missing: Arc<Mutex<Vec<Pin>>>,
     pub items: Vec<Item>,
     pub icons: Icons,
     pub icon_files: HashMap<String, IconState>,
@@ -142,6 +146,35 @@ impl App {
         let list = self.pins.iter().map(Pin::to_json).collect();
         self.store.set_list("pins", list);
         self.store.flush();
+        self.look_for_pins();
+    }
+
+    /// Finds the pins whose program is not there, on a thread (a network drive that is away takes
+    /// long to say so); `icons_ready` then draws the docks again. Called when the pins, the drives
+    /// or the Start menu change. Not in a QA run, whose made-up programs have no files.
+    pub fn look_for_pins(&self) {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        if self.qa {
+            return;
+        }
+        let me = LAST.fetch_add(1, Ordering::SeqCst) + 1;
+        let (mut pins, out, main) = (self.pins.clone(), self.missing.clone(), self.main.0 as isize);
+        std::thread::spawn(move || {
+            pins.retain(|p| !p.available());
+            if let Ok(mut m) = out.lock()
+                // One that took longer than a later one is out of date.
+                && LAST.load(Ordering::SeqCst) == me
+                && *m != pins
+            {
+                *m = pins;
+                crate::post(main, crate::WM_ICONS, 0);
+            }
+        });
+    }
+
+    /// Whether button `i` can't start its app now: a pin whose program is away, with no window.
+    pub fn is_missing(&self, i: usize) -> bool {
+        self.items.get(i).is_some_and(|it| it.windows.is_empty() && it.pin.and_then(|p| self.pins.get(p)).is_some_and(|p| self.missing.lock().is_ok_and(|m| m.contains(p))))
     }
 
     // ---------- Notification area and status ----------

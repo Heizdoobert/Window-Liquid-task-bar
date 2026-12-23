@@ -25,7 +25,7 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 // Messages Glassbar posts itself (WM_APP + n).
 const WM_REFRESH: u32 = 0x8000 + 20;
 const WM_DRAW: u32 = 0x8000 + 21;
-const WM_ICONS: u32 = 0x8000 + 22;
+pub const WM_ICONS: u32 = 0x8000 + 22;
 const WM_TRAY: u32 = 0x8000 + 23;
 pub const WM_SCREENS: u32 = 0x8000 + 24;
 const WM_SCANNED: u32 = 0x8000 + 25;
@@ -229,6 +229,7 @@ fn config_changed(app: &mut App) {
         store::Reload::Changed => log("settings changed"),
     }
     app.pins = saved_pins(app);
+    app.look_for_pins();
     app.rebuild();
     status::set_clock_format(&app.store.config().clock_format);
     clock_tick(app);
@@ -1101,6 +1102,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 app.entries = apps::only_built_in(std::mem::take(&mut app.entries));
             }
             log(&format!("start menu: {} apps", app.entries.len()));
+            app.look_for_pins();
             app.rebuild();
             app.dirty_bars();
             if app.launcher.open {
@@ -1150,6 +1152,13 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         status::WM_STATUS => {
             app.status_tick();
             Some(LRESULT(0))
+        }
+        WM_DEVICECHANGE => {
+            // A drive came or went (DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE).
+            if matches!(w.0, 0x8000 | 0x8004) {
+                app.look_for_pins();
+            }
+            None
         }
         WM_TIMECHANGE => {
             clock_tick(app);
@@ -2036,6 +2045,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         tracker,
         entries,
         pins: Vec::new(),
+        missing: Default::default(),
         items: Vec::new(),
         icons,
         icon_files: Default::default(),
@@ -2077,6 +2087,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         log(&format!("imported {} pins from the taskbar", app.pins.len()));
     } else {
         app.pins = saved_pins(&app);
+        app.look_for_pins();
     }
     // The sign-in task can start Glassbar before Explorer has its taskbar. Glassbar's tray window
     // must come after it, and there is nothing to hide until then.

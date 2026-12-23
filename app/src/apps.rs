@@ -57,7 +57,6 @@ impl Pin {
     /// Whether what the pin starts is there now. False for a program on an unplugged drive: the
     /// pin is kept, and works again when the drive is back. Looks at the disk (slow for a network
     /// drive that is away), so not for every frame.
-    #[allow(dead_code)] // until ui.rs dims such pins
     pub fn available(&self) -> bool {
         self.target().is_none_or(|t| Path::new(t).exists())
     }
