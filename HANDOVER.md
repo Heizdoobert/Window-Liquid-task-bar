@@ -118,9 +118,9 @@ cargo clippy --locked --workspace --all-targets
 
 - Trên Windows, `cargo test` chạy thêm nhiều test mà Linux bỏ qua. Lần chạy đầu có thể lộ lỗi mới.
 - `taskband/tests/roundtrip.rs` luôn tự bỏ qua (in lý do, exit 0), trừ khi `LIQUID_TASKBAND_LIVE_TEST` đúng bằng `1`, để không chiếm taskbar thật. Chỉ đặt biến này trên Wine hoặc máy dùng rồi bỏ; `tools/harness/run.sh tests` đã tự đặt.
+- `qa\qa.ps1` và `qa\desktop.ps1` đã cập nhật theo app hiện tại (`config.toml` trong `%APPDATA%\liquid-taskbar`, Run key thay sign-in task) nhưng mới chỉ được parse, chưa chạy lần nào. `QA.md` vẫn mô tả Glassbar gốc.
 - App hoặc guard còn chạy sẽ khóa `glassbar.exe`, khiến link thất bại. Thoát app trước khi build lại.
 - Khi taskbar đang ẩn, value RunOnce trỏ tới đúng file exe đang chạy. Sau khi mất điện hoặc bị kill, đừng xóa hay chuyển file đó (kể cả `cargo clean`) trước khi taskbar trở lại.
-- `qa\*.ps1` kế thừa từ Glassbar, còn đọc `%APPDATA%\glassbar\glassbar.json` và kiểm tra sign-in task đã bỏ. Phải sửa trước khi tin kết quả.
 - Phần lớn `QA.md`, `PRODUCT.md`, `CLAUDE.md`, cùng `docs/screenshots/` và `docs/demo.webp`, là của Glassbar gốc. Số liệu và ảnh trong đó không áp dụng cho phiên bản này.
 
 Khóa trong `config.toml` (mẫu và giá trị mặc định ở `app/src/config.rs`, `TEMPLATE`):
@@ -207,10 +207,11 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Test roundtrip của `taskband` an toàn mặc định**: chỉ chạy khi có `LIQUID_TASKBAND_LIVE_TEST=1`, và tiến trình Explorer giả luôn bị kết thúc kể cả khi test hỏng (`Drop`).
 - **Vùng bóng không còn nhận click** (window region theo `layout::Frame::click_area`, đặt trong `host.rs` `limit_clicks`): chưa kiểm trên Windows (mục 22 phần 8). Region cũng cắt đuôi bóng (khoảng 3% alpha) phía trên lề 6 DIP.
 - **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows.
+- **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: chỉ parse, chưa chạy.
 
 ### E. Sau khi chạy ổn
 
-Đổi tên Glassbar; sửa `qa/*.ps1`; thêm đủ licence text của crate trước khi phát hành file exe.
+Đổi tên Glassbar; chạy và sửa tiếp `qa/*.ps1`; thêm đủ licence text của crate trước khi phát hành file exe.
 
 ## 7. Lỗi và rủi ro đã biết
 

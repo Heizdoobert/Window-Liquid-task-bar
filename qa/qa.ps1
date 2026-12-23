@@ -61,7 +61,7 @@ if (-not $NoBuild) {
 
 $qaDir = Join-Path $env:TEMP 'glassbar-qa'
 $log = Join-Path $qaDir 'qa.log'
-$json = Join-Path $qaDir 'glassbar.json'
+$config = Join-Path $qaDir 'config.toml'
 New-Item -ItemType Directory -Force $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
 Get-ChildItem $Out -Filter '*.png' -ErrorAction SilentlyContinue | Remove-Item -Force
@@ -87,16 +87,47 @@ function Check([string]$name, $ok, [string]$detail = '') {
   if (-not $ok) { $script:fails++ }
 }
 
-# What a QA run must never touch: the real settings, start-with-Windows, the Start menu
+# The parts of config.toml the checks read. A key that is not in the file is $null, so a check
+# never passes on a setting that was not written.
+function Read-Config([string]$path) {
+  $c = @{ autoHide = $null; overFullScreen = $null; ownLauncher = $null; webSearch = $null }
+  $names = New-Object System.Collections.Generic.List[string]
+  $flags = @{ autohide = 'autoHide'; over_full_screen = 'overFullScreen'; own_launcher = 'ownLauncher' }
+  # '' while in the top-level keys, which all come before the first table.
+  $table = ''
+  foreach ($line in @(Get-Content $path -Encoding UTF8 -ErrorAction SilentlyContinue)) {
+    if ($line -match '^\s*(\[\[?[^\]]+\]\]?)\s*(#.*)?$') { $table = $Matches[1]; continue }
+    if ($table -eq '' -and $line -cmatch '^\s*(autohide|over_full_screen|own_launcher)\s*=\s*(true|false)\s*(#.*)?$') {
+      $c[$flags[$Matches[1]]] = $Matches[2] -eq 'true'
+      continue
+    }
+    $key = if ($table -eq '') { 'web_search' } elseif ($table -eq '[[pins]]') { 'name' } else { continue }
+    if ($line -cmatch ('^\s*' + $key + '\s*=\s*(?:"((?:[^"\\]|\\.)*)"|''([^'']*)'')\s*(#.*)?$')) {
+      $value = if ($null -ne $Matches[1]) { $Matches[1] -replace '\\(["\\])', '$1' } else { $Matches[2] }
+      if ($key -eq 'name') { $names.Add($value) } else { $c.webSearch = $value }
+    }
+  }
+  $c.pins = $names.ToArray()
+  [pscustomobject]$c
+}
+
+# What a QA run must never touch: the real settings (and the ones Glassbar left, which are only
+# ever read), start-with-Windows, the recovery entry for the next sign-in, the Start menu
 # shortcut, the Installed apps entry, and Windows' taskbar (shown or hidden, and whether
-# Glassbar holds its earlier setting).
+# the app holds its earlier setting).
 function Fingerprint {
   $parts = @()
-  $real = Join-Path $env:APPDATA 'glassbar\glassbar.json'
-  $parts += if (Test-Path $real) { 'settings=' + (Get-FileHash $real).Hash } else { 'settings=none' }
-  $parts += 'held=' + (Test-Path (Join-Path $env:APPDATA 'glassbar\taskbar.txt'))
-  $run = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
-  if ($run) { $parts += 'run=' + (($run.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';') }
+  foreach ($file in 'liquid-taskbar\config.toml', 'liquid-taskbar\state.json', 'glassbar\glassbar.json') {
+    $real = Join-Path $env:APPDATA $file
+    $parts += if (Test-Path $real) { "$file=" + (Get-FileHash $real).Hash } else { "$file=none" }
+  }
+  foreach ($file in 'liquid-taskbar\taskbar.txt', 'glassbar\taskbar.txt') {
+    $parts += "$file=" + (Test-Path (Join-Path $env:APPDATA $file))
+  }
+  foreach ($key in 'Run', 'RunOnce') {
+    $values = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\$key" -ErrorAction SilentlyContinue
+    if ($values) { $parts += "$key=" + (($values.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';') }
+  }
   $parts += 'task=' + [bool](Get-ScheduledTask -TaskName "Glassbar ($env:USERNAME)" -ErrorAction SilentlyContinue)
   $parts += 'link=' + (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Glassbar.lnk'))
   $parts += 'uninstall=' + (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glassbar')
@@ -109,7 +140,7 @@ function Fingerprint {
 $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x8000 + 63; Drag = 0x8000 + 64;
         Popup = 0x8000 + 65; State = 0x8000 + 66; Wheel = 0x8000 + 67; Row = 0x8000 + 68; WinNum = 0x8000 + 69;
         Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }
-$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Control = 1010; Tray = 2000 }
+$Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Control = 1010; Search = 1011; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
 $Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
 $PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13 }
@@ -210,6 +241,10 @@ $before = Fingerprint
 $script:interactive = [QaWin]::GetForegroundWindow() -ne [IntPtr]::Zero
 Remove-Item -Recurse -Force $qaDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $qaDir | Out-Null
+# The settings the checks start from, neither of them the default: auto-hide on (O2 and C2 turn
+# it off), and the app's own panels (with them off, the status buttons and the clock press
+# Windows' keys instead of opening the pages checked here).
+Set-Content $config -Encoding ascii -Value 'autohide = true', 'glass_panels = true'
 $app = Start-Qa
 Start-Sleep -Milliseconds 1500
 $first = Log-Lines | Where-Object { $_ -match 'first frame (\d+) ms' } | Select-Object -First 1
@@ -319,7 +354,7 @@ Check 'M5 menus are Glassbar''s own glass, not Windows'' menus' (@($s.popup.menu
 Shot $script:popup 'menu'
 Main-Post $M.Cmd $Cmd.Pin
 $s = State
-$pins = @((Get-Content $json -Raw | ConvertFrom-Json).pins)
+$pins = @((Read-Config $config).pins)
 Check 'M2 pinning saves the pin' ((Item $s 'Notes').pinned -and $pins.Count -eq 1)
 $mi = Item-Index $s 'Mail'
 Main-Post $M.Click $mi $Press.Right
@@ -328,7 +363,7 @@ $s = State
 Check 'M3 pinned buttons come first, in pin order' ($s.items[0].name -eq 'Notes' -and $s.items[1].name -eq 'Mail' -and $s.items[1].pinned)
 Main-Post $M.Drag 0 1
 $s = State
-$pins = @((Get-Content $json -Raw | ConvertFrom-Json).pins | ForEach-Object { $_.name })
+$pins = @((Read-Config $config).pins)
 Check 'M4 dragging reorders pins, and the order is saved' ($s.items[0].name -eq 'Mail' -and $pins[0] -eq 'Mail') ($pins -join ', ')
 
 # ---------------------------------------------------------------- tray
@@ -432,16 +467,16 @@ $s = State
 Check 'O1 Dock settings opens the dock page' ($s.popup.dock.switches -eq 4 -and $s.popup.dock.engines -eq 4) "$($s.popup | ConvertTo-Json -Compress)"
 Shot $script:popup 'dock-settings'
 Main-Post $M.Popup 0 $PopupAs.Setting 400
-$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
+$set = Read-Config $config
 $s = State
 Check 'O2 Always show the dock is a switch on the page, saved' ($set.autoHide -eq $false -and $null -ne $s.popup.dock)
 Main-Post $M.Popup 0 $PopupAs.Setting 400
 Main-Post $M.Popup 2 $PopupAs.Engine 300
-$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
+$set = Read-Config $config
 Check 'O3 the web search engine is picked on the page' ($set.autoHide -eq $true -and $set.webSearch -match 'duckduckgo') "$($set | ConvertTo-Json -Compress)"
 Main-Post $M.Popup 0 $PopupAs.Engine 300
 Main-Post $M.Popup 3 $PopupAs.Setting 300
-$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
+$set = Read-Config $config
 Check 'O4 Show over full-screen windows is a switch on the page, saved' ($set.overFullScreen -eq $true -and $null -ne $s.popup.dock)
 Main-Post $M.Popup 3 $PopupAs.Setting 300
 # Always show rebuilds the docks (WM_SCREENS): the dock's window is a new one now.
@@ -501,7 +536,7 @@ Check 'C12 the dock''s play button plays and pauses' (Logged 'action media toggl
 Mark; Main-Post $M.Wheel $Spot.Volume 120
 Check 'B3 the wheel over volume changes it' (Logged 'action volume \+')
 $s = State
-Check 'B4 the dock has a Start button, leftmost, and no Task View' (@($s.spots)[0] -eq $Spot.Launcher -and -not (@($s.spots) -contains $Spot.TaskView)) "$(@($s.spots) -join ',')"
+Check 'B4 the dock begins with Start, Search and Task View' ((@($s.spots | Select-Object -First 3) -join ',') -eq "$($Spot.Launcher),$($Spot.Search),$($Spot.TaskView)") "$(@($s.spots) -join ',')"
 Main-Post $M.Click $Spot.Launcher $Press.Left 600
 $s = State
 Main-Post $M.Click $Spot.Launcher $Press.Left 400
@@ -586,12 +621,12 @@ Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.AutoHide
 Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.Google
-$set = (Get-Content $json -Raw | ConvertFrom-Json).settings
-# Auto-hide is on by default: the first toggle turns it off.
+$set = Read-Config $config
+# Auto-hide is on here (seeded, and toggled twice by O2 and O3): this toggle turns it off.
 Check 'C2 settings are saved' ($set.autoHide -eq $false -and $set.webSearch -match 'google')
 Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.AutoHide
-Check 'C3 a setting turns back on' ((Get-Content $json -Raw | ConvertFrom-Json).settings.autoHide -eq $true)
+Check 'C3 a setting turns back on' ((Read-Config $config).autoHide -eq $true)
 
 # ---------------------------------------------------------------- closing windows
 $s = State; $ni = Item-Index $s 'Notes'
