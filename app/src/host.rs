@@ -10,7 +10,7 @@ use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pa
 use crate::messages::*;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, SetWindowRgn};
+use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Accessibility::*;
@@ -220,6 +220,8 @@ fn config_changed(app: &mut App) {
     // Read again too: with `windows_on`, a window's screen matters from now on.
     app.windows_changed();
     winkey::set_own_launcher(app.store.config().own_launcher);
+    // `windows_on` alone makes no new docks.
+    watch_moves(app);
     status::set_clock_format(&app.store.config().clock_format);
     clock_tick(app);
     app.tray_changed();
@@ -854,7 +856,7 @@ fn make_bars(app: &mut App) {
     app.read_windows();
     // The old docks' live glass went with them.
     show_in_captures(app);
-    watch_zoom(!(app.store.flag("autoHide") && !app.qa));
+    watch_moves(app);
     app.check_covered();
     watch_edge(app.main, app.any_hides());
 }
@@ -1940,13 +1942,25 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
     }
     let main = MAIN.load(Ordering::SeqCst);
     if event == EVENT_OBJECT_LOCATIONCHANGE {
-        // Only the window in front being maximized or restored matters (`watch_zoom`).
-        // SAFETY: reads which window is in front and its state.
-        let (front, zoomed) = unsafe { (GetForegroundWindow() == hwnd, IsZoomed(hwnd).as_bool()) };
-        if front && ZOOMED.swap(zoomed, Ordering::Relaxed) != zoomed {
+        // Only the window in front matters: maximized or restored, or moved to another screen
+        // (`watch_moves`). Very frequent, so anything else leaves at once.
+        // SAFETY: reads which window is in front.
+        if unsafe { GetForegroundWindow() } != hwnd {
+            return;
+        }
+        // SAFETY: reads the window's state.
+        let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+        let watch = (WATCH_ZOOM.load(Ordering::Relaxed), WATCH_SCREEN.load(Ordering::Relaxed));
+        let was_zoomed = ZOOMED.swap(zoomed, Ordering::Relaxed);
+        let (was_on, on) = if watch.1 { see_front_screen(hwnd) } else { (0, 0) };
+        if layout::move_matters(watch, (was_zoomed, was_on), (zoomed, on)) {
             post(main, WM_REFRESH, 0);
         }
         return;
+    }
+    // Another window in front: its screen is the one a move is told from.
+    if event == EVENT_SYSTEM_FOREGROUND && WATCH_SCREEN.load(Ordering::Relaxed) {
+        see_front_screen(hwnd);
     }
     if event == EVENT_OBJECT_SHOW {
         let class = tasks::class_of(hwnd);
@@ -1958,24 +1972,47 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
     post(main, WM_REFRESH, 0);
 }
 
-/// The window in front was maximized when last seen (`watch_zoom`).
+/// The window in front was maximized when last seen (`watch_moves`).
 static ZOOMED: AtomicBool = AtomicBool::new(false);
-/// The hook on windows moving, while the dock is always shown.
-static ZOOM_HOOK: AtomicIsize = AtomicIsize::new(0);
+/// The screen (`HMONITOR`) of the window in front when last seen (`watch_moves`).
+static FRONT_SCREEN: AtomicIsize = AtomicIsize::new(0);
+/// What the hook on windows moving is for (`layout::move_watch`).
+static WATCH_ZOOM: AtomicBool = AtomicBool::new(false);
+static WATCH_SCREEN: AtomicBool = AtomicBool::new(false);
+/// The hook on windows moving.
+static MOVE_HOOK: AtomicIsize = AtomicIsize::new(0);
 
-/// With the dock always shown, watches for the window in front being maximized or restored
-/// (the dock steps aside for it). Windows moving is a busy event: watched only then.
-fn watch_zoom(on: bool) {
-    let hook = ZOOM_HOOK.load(Ordering::Relaxed);
+/// Stores the screen `hwnd` is on. Returns (the one stored before, this one).
+fn see_front_screen(hwnd: HWND) -> (isize, isize) {
+    // SAFETY: a plain lookup.
+    let screen = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
+    (FRONT_SCREEN.swap(screen, Ordering::Relaxed), screen)
+}
+
+/// Watches for the window in front being maximized or restored (with the dock always shown, it
+/// steps aside for it) or going to another screen (with `windows_on = "same-monitor"`, it moves
+/// to that screen's dock). Windows moving is a busy event: watched only while one of them holds.
+fn watch_moves(app: &App) {
+    let always_shown = !(app.store.flag("autoHide") && !app.qa);
+    let (zoom, screen) = layout::move_watch(always_shown, app.store.config().windows_on, app.bars.len());
+    WATCH_ZOOM.store(zoom, Ordering::Relaxed);
+    WATCH_SCREEN.store(screen, Ordering::Relaxed);
+    if screen {
+        // Again at every call: a new screen layout has new handles.
+        // SAFETY: reads which window is in front.
+        see_front_screen(unsafe { GetForegroundWindow() });
+    }
+    let on = zoom || screen;
+    let hook = MOVE_HOOK.load(Ordering::Relaxed);
     // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
     // removed with the handle it gave.
     unsafe {
         if on && hook == 0 {
             let h = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            ZOOM_HOOK.store(h.0 as isize, Ordering::Relaxed);
+            MOVE_HOOK.store(h.0 as isize, Ordering::Relaxed);
         } else if !on && hook != 0 {
             let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut _));
-            ZOOM_HOOK.store(0, Ordering::Relaxed);
+            MOVE_HOOK.store(0, Ordering::Relaxed);
         }
     }
 }
