@@ -1,161 +1,108 @@
-<div align="center">
+# liquid-taskbar
 
-<img src="assets/icon.png" width="88" alt="Glassbar">
+A replacement for the Windows 11 taskbar, written in Rust, with a liquid-glass look. It is a fork of
+[Glassbar](https://github.com/AGregDev/glassbar) by AGregDev.
 
-# Glassbar
+> **Experimental and unfinished. This version has never run on real Windows 11.** It hides the
+> Windows taskbar and hooks the keyboard. Use a virtual machine or a spare Windows account, and read
+> [Getting the Windows taskbar back](#getting-the-windows-taskbar-back) before you start it.
 
-**A floating glass dock that replaces the Windows 11 taskbar.**<br>
-Everything the taskbar does, a Windows key that opens search the moment you press it,<br>
-and glass that shows what is really behind it. No widgets, no system monitors, no phone link.
+Explorer keeps running and nothing is injected into it. The app hides Explorer's taskbar and draws
+its own. It is meant to do what the stock taskbar does; it does not do all of that yet.
 
-[![Release](https://img.shields.io/github/v/release/AGregDev/glassbar?style=flat-square&color=f0a24b&labelColor=1c1a18)](https://github.com/AGregDev/glassbar/releases/latest)
-[![Windows 11](https://img.shields.io/badge/Windows-11-efe9de?style=flat-square&labelColor=1c1a18)](#install)
-[![QA](https://img.shields.io/badge/QA-78%2F78-efe9de?style=flat-square&labelColor=1c1a18)](QA.md)
-[![Hidden](https://img.shields.io/badge/hidden-0%25%20CPU-efe9de?style=flat-square&labelColor=1c1a18)](#small-and-quiet)
-[![Works with Sofa](https://img.shields.io/badge/works%20with-Sofa-efe9de?style=flat-square&labelColor=1c1a18)](https://github.com/AGregDev/sofa)
-[![License: MIT](https://img.shields.io/badge/license-MIT-efe9de?style=flat-square&labelColor=1c1a18)](LICENSE)
+The program, its folders and its menus are still named Glassbar.
 
-[**Download**](https://github.com/AGregDev/glassbar/releases/latest) · [Install](#install) · [What it does](#what-it-does) · [Controller](#controller) · [Build from source](#build-and-test)
+## What has been tested
 
-<br>
+All development so far was on Linux, building for Windows.
 
-<img src="docs/demo.webp" width="100%" alt="The pointer moving along the dock and pressing a button">
-
-</div>
-
-<br>
-
-## Why Glassbar
-
-The Windows 11 taskbar is a strip glued to the bottom of the screen, and the Start menu
-makes you wait before you can type. Glassbar is one small native program (Rust, Direct2D, no
-browser engine) that puts a single glass dock in its place: apps, windows, tray, sound,
-power and search in one row that stays out of sight until you reach for it.
-
-<table>
-  <tr>
-    <td width="50%"><img src="docs/screenshots/launcher.jpg" alt="The launcher over the dock"><br><b>Press Win and type.</b> The search box has the cursor before the panel finishes opening. Apps, Settings pages, system tools, sums, a Run line, files and the web.</td>
-    <td width="50%"><img src="docs/screenshots/search.jpg" alt="Search results for calc"><br><b>Enter opens the top result.</b> Arrows move, Esc closes. Win+S opens it too. Win with another key (Win+E, Win+R, Win+Shift+S) works as it always has.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/control.jpg" alt="The control center"><br><b>Control center.</b> Wi-Fi and Bluetooth switches, volume, brightness over DDC/CI, what is playing, a screenshot, Settings and power.</td>
-    <td><img src="docs/screenshots/sound.jpg" alt="The sound page with outputs and per-app volume"><br><b>Sound, all of it.</b> Pick the output (speakers, headphones, the TV) and set or mute each app on its own.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/network.jpg" alt="The network page with wired and Wi-Fi"><br><b>Wired or Wi-Fi, from the dock.</b> Switch the cable's adapter on or off, turn Wi-Fi on, join a saved or open network, and see which connection is in use.</td>
-    <td><img src="docs/screenshots/menu.jpg" alt="A button's right-click menu"><br><b>Menus in the same glass.</b> Right-click a button for recent files, a new window, administrator, the file's folder, pinning and closing.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/previews.jpg" alt="Live window previews"><br><b>Live previews.</b> Hover a button to see its windows, switch to one or close it from there.</td>
-    <td><img src="docs/screenshots/power.jpg" alt="The power panel"><br><b>Power in one place.</b> Lock, sign out, sleep, restart and shut down, in the same glass as the rest.</td>
-  </tr>
-  <tr>
-    <td><img src="docs/screenshots/calendar.jpg" alt="The calendar"><br><b>Calendar.</b> The clock opens the time, the date and the month, with Windows' notifications one click away.</td>
-    <td><img src="docs/screenshots/controller.jpg" alt="The dock with a controller's focus ring"><br><b>Controller.</b> PS or Xbox brings the dock up; the D-pad walks its buttons. With Sofa running, the button belongs to Sofa.</td>
-  </tr>
-</table>
-
-## What it does
-
-- **Apps and windows.** Pinned apps and open windows sit in one row, grouped by app. A dot marks
-  an app that is open, and a longer one the window in front. Clicking brings an app forward;
-  clicking again minimizes it, or moves to its next window. Middle click or Shift+click opens a
-  new window; Ctrl+Shift+click runs it as administrator. Drag to reorder pins. Win+1…9 open
-  the buttons in order. A window asking for attention turns its dot amber.
-- **Right-click menu.** Recent files, a new window, Run as administrator, Open file location,
-  Pin or Unpin, and Close, in glass like the panels.
-- **Notification area.** Programs' tray icons, and network, volume (scroll to change), battery,
-  clock and date. Icons Windows keeps hidden (Settings, Taskbar, Other system tray icons) wait
-  behind the arrow, as on Windows' taskbar.
-- **Network without Settings.** The dock's network icon opens a panel with the wired
-  adapters (a switch each; Windows asks for consent) and the Wi-Fi networks in reach: join a
-  saved or open one there, and see which connection is in use.
-- **Now playing.** While music or a video plays (Spotify, a browser, any player Windows knows),
-  the dock shows its title with a play and pause button.
-- **One Start key for everything.** Win opens search. With a panel or menu open, Win puts
-  everything away at once: the panel, the menu and the dock.
-- **Hides until you want it.** The dock slides away and comes back when the pointer touches the
-  bottom of the screen under it, every time, after sleep and display changes too. Maximized
-  windows get the whole screen. To keep it up, tick Always show the dock in its right-click
-  menu, or on the dock page (Dock settings in that menu): windows then stop above it, except a
-  maximized window in front, which gets the whole screen while the dock steps aside (the pointer
-  at the bottom still brings it out).
-- **Liquid glass.** The glass shows what is directly behind the dock, live, magnified and bent
-  at its thick edges. The pointer has weight: the top edge swells under it, lags, overshoots and
-  settles, and pressing pushes it in. The launcher and panels are the same glass, a little
-  frostier so text reads. Without the live picture (a remote session) the glass is made from
-  the wallpaper.
-- **Sofa.** With [Sofa](https://github.com/AGregDev/sofa) installed, its button sits at the
-  left of the dock: one click opens the couch home screen or brings it back.
-- **A plain dock.** A Start button at the left opens the launcher, for anyone who would rather
-  click than press the Windows key (right click: Windows' quick link menu). No Task View button:
-  Win+Tab opens it. Show desktop (Win+D) and Task Manager (the dock's menu) are there.
-
-Windows' own taskbar is hidden while Glassbar runs. It comes back when you quit or uninstall,
-and also if Glassbar is ended in Task Manager: a small guard process watches for that. After a
-crash the guard starts Glassbar again.
-
-## Controller
-
-An Xbox controller or a DualSense (USB or Bluetooth) drives the dock while
-[Sofa](https://github.com/AGregDev/sofa) is not running.
-
-| Button | Does |
+| Tested | Result |
 | --- | --- |
-| PS / Xbox | Brings the dock up with a focus ring, or puts it away |
-| D-pad left / right | Moves along the dock |
-| ✕ / A | Opens the app, panel or launcher under the ring |
-| ○ / B | Closes the panel, or puts the dock away |
-| Options / Menu | Opens the launcher |
+| Cross-build from Linux for `x86_64-pc-windows-gnu` | Each piece built on its own. For the merged code, see [HANDOVER.md](HANDOVER.md) |
+| Logic that needs no Windows (layout, glass maths, search and others) | Unit tests pass on Linux |
+| Original Glassbar tests under Wine 10 | 34 passed, 2 ignored |
+| Original Glassbar app under Wine 10 | Hid the test taskbar, showed no bar of its own, and ended within 20 seconds. Cause unknown |
 
-Once Sofa starts, Glassbar lets go of the controller, and the PS button opens Sofa as before.
+Not tested:
 
-## Small and quiet
+- anything on real Windows
+- this version's app, even under Wine
+- how the glass looks and what it costs in CPU and GPU time
+- the notification area, sign-out, multiple screens, HDR and screen readers
+- a build made on Windows, with either toolchain
 
-Hidden, the dock takes no CPU and about 4 MB of memory in use: the screen picture is dropped as
-soon as it slides away, so it never gets between a full-screen game and the screen. Shown, it
-looks at what is behind it at most 15 times a second and draws again only when that changed.
-The dock is left out of screenshots and screen recordings (that is how its glass sees what is
-behind it without seeing itself).
+**`main` is still the original Glassbar code plus documents and test tools.** The new work is on the
+`lt/*` branches and has not been merged. Do not run `main` as your daily taskbar.
 
-## Install
+Known gaps: the new parts are written but not connected yet. [HANDOVER.md](HANDOVER.md) (in
+Vietnamese) lists them, with the known defects and the Windows 11 test checklist.
 
-Download `Glassbar-Setup-<version>.exe` from
-[Releases](https://github.com/AGregDev/glassbar/releases/latest) and run it. It installs for your
-user only (no administrator rights), starts as you sign in (a scheduled task, set up by a short
-PowerShell script, `signin.ps1`, that you can read in the program folder), and shows up in Installed apps for
-uninstalling. The setup isn't signed, so SmartScreen may ask once.
+The intended look is in `docs/prototype/index.html`, which opens in a browser. It is a mock-up,
+not the app.
 
-Each release also has `Glassbar-<version>-with-Sofa-<version>.zip`: both setups in one download,
-for a PC that is both a desk and a couch.
+## Build on Windows
 
-## Not in this version yet
+You need Rust 1.97 or newer from [rustup](https://rustup.rs) and one of these toolchains.
 
-- Badges and progress bars on buttons. Apps send these to Explorer's taskbar, which Glassbar
-  can't read.
-- Apps' own jump-list tasks. Only recent files are shown.
-- Dropping files on a button to open them with that app.
-
-## Build and test
-
-Rust (GNU toolchain) and WinLibs `windres`. See [CLAUDE.md](CLAUDE.md) for the setup.
+**MSVC.** Install the Visual Studio Build Tools with "Desktop development with C++", which includes
+the Windows SDK. Then, in PowerShell:
 
 ```powershell
-cargo build --release
-cargo test
-powershell -NoProfile -ExecutionPolicy Bypass -File qa\qa.ps1       # the full flow, in QA mode
-powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1  # the installed build
-powershell -NoProfile -ExecutionPolicy Bypass -File qa\media.ps1    # the pictures in this README
+rustup default stable-x86_64-pc-windows-msvc
+cargo build --locked --release
 ```
 
-The QA run starts Glassbar in a mode that leaves your real taskbar, keyboard and settings alone.
-It opens made-up program windows and works through the dock, previews, menus, tray, search,
-sound, power, the controller and settings. It also measures start-up time, memory and idle CPU.
-[QA.md](QA.md) has the results.
+**GNU.** Install a MinGW-w64 build such as [WinLibs](https://winlibs.com) and put its `bin` folder
+on `PATH`. Then:
 
-The README pictures come from that same QA run, over a backdrop drawn by `qa\media.ps1` and with
-only Windows' built-in apps listed, so they show nothing of the PC they were made on.
+```powershell
+rustup default stable-x86_64-pc-windows-gnu
+cargo build --locked --release
+```
 
-## License
+The result is `target\release\glassbar.exe`.
 
-MIT
+**Icon and manifest.** `app/build.rs` compiles them with `zig rc`, or with `windres` if that fails.
+WinLibs includes `windres`. The Visual Studio tools include neither, and the script does not try
+their `rc.exe`, so for MSVC install [Zig](https://ziglang.org/download/) and put it on `PATH` (or
+set `ZIG` to the full path of `zig.exe`). Without either tool the build still succeeds, with a
+warning, but the program has the default icon, no version details and no manifest.
+
+Run the tests with `cargo test --locked --workspace`.
+
+## First run
+
+Start with QA mode. It is designed to leave the real taskbar, keyboard and settings alone, and shows
+only made-up windows:
+
+```powershell
+.\target\release\glassbar.exe --qa
+```
+
+Then follow the first-run steps in [HANDOVER.md](HANDOVER.md). Do not put "setup" in the program's
+file name: a copy named that way installs itself when it is started.
+
+## Getting the Windows taskbar back
+
+Try these in order:
+
+1. Press **Ctrl+Alt+Shift+R**, with the left Alt key. Only in builds that
+   include the `lt/shell` branch; `main` does not have it yet.
+2. Right-click the dock and choose **Quit Glassbar**.
+3. Press Ctrl+Shift+Esc for Task Manager, end every Glassbar process, then choose **Run new task**
+   and enter the path of the program you started, followed by `--restore`:
+   - installed: `"%LOCALAPPDATA%\Programs\Glassbar\Glassbar.exe" --restore`
+   - built from source: `"C:\path\to\repo\target\release\glassbar.exe" --restore`
+4. Still in Task Manager, restart **Windows Explorer**.
+5. If the taskbar still hides itself, open Settings with Win+I, go to **Personalization > Taskbar >
+   Taskbar behaviors**, and turn off **Automatically hide the taskbar**.
+
+These steps come from the code. They have not been tried on Windows.
+
+## Credit and licence
+
+Most of the code is from [Glassbar](https://github.com/AGregDev/glassbar), Copyright (c) 2026
+AGregDev. Reports about this version belong here, not there.
+
+MIT, see [LICENSE](LICENSE). Bundled icons, font and code from others are listed in
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
