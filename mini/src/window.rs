@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use liquid_mini::policy::{self, Decision};
 use liquid_mini::{place, qa as test_page};
-use tao::dpi::{LogicalSize, PhysicalPosition};
+use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
@@ -88,18 +88,21 @@ fn icon_pixels() -> (Vec<u8>, u32) {
 }
 
 fn show(window: &Window) {
+    // A minimized window reports a size of its own.
+    window.set_minimized(false);
     let scale = window.primary_monitor().map_or(1.0, |m| m.scale_factor());
     if let Some((work, screen)) = platform::primary_screen() {
-        let size = window.outer_size();
-        let fits = (size.width.min((work.right - work.left) as u32), size.height.min((work.bottom - work.top) as u32));
-        if fits != (size.width, size.height) {
-            window.set_inner_size(tao::dpi::PhysicalSize::new(fits.0, fits.1));
+        let (outer, inner) = (window.outer_size(), window.inner_size());
+        let to = place::fit(work, screen, (outer.width as i32, outer.height as i32), scale);
+        let size = ((to.right - to.left) as u32, (to.bottom - to.top) as u32);
+        if size != (outer.width, outer.height) {
+            // Sizes are set without the frame.
+            let frame = (outer.width - inner.width, outer.height - inner.height);
+            window.set_inner_size(PhysicalSize::new(size.0.saturating_sub(frame.0), size.1.saturating_sub(frame.1)));
         }
-        let (x, y) = place::corner(work, screen, (fits.0 as i32, fits.1 as i32), scale);
-        window.set_outer_position(PhysicalPosition::new(x, y));
+        window.set_outer_position(PhysicalPosition::new(to.left, to.top));
     }
     window.set_visible(true);
-    window.set_minimized(false);
     window.set_focus();
 }
 
@@ -127,6 +130,8 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
         .with_title(if qa { "liquid-mini QA" } else { "YouTube Music" })
         .with_inner_size(LogicalSize::new(place::WIDTH, place::HEIGHT))
         .with_window_icon(tao::window::Icon::from_rgba(rgba.clone(), side, side).ok())
+        // A maximized window would come back large after a hide.
+        .with_maximizable(false)
         .with_visible(false)
         .build(&event_loop)?;
 
