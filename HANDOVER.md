@@ -251,16 +251,20 @@ Gồm extension `linux/liquid-dock@heizdoobert` (dải ở đáy màn hình chí
 ### Đã kiểm, chỉ trong container (2026-12-24)
 
 - **Ubuntu 26.04 và 24.04**: build `--locked --release`, clippy `-D warnings`, test `-p liquid-mini` đều exit 0 (12 passed). Job `linux` trên GitHub **chưa chạy lần nào**.
-- **`linux/test/check_ext.py`** (GNOME Shell 50.1 headless, player MPRIS giả, stream `pacat`): 44/44 PASS.
+- **`linux/test/check_ext.py`** (GNOME Shell 50.1 headless, player MPRIS giả, stream `pacat`): 45/45 PASS.
 - **Đầu cuối với `liquid-mini` thật** (cùng GNOME Shell, PulseAudio null sink, `--qa` qua một script bọc tên `liquid-mini`, file `linux/liquid-mini.desktop` nguyên bản): 23/23 PASS. Nút trên dock mở app; đóng cửa sổ thì tiến trình vẫn chạy; chip hiện; mỗi nấc con lăn đổi đúng stream của nó 2 đơn vị, stream khác và loa giữ nguyên; bấm chip thì tạm dừng và phát tiếp. Script kiểm đầu cuối không nằm trong repo.
 - **Tên thấy được ở trang `--qa`**: MPRIS `org.mpris.MediaPlayer2.org.webkit.app-<hash>.Sandboxed.instance-N`, Identity `YouTube Music`, DesktopEntry rỗng; stream `application.name` = `YouTube Music`, không có `application.id`, tiến trình `WebKitWebProcess` là con của `liquid-mini`. Cách khớp tên hiện tại dùng được.
-- **Tên MPRIS chỉ xuất hiện sau khi người dùng bấm vào trang** (ở đây: nút tạm dừng rồi phát). Chỉ đóng cửa sổ (chờ 25 s) thì không có tên nào, chip không hiện. Trang thật thường bắt đầu bằng một cú bấm, nhưng nhạc tự phát mà chưa bấm gì thì chưa chắc có chip.
+- **Tên MPRIS và chip, ở trang `--qa`**: trong GNOME Wayland headless này, đóng cửa sổ rồi chờ 25 s (chưa đụng vào trang) thì **không** có tên MPRIS nào và chip không hiện. Tên xuất hiện sau khi bấm tạm dừng rồi phát trên trang, nên lượt kiểm đầu cuối phải làm thêm việc đó. Chưa rõ nguyên nhân (cần cú bấm của người dùng hay chỉ cần đổi trạng thái phát). Một lượt thử trước trên X11 đã thấy tên mà không bấm gì.
+- **Chữ trên chip**: ở trang `--qa`, chip giữ tên cũ trong khi `Metadata` đọc trực tiếp đã đổi theo tiêu đề trang (WebKit không báo thay đổi). Với player giả có báo `PropertiesChanged`, chip đổi theo bài mới (`chip-follows-a-new-track`).
 - **Link http(s) không tải được** (tên miền không tồn tại, chứng chỉ tự ký): giờ mở bằng trình duyệt đúng một lần, nhạc phát tiếp. Kiểm bằng bản build tạm cho trang `--qa` tự nhảy tới link; bản không có handler thì mất trang đang phát.
 - **Thư mục `--qa`** nằm trong `XDG_RUNTIME_DIR`; khi không có biến này thì `/tmp/liquid-mini-qa` với quyền 0700, từ chối nếu là symlink hoặc của người khác (đã thử cả hai).
 - **Extension và Chromium**: tên bus chỉ được dùng làm tên app khi player không có DesktopEntry lẫn Identity, vì Chrome, Chromium và app nhúng đều dùng `org.mpris.MediaPlayer2.chromium.instance<pid>`.
 
+**Gate trên Windows** (2026-12-24, cùng mã Rust): `cargo build --locked --release`, `clippy --locked --workspace --all-targets -- -D warnings` và `test --locked --workspace` đều exit 0: 141 passed, 1 ignored (app) + 35 (`liquid-look`) + 11 (`liquid-mini`; Linux có thêm 1 test `cfg(unix)`) + 6 (`liquid-taskband`) passed. Không chạy lại `qa\qa.ps1`.
+
 ### Chưa kiểm
 
+- Chip có đổi theo bài tiếp theo trên trang YouTube Music thật hay không.
 - Đăng nhập GNOME thật (kể cả bước đăng xuất, đăng nhập rồi `gnome-extensions enable`), PipeWire, trình phát thật (Chrome, Firefox, Spotify...), con lăn và touchpad vật lý, HiDPI hay scale khác 100%, nhiều màn hình, khóa màn hình, đăng nhập Google, GPU thật.
 - Trang YouTube Music thật với dock: chỉ mới chạy trang `--qa`.
 - Icon tray của `liquid-mini` trên GNOME: chưa bấm.
