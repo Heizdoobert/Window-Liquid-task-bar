@@ -2,7 +2,7 @@
 
 Tài liệu này dành cho người (hoặc coding agent) tiếp tục dự án trên máy Windows mà chưa biết gì về nó.
 
-**Điều quan trọng nhất: phiên bản này chưa từng chạy trên Windows 11 thật.** Toàn bộ code được viết trên Linux và cross-build sang Windows. Phần lớn mô tả hành vi dưới đây đến từ việc đọc code và báo cáo của các agent đã viết từng phần.
+**Điều quan trọng nhất: phiên bản này chưa từng chạy trên Windows 11 thật.** Code chủ yếu được viết trên Linux và cross-build sang Windows; trên Windows mới chỉ build và chạy unit test (phần 2). Phần lớn mô tả hành vi dưới đây đến từ việc đọc code và báo cáo của các agent đã viết từng phần.
 
 **Mọi phần đã được gộp vào branch `integrate`.** `main` mới chỉ có `lt/taskband` (PR #1) và chưa có guard, phím khẩn cấp: đừng chạy thật bản `main`.
 
@@ -23,7 +23,8 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 
 - Đã gộp vào `integrate`: `lt/shell` (`42667ce`), `lt/config` (`59b3acf`), `lt/tasks` (`aad5750`), `lt/taskband` (`7d31e29`), kịch bản `app` của harness (`b617523`), `lt/render` kèm bản sửa lỗi (`7c19349`, `d17b3e4`), `lt/dock` (`1536054`).
 - Kiểm tra trên Linux tại `6cc7468`, target `x86_64-pc-windows-gnu`: release build, clippy và build test cho Windows đều exit 0; test chạy trên Linux: 82 (app) + 27 (`liquid-look`) + 6 (`taskband`) passed. Test phía Windows chạy trên Wine 10: 105 passed, 0 failed, 1 ignored.
-- **Chưa có gì được chạy trên Windows.** "Xong" trong tài liệu này nghĩa là xong phía code.
+- **Lần build đầu trên Windows** (Windows 11 build 26300, GNU host, rustc 1.100.1), tại `891c987`: `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0. Test: 108 passed, 1 ignored (`glassbar`, mục bỏ qua là `mixer::tests::reads_this_pc`) + 27 (`liquid-look`) + 6 (`liquid-taskband`) passed, 0 failed. `roundtrip` tự bỏ qua vì không đặt `LIQUID_TASKBAND_LIVE_TEST`. Sáu commit sửa lỗi từ `89b855f` đến `891c987` đều qua clippy riêng từng commit.
+- **App chưa được chạy lần nào** trên Windows, kể cả `--qa`; `qa\*.ps1` cũng chưa chạy. "Xong" trong tài liệu này nghĩa là xong phía code.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -84,7 +85,7 @@ Quy tắc phải giữ:
 | Cách build | Trạng thái |
 | --- | --- |
 | GNU, cross-build từ Linux bằng `cargo-zigbuild` | Đã build được `integrate` (phần 2) |
-| GNU, ngay trên Windows | Chưa thử. Glassbar gốc dùng cách này |
+| GNU, ngay trên Windows | Đã build và chạy unit test (phần 2). Glassbar gốc dùng cách này |
 | MSVC, ngay trên Windows | Chưa thử với code này |
 
 Cần Rust 1.97 trở lên (máy Linux đã dùng 1.98.1 và Zig 0.13.0).
@@ -116,7 +117,7 @@ cargo test --locked --workspace
 cargo clippy --locked --workspace --all-targets
 ```
 
-- Trên Windows, `cargo test` chạy thêm nhiều test mà Linux bỏ qua. Lần chạy đầu có thể lộ lỗi mới.
+- Trên Windows, `cargo test` chạy thêm nhiều test mà Linux bỏ qua.
 - `taskband/tests/roundtrip.rs` luôn tự bỏ qua (in lý do, exit 0), trừ khi `LIQUID_TASKBAND_LIVE_TEST` đúng bằng `1`, để không chiếm taskbar thật. Chỉ đặt biến này trên Wine hoặc máy dùng rồi bỏ; `tools/harness/run.sh tests` đã tự đặt.
 - `qa\qa.ps1` và `qa\desktop.ps1` đã cập nhật theo app hiện tại (`config.toml` trong `%APPDATA%\liquid-taskbar`, Run key thay sign-in task) nhưng mới chỉ được parse, chưa chạy lần nào. `QA.md` vẫn mô tả Glassbar gốc.
 - App hoặc guard còn chạy sẽ khóa `glassbar.exe`, khiến link thất bại. Thoát app trước khi build lại.
@@ -178,7 +179,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 ## 6. Việc còn lại
 
-"Xong" là xong phía code, chưa mục nào được chạy trên Windows.
+"Xong" là xong phía code, chưa mục nào được kiểm bằng cách chạy app trên Windows.
 
 ### Còn mở
 
@@ -202,12 +203,12 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **D1 đến D3** (tray trên thread riêng, `ButtonId`, jump list): `aad5750`.
 - **D4, D5, D6, D8** (config theo dõi file, status theo thông báo, `own_launcher`, giữ pin khi đích vắng mặt): `59b3acf`, `1536054`.
 - **D9, D10** (nối `taskband/`, vẽ badge và progress; một bản crate `windows`): `7d31e29`, `1536054`, `6cc7468`.
-- **`--qa` không còn đụng bàn phím hay luồng nhập**: `platform::focus` chỉ ghi log `action focus-tap` thay cho cú gõ Alt, và không `AttachThreadInput` (`logic::joins_input`, có test). Chưa kiểm trên Windows.
-- **C12** (`status::watch` đăng ký thêm `GUID_POWER_SAVING_STATUS`, nên bật tắt battery saver gửi `WM_POWERBROADCAST`): xong code, chưa kiểm trên Windows (mục 13 phần 8).
-- **Test roundtrip của `taskband` an toàn mặc định**: chỉ chạy khi có `LIQUID_TASKBAND_LIVE_TEST=1`, và tiến trình Explorer giả luôn bị kết thúc kể cả khi test hỏng (`Drop`).
-- **Vùng bóng không còn nhận click** (window region theo `layout::Frame::click_area`, đặt trong `host.rs` `limit_clicks`): chưa kiểm trên Windows (mục 22 phần 8). Region cũng cắt đuôi bóng (khoảng 3% alpha) phía trên lề 6 DIP.
-- **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows.
-- **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: chỉ parse, chưa chạy.
+- **`--qa` không còn đụng bàn phím hay luồng nhập**: `platform::focus` chỉ ghi log `action focus-tap` thay cho cú gõ Alt, và không `AttachThreadInput` (`logic::joins_input`, có test). Chưa kiểm trên Windows. Commit `89b855f`.
+- **C12** (`status::watch` đăng ký thêm `GUID_POWER_SAVING_STATUS`, nên bật tắt battery saver gửi `WM_POWERBROADCAST`): xong code, chưa kiểm trên Windows (mục 13 phần 8). Commit `714f42c`.
+- **Test roundtrip của `taskband` an toàn mặc định**: chỉ chạy khi có `LIQUID_TASKBAND_LIVE_TEST=1`, và tiến trình Explorer giả luôn bị kết thúc kể cả khi test hỏng (`Drop`). Commit `916c649`.
+- **Vùng bóng không còn nhận click** (window region theo `layout::Frame::click_area`, đặt trong `host.rs` `limit_clicks`): chưa kiểm trên Windows (mục 22 phần 8). Region cũng cắt đuôi bóng (khoảng 3% alpha) phía trên lề 6 DIP. Commit `5cd8299`.
+- **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows. Commit `1f531c9`.
+- **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: chỉ parse, chưa chạy. Commit `891c987`.
 
 ### E. Sau khi chạy ổn
 
