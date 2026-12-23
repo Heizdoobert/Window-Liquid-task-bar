@@ -1,0 +1,20 @@
+#liquidDock {
+    background-color: rgba(18, 18, 22, 0.92);
+}
+
+#liquidDockChip,
+#liquidDockMini {
+    color: #f2f2f2;
+    background-color: rgba(255, 255, 255, 0.10);
+    border-radius: 10px;
+    padding: 6px 14px;
+}
+
+#liquidDockChip {
+    max-width: 420px;
+}
+
+#liquidDockChip:hover,
+#liquidDockMini:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+}

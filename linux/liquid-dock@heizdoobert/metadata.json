@@ -1,0 +1,6 @@
+{
+  "uuid": "liquid-dock@heizdoobert",
+  "name": "Liquid dock",
+  "description": "A bottom strip with homestead pixel art, a now-playing chip whose wheel sets that app's volume, and a mini player button.",
+  "shell-version": ["50"]
+}

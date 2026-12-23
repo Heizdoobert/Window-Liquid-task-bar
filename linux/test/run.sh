@@ -6,6 +6,7 @@
 # Exit 0 only if every check passes. The extension must expose `actor` and
 # `scrollCount` on its state object while enabled.
 #
+# CHECK=script replaces check.py, with the same arguments.
 # RUNG=1|2|3 forces a setup; without it they are tried in order:
 #   1 session bus only, 2 plus a private system bus, 3 plus a mocked logind.
 set -u
@@ -69,7 +70,7 @@ gnome-shell --headless --virtual-monitor 1280x800 --unsafe-mode --mode=ubuntu \
 shell=$!
 pids+=($shell)
 
-python3 "$HERE/check.py" "$UUID" "$OUT" "$shell" 2>&1 | tee "$OUT/result.txt"
+python3 "${CHECK:-$HERE/check.py}" "$UUID" "$OUT" "$shell" 2>&1 | tee "$OUT/result.txt"
 status=${PIPESTATUS[0]}
 echo "rung: $LIQUID_RUNG" | tee -a "$OUT/result.txt"
 exit "$status"
