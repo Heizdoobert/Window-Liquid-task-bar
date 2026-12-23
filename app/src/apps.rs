@@ -2,9 +2,11 @@
 //! pinned apps, which open windows belong to which app, starting apps, and their icons (saved
 //! as PNGs by the `icons` thread).
 
+pub use crate::pins::{Pin, tidy_pins};
+use crate::pins::{apps_folder_id, favorites};
 use crate::startmenu::{hash, save_exe_icon, save_icon};
 use crate::tasks::Task;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 
@@ -48,37 +50,15 @@ pub fn load_entries(cache: &Path) -> Vec<Entry> {
     out
 }
 
-/// A pinned app. Started through its shortcut when it has one, else its app ID, else its
-/// program.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Pin {
-    pub name: String,
-    pub app_id: Option<String>,
-    pub exe: Option<String>,
-    pub link: Option<String>,
-}
-
 impl Pin {
-    pub fn from_json(v: &Value) -> Option<Pin> {
-        let s = |k: &str| v.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-        let pin = Pin { name: s("name")?, app_id: s("appId"), exe: s("exe").map(|e| e.to_lowercase()), link: s("link") };
-        (pin.app_id.is_some() || pin.exe.is_some() || pin.link.is_some()).then_some(pin)
-    }
-    pub fn to_json(&self) -> Value {
-        let mut v = json!({ "name": self.name });
-        if let Some(a) = &self.app_id {
-            v["appId"] = Value::from(a.as_str());
-        }
-        if let Some(e) = &self.exe {
-            v["exe"] = Value::from(e.as_str());
-        }
-        if let Some(l) = &self.link {
-            v["link"] = Value::from(l.as_str());
-        }
-        v
-    }
     pub fn from_entry(e: &Entry) -> Pin {
         Pin { name: e.name.clone(), app_id: Some(e.app_id.clone()), exe: e.exe.clone(), link: None }
+    }
+    /// Whether what the pin starts is there now. False for a program on an unplugged drive: the
+    /// pin is kept, and works again when the drive is back. Looks at the disk (slow for a network
+    /// drive that is away), so not for every frame.
+    pub fn available(&self) -> bool {
+        self.target().is_none_or(|t| Path::new(t).exists())
     }
 }
 
@@ -244,8 +224,45 @@ pub fn launch(l: &Launch, admin: bool) -> bool {
     }
 }
 
-/// The pinned apps Windows' own taskbar has (its pinned shortcuts), for the first start.
+/// The pinned apps Windows' own taskbar has, for the first start.
 pub fn windows_taskbar_pins(entries: &[Entry]) -> Vec<Pin> {
+    let (pins, ordered) = stock_pins(entries);
+    if !ordered {
+        crate::log("the taskbar's own order of its pins could not be read: oldest first instead");
+    }
+    pins
+}
+
+/// The taskbar's pins, and whether they are in the taskbar's order. Its order (and its pins that
+/// have no shortcut) are in a registry value Microsoft does not document. When that can't be read,
+/// the shortcuts it keeps are taken, oldest first.
+pub fn stock_pins(entries: &[Entry]) -> (Vec<Pin>, bool) {
+    let mut pins = Vec::new();
+    let names = taskband_favorites().and_then(|b| favorites(&b).map(|l| l.into_iter().map(parsing_name).collect::<Vec<_>>()));
+    let mut ordered = names.is_some();
+    for name in names.into_iter().flatten() {
+        match name {
+            Some(n) if n.to_lowercase().ends_with(".lnk") => pins.push(link_pin(Path::new(&n), entries)),
+            Some(n) if apps_folder_id(&n).is_some() => pins.extend(apps_folder_id(&n).map(|id| app_pin(id, entries))),
+            _ => ordered = false,
+        }
+    }
+    if !ordered {
+        for path in pinned_links() {
+            let p = link_pin(&path, entries);
+            // A shortcut can stay behind when its program is uninstalled. With the drive itself
+            // away nobody can tell, so that one is kept.
+            let gone = p.exe.as_deref().is_some_and(|e| crate::logic::removed(e, |f| Path::new(f).exists()));
+            if !gone && !pins.iter().any(|q: &Pin| q.link.as_deref().is_some_and(|l| p.link.as_deref().is_some_and(|m| l.eq_ignore_ascii_case(m)))) {
+                pins.push(p);
+            }
+        }
+    }
+    (tidy_pins(pins, |p| Path::new(p).exists()), ordered)
+}
+
+/// The shortcuts of the taskbar's pins, oldest first.
+fn pinned_links() -> Vec<PathBuf> {
     let dir = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join(r"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
     let Ok(read) = std::fs::read_dir(&dir) else { return Vec::new() };
     let mut links: Vec<(std::time::SystemTime, PathBuf)> = read
@@ -254,35 +271,55 @@ pub fn windows_taskbar_pins(entries: &[Entry]) -> Vec<Pin> {
         .map(|e| (e.metadata().and_then(|m| m.created()).unwrap_or(std::time::UNIX_EPOCH), e.path()))
         .collect();
     links.sort();
-    let mut pins = Vec::new();
-    for (_, path) in links {
-        let (exe, aumid) = crate::platform::read_link(&path);
-        let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let entry = entries.iter().find(|e| aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&e.app_id)) || (exe.is_some() && e.exe == exe));
-        pins.push(Pin { name: entry.map(|e| e.name.clone()).unwrap_or(name), app_id: aumid.or_else(|| entry.map(|e| e.app_id.clone())), exe, link: Some(path.to_string_lossy().to_string()) });
-    }
-    tidy_pins(pins, |p| Path::new(p).exists())
+    links.into_iter().map(|(_, p)| p).collect()
 }
 
-/// Drops pins that would show twice (the same app ID, or the same program when neither names
-/// an app ID: Windows keeps "File Explorer" and "File Explorer (2)"), and pins of programs that
-/// are gone (a shortcut left behind by an uninstalled browser). `exists` checks a program path.
-pub fn tidy_pins(pins: Vec<Pin>, exists: impl Fn(&str) -> bool) -> Vec<Pin> {
-    let mut out: Vec<Pin> = Vec::new();
-    for p in pins {
-        if p.exe.as_deref().is_some_and(|e| !exists(e)) {
-            continue;
-        }
-        let same = out.iter().any(|q| match (&p.app_id, &q.app_id) {
-            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
-            (None, None) => p.exe.is_some() && p.exe.as_deref().map(str::to_lowercase) == q.exe.as_deref().map(str::to_lowercase),
-            _ => false,
-        });
-        if !same {
-            out.push(p);
-        }
+fn link_pin(path: &Path, entries: &[Entry]) -> Pin {
+    let (exe, aumid) = crate::platform::read_link(path);
+    let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let entry = entries.iter().find(|e| aumid.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(&e.app_id)) || (exe.is_some() && e.exe == exe));
+    Pin { name: entry.map(|e| e.name.clone()).unwrap_or(name), app_id: aumid.or_else(|| entry.map(|e| e.app_id.clone())), exe, link: Some(path.to_string_lossy().to_string()) }
+}
+
+fn app_pin(id: &str, entries: &[Entry]) -> Pin {
+    match entries.iter().find(|e| e.app_id.eq_ignore_ascii_case(id)) {
+        Some(e) => Pin::from_entry(e),
+        // Not in the Start menu's list yet: a packaged app's ID starts with its name.
+        None => Pin { name: id.split(['_', '!']).next().and_then(|n| n.rsplit('.').next()).filter(|n| !n.is_empty()).unwrap_or(id).to_owned(), app_id: Some(id.to_owned()), exe: path_of_app_id(id), link: None },
     }
-    out
+}
+
+fn taskband_favorites() -> Option<Vec<u8>> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_BINARY, RegGetValueW};
+    use windows::core::w;
+    let get = |data: Option<*mut core::ffi::c_void>, size: &mut u32| {
+        // SAFETY: writes at most `size` bytes into the caller's buffer, or only the size.
+        unsafe { RegGetValueW(HKEY_CURRENT_USER, w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Taskband"), w!("Favorites"), RRF_RT_REG_BINARY, None, data, Some(size)) }.is_ok()
+    };
+    let mut size = 0u32;
+    if !get(None, &mut size) || size == 0 {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    if !get(Some(buf.as_mut_ptr().cast()), &mut size) {
+        return None;
+    }
+    buf.truncate(size as usize);
+    Some(buf)
+}
+
+/// The full parsing name of an item ID list `favorites` checked: a path, or a shell name.
+fn parsing_name(list: &[u8]) -> Option<String> {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetNameFromIDList, SIGDN_DESKTOPABSOLUTEPARSING};
+    // SAFETY: a whole, terminated list (`id_list`), alive for the call; the string is copied,
+    // then freed.
+    unsafe {
+        let p = SHGetNameFromIDList(list.as_ptr().cast(), SIGDN_DESKTOPABSOLUTEPARSING).ok()?;
+        let s = p.to_string().ok();
+        CoTaskMemFree(Some(p.0 as _));
+        s
+    }
 }
 
 // ---------- Icons ----------
@@ -383,22 +420,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pins_shown_twice_or_gone_are_dropped() {
-        let pin = |name: &str, id: Option<&str>, exe: Option<&str>| Pin { name: name.into(), app_id: id.map(Into::into), exe: exe.map(Into::into), link: None };
-        let pins = vec![
-            pin("File Explorer", Some("Microsoft.Windows.Explorer"), None),
-            pin("File Explorer (2)", Some("microsoft.windows.explorer"), None),
-            pin("Microsoft Edge", Some("MSEdge"), Some(r"c:\gone\msedge.exe")),
-            pin("Steam", None, Some(r"c:\steam\steam.exe")),
-            pin("Steam", None, Some(r"C:\Steam\Steam.exe")),
-            pin("Firefox", Some("308046B0AF4A39CB"), Some(r"c:\firefox\firefox.exe")),
-        ];
-        let kept = tidy_pins(pins, |p| !p.contains("gone"));
-        let names: Vec<&str> = kept.iter().map(|p| p.name.as_str()).collect();
-        assert_eq!(names, ["File Explorer", "Steam", "Firefox"]);
-    }
-
-    #[test]
     fn explorer_windows_join_the_file_explorer_pin() {
         let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase();
         let exe = format!(r"{windir}\explorer.exe");
@@ -452,12 +473,10 @@ mod tests {
     }
 
     #[test]
-    fn pins_keep_what_starts_them() {
+    fn pins_start_through_their_shortcut_first() {
         let p = Pin { name: "Thing".into(), app_id: None, exe: Some(r"c:\tools\thing.exe".into()), link: Some(r"C:\l\Thing.lnk".into()) };
-        assert_eq!(Pin::from_json(&p.to_json()), Some(p.clone()));
         assert_eq!(Launch::of_pin(&p), Some(Launch::Open(r"C:\l\Thing.lnk".into())), "the shortcut first: it carries arguments");
         let id = Pin { name: "Calc".into(), app_id: Some("Calc!App".into()), ..Default::default() };
         assert_eq!(Launch::of_pin(&id).map(|l| l.describe()), Some(r"shell:AppsFolder\Calc!App".into()));
-        assert_eq!(Pin::from_json(&json!({ "name": "Nothing" })), None, "a pin must start something");
     }
 }

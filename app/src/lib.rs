@@ -3,10 +3,12 @@
 //! nor what it uses touches Windows. (All `pub`: other modules' helpers without a caller yet are
 //! no warning, as in a program.)
 
+pub mod config;
 pub mod draw;
 pub mod keys;
 pub mod logic;
 pub mod messages;
+pub mod pins;
 pub mod rescue;
 pub mod search;
 pub mod store;

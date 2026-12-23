@@ -285,7 +285,8 @@ fn draw_spot(app: &mut App, _bar: usize, spot: Spot, r: Rect, s: f32) {
                 // the 256 px icons, sharp on 4K screens too), not again at each step of the zoom.
                 Some(path) => {
                     let most = (size::ICON * s * 1.22).ceil();
-                    app.gfx.image_sized(&path, ir, (most, most), Fit::Contain, 0.0, 1.0).is_some()
+                    let opacity = if app.is_missing(n) { 0.4 } else { 1.0 };
+                    app.gfx.image_sized(&path, ir, (most, most), Fit::Contain, 0.0, opacity).is_some()
                 }
                 None => false,
             };

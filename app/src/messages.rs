@@ -37,9 +37,9 @@ messages! {
     WM_PAD = 32;
     /// A dock's screen may have a new scale.
     WM_DPI = 33;
-    /// Reserved for `lt/config`: `config.toml` changed on disk.
+    /// `config.toml` changed on disk.
     WM_CONFIG = 34;
-    /// Reserved for `lt/config`: the network, the volume or the input language changed.
+    /// the network, the volume or the input language changed.
     WM_STATUS = 35;
     /// Reserved for `lt/tasks`: a jump list was read.
     WM_JUMPLIST = 36;

@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, controls, gfx, glass, install, liquid, logic, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
+use crate::{apps, gfx, glass, install, liquid, media, pad, platform, rescue, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, view, winkey};
 use crate::messages::*;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
@@ -59,7 +59,7 @@ thread_local! {
     static EDGE_SINCE: Cell<f64> = const { Cell::new(-1.0) };
     /// How often the edge is looked at now (ms).
     static EDGE_EVERY: Cell<u32> = const { Cell::new(0) };
-    /// `T_STATUS` runs: a dock is up.
+    /// A dock is up: `T_STATUS` runs, for the clock.
     static STATUS_ON: Cell<bool> = const { Cell::new(false) };
     /// The hook on Explorer showing its taskbar (`watch_taskbar`).
     static SHOW_HOOK: Cell<isize> = const { Cell::new(0) };
@@ -153,6 +153,61 @@ pub fn refresh_scan(app: &App) {
         let _ = std::process::Command::new(exe).arg("--scan").arg(&cache).creation_flags(0x0800_0000).status();
         post(main, WM_SCANNED, 0);
     });
+}
+
+/// Tells the user about a problem with the settings, on a thread of its own: the dock goes on. One
+/// box at a time; of those that come meanwhile the last is shown after it.
+fn show_problem(text: String) {
+    static NEXT: Mutex<(bool, Option<String>)> = Mutex::new((false, None));
+    log(&format!("settings: {text}"));
+    if qa() {
+        return;
+    }
+    let Ok(mut n) = NEXT.lock() else { return };
+    n.1 = Some(text);
+    if !std::mem::replace(&mut n.0, true) {
+        std::thread::spawn(|| {
+            loop {
+                let next = NEXT.lock().ok().and_then(|mut n| {
+                    n.0 = n.1.is_some();
+                    n.1.take()
+                });
+                let Some(text) = next else { break };
+                message_box("Glassbar settings", &text, false);
+            }
+        });
+    }
+}
+
+/// The pins in the settings, each once.
+fn saved_pins(app: &App) -> Vec<apps::Pin> {
+    let saved = app.store.list("pins").iter().filter_map(apps::Pin::from_json).collect();
+    apps::tidy_pins(saved, |p| std::path::Path::new(p).exists())
+}
+
+/// `config.toml` was edited: takes what is new in it.
+fn config_changed(app: &mut App) {
+    let screens = |app: &App| (app.store.config().autohide, app.store.config().monitors);
+    let before = screens(app);
+    match app.store.reload() {
+        store::Reload::Same => return,
+        store::Reload::Bad(why) => return show_problem(why),
+        store::Reload::Changed => log("settings changed"),
+    }
+    app.pins = saved_pins(app);
+    app.look_for_pins();
+    app.rebuild();
+    winkey::set_own_launcher(app.store.config().own_launcher);
+    status::set_clock_format(&app.store.config().clock_format);
+    clock_tick(app);
+    app.tray_changed();
+    if screens(app) != before {
+        post(app.main.0 as isize, WM_SCREENS, 0);
+    }
+    app.check_covered();
+    app.dirty_bars();
+    app.launcher.dirty = true;
+    app.popup.dirty = true;
 }
 
 fn request_draw(app: &App) {
@@ -627,14 +682,27 @@ pub fn watch_edge(main: HWND, on: bool) {
     }
 }
 
-/// Reads the network, volume, battery and clock every two seconds while a dock is up, and not
-/// while all are hidden. True when that starts now: they may be out of date.
-pub fn watch_status(main: HWND) -> bool {
-    if STATUS_ON.replace(true) {
+/// Keeps the clock and the input language right while a dock is up (`on`), and not while all are
+/// hidden. True when that starts now: they may be out of date.
+pub fn watch_status(main: HWND, on: bool) -> bool {
+    if STATUS_ON.replace(on) == on {
         return false;
     }
-    set_timer(main, T_STATUS, 2000);
-    true
+    status::set_seen(on);
+    if on {
+        set_timer(main, T_STATUS, status::clock_due());
+    } else {
+        kill_timer(main, T_STATUS);
+    }
+    on
+}
+
+/// Reads the status, and sets the timer for when the clock changes next.
+fn clock_tick(app: &mut App) {
+    app.status_tick();
+    if STATUS_ON.get() {
+        set_timer(app.main, T_STATUS, status::clock_due());
+    }
 }
 
 /// Keeps a dock's strip free of maximized windows (`on`), or gives it to them.
@@ -783,6 +851,9 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
             // SAFETY: ends the message loop.
             unsafe { PostQuitMessage(0) };
         }
+        if let Some(why) = app.store.take_problem() {
+            show_problem(why);
+        }
         request_draw(app);
         r
     });
@@ -842,15 +913,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     kill_timer(app.main, T_REFRESH);
                     app.windows_changed();
                 }
-                T_STATUS => {
-                    // Every dock away: nobody sees the clock or the icons.
-                    if app.bars.iter().all(|b| b.shown <= 0.0) {
-                        kill_timer(app.main, T_STATUS);
-                        STATUS_ON.set(false);
-                    } else {
-                        app.status_tick();
-                    }
-                }
+                T_STATUS => clock_tick(app),
                 T_HOVER => {
                     kill_timer(app.main, T_HOVER);
                     if let Some((bar, spot)) = app.hover {
@@ -963,6 +1026,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             app.controls_changed();
             Some(LRESULT(0))
         }
+        WM_CONFIG => {
+            config_changed(app);
+            Some(LRESULT(0))
+        }
         WM_TRAY => {
             app.tray_changed();
             Some(LRESULT(0))
@@ -1002,6 +1069,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 app.entries = apps::only_built_in(std::mem::take(&mut app.entries));
             }
             log(&format!("start menu: {} apps", app.entries.len()));
+            app.look_for_pins();
             app.rebuild();
             app.dirty_bars();
             if app.launcher.open {
@@ -1048,8 +1116,23 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             qa_state(app, msg);
             Some(LRESULT(0))
         }
-        WM_POWERBROADCAST => {
+        WM_STATUS => {
             app.status_tick();
+            Some(LRESULT(0))
+        }
+        WM_DEVICECHANGE => {
+            // A drive came or went (DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE).
+            if matches!(w.0, 0x8000 | 0x8004) {
+                app.look_for_pins();
+            }
+            None
+        }
+        WM_TIMECHANGE => {
+            clock_tick(app);
+            None
+        }
+        WM_POWERBROADCAST => {
+            clock_tick(app);
             // Back from sleep (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC): screens may have
             // come back in another order or size, and the edge strips lost their place on top.
             if matches!(w.0, 0x7 | 0x12) {
@@ -1871,6 +1954,10 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         }
         m
     };
+    if !qa {
+        // An older Glassbar was perhaps still ending when `data_dir` looked. Now none runs.
+        store::bring_taskbar_file(&data);
+    }
     for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, false)] {
         register(class, Some(wndproc), dbl);
     }
@@ -1899,11 +1986,19 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         }
     }
     let gfx = make_gfx(main, qa)?;
-    let store = store::Store::open(&data);
+    let mut store = store::Store::open(&data);
+    winkey::set_own_launcher(store.config().own_launcher);
+    if let Some(why) = store.take_problem() {
+        show_problem(why);
+    }
+    let config_to = main.0 as isize;
+    store.watch(move || post(config_to, WM_CONFIG, 0));
     let entries = if qa { apps::only_built_in(apps::load_entries(&cache)) } else { apps::load_entries(&cache) };
     apps::drop_old_icons(&cache);
     let icons = apps::Icons::start(cache.clone(), main.0 as isize, WM_ICONS);
     let cache_for_media = cache.clone();
+    status::set_clock_format(&store.config().clock_format);
+    status::watch(main);
     let mut tracker = tasks::Tracker::default();
     if qa {
         tracker.only_class = Some("GlassbarStandin");
@@ -1921,6 +2016,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         tracker,
         entries,
         pins: Vec::new(),
+        missing: Default::default(),
         items: Vec::new(),
         icons,
         icon_files: Default::default(),
@@ -1961,14 +2057,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         app.save_pins();
         log(&format!("imported {} pins from the taskbar", app.pins.len()));
     } else {
-        let saved: Vec<apps::Pin> = app.store.list("pins").iter().filter_map(apps::Pin::from_json).collect();
-        let n = saved.len();
-        // QA's made-up programs have no files: only duplicates are dropped there.
-        app.pins = apps::tidy_pins(saved, |p| qa || !logic::removed(p, |p| std::path::Path::new(p).exists()));
-        if app.pins.len() != n {
-            log(&format!("dropped {} duplicate or missing pins", n - app.pins.len()));
-            app.save_pins();
-        }
+        app.pins = saved_pins(&app);
+        app.look_for_pins();
     }
     // The sign-in task can start Glassbar before Explorer has its taskbar. Glassbar's tray window
     // must come after it, and there is nothing to hide until then.
@@ -1995,7 +2085,11 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     app.windows_changed();
     make_bars(&mut app);
     app.tray_changed();
-    watch_status(main);
+    watch_status(main, true);
+    if app.bars.iter().all(|b| b.shown <= 0.0) {
+        // Auto-hide: every dock starts out of sight.
+        watch_status(main, false);
+    }
     if !qa {
         watch_start(main);
         set_timer(main, T_RAISE, 10_000);
