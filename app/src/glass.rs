@@ -91,7 +91,6 @@ fn corners(hwnd: HWND, corner: DWM_WINDOW_CORNER_PREFERENCE, border: u32) {
 ///
 /// False when Windows refused (all are then let back in): live glass would show itself, so treat
 /// the capture as lost.
-#[allow(dead_code)] // until the host calls it
 pub fn hide_from_capture(windows: &[HWND], hide: bool) -> bool {
     let want = if hide { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
     let mut changed = false;
@@ -122,7 +121,6 @@ pub fn hide_from_capture(windows: &[HWND], hide: bool) -> bool {
 
 /// Asks for WM_WTSSESSION_CHANGE messages (`liquid_look::watch::session_away`) for `hwnd`, or
 /// ends that, which must be done before the window goes. False when Windows refused.
-#[allow(dead_code)] // until the host calls it
 pub fn watch_session(hwnd: HWND, on: bool) -> bool {
     // Declared here: the `windows` crate has them in a feature nothing else needs.
     windows::core::link!("wtsapi32.dll" "system" fn WTSRegisterSessionNotification(hwnd: HWND, flags: u32) -> BOOL);

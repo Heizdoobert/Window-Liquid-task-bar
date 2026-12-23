@@ -461,6 +461,7 @@ impl App {
             // A hidden dock costs nothing: no screen duplication kept open (it can also keep a
             // full-screen game from going straight to the screen).
             if self.bars[i].behind.take().is_some() {
+                crate::show_in_captures(self);
                 crate::trim_soon(self.main);
             }
             let b = &mut self.bars[i];

@@ -35,9 +35,12 @@ const T_RAISE: usize = 7;
 const T_ANIM: usize = 8;
 const T_PANEL: usize = 9;
 const T_SLIDE: usize = 10;
-const T_BEHIND: usize = 11;
+/// Once: draws again what could not be drawn.
+const T_REDRAW: usize = 11;
 const T_EDGE: usize = 12;
 const T_START: usize = 13;
+/// Once: the processor draws; is the graphics hardware back?
+const T_HARDWARE: usize = 14;
 
 static QA: OnceLock<bool> = OnceLock::new();
 static LOG: Mutex<Option<std::fs::File>> = Mutex::new(None);
@@ -49,7 +52,14 @@ static KEEP_TASKBAR: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static DRAW_PENDING: Cell<bool> = const { Cell::new(false) };
-    static BEHIND_TIMER: Cell<bool> = const { Cell::new(false) };
+    /// Something could not be drawn (`draw_failed` sees to it).
+    static DRAW_FAILED: Cell<bool> = const { Cell::new(false) };
+    /// When the graphics were last made again (ms).
+    static RECOVERED_AT: Cell<f64> = const { Cell::new(-1e9) };
+    /// Tries in a row to get the graphics hardware back.
+    static HARDWARE_TRIES: Cell<u32> = const { Cell::new(0) };
+    /// Windows would not leave our windows out of captures: no live glass until the screens change.
+    static CAPTURE_LOST: Cell<bool> = const { Cell::new(false) };
     static SCANNING: Cell<bool> = const { Cell::new(false) };
     static SCANNED_AT: Cell<f64> = const { Cell::new(-1e9) };
     static SHELLHOOK: Cell<u32> = const { Cell::new(0) };
@@ -201,6 +211,7 @@ fn config_changed(app: &mut App) {
     status::set_clock_format(&app.store.config().clock_format);
     clock_tick(app);
     app.tray_changed();
+    restyle(app);
     if screens(app) != before {
         post(app.main.0 as isize, WM_SCREENS, 0);
     }
@@ -211,6 +222,10 @@ fn config_changed(app: &mut App) {
 }
 
 fn request_draw(app: &App) {
+    if app.gfx.away {
+        // Nobody sees it; what is dirty is drawn when the session is back.
+        return;
+    }
     let dirty = app.bars.iter().any(|b| b.dirty) || (app.launcher.open && app.launcher.dirty) || (app.popup.kind.is_some() && app.popup.dirty);
     if dirty && !DRAW_PENDING.get() {
         DRAW_PENDING.set(true);
@@ -220,8 +235,146 @@ fn request_draw(app: &App) {
 
 // ---------- Drawing ----------
 
+/// Notes what could not be drawn, for `draw_failed`.
+fn drawn<T>(r: Result<T>) -> Option<T> {
+    r.inspect_err(|e| {
+        log(&format!("draw: {e}"));
+        DRAW_FAILED.set(true);
+    })
+    .ok()
+}
+
+/// After a drawing that failed: new graphics when the device is gone, else another try in a
+/// second. (Not at once: every message ends with a draw of what is dirty.)
+fn draw_failed(app: &mut App) {
+    if DRAW_FAILED.take() {
+        if app.gfx.lost() {
+            recover(app);
+        } else {
+            set_timer(app.main, T_REDRAW, 1000);
+        }
+    }
+}
+
+fn dirty_all(app: &mut App) {
+    app.dirty_bars();
+    app.launcher.dirty = true;
+    app.popup.dirty = true;
+}
+
+/// Makes the graphics again after the device was lost, or on hardware that is back. While that
+/// fails (the driver is still starting) it is tried again each second.
+fn recover(app: &mut App) {
+    if now() - RECOVERED_AT.get() < 900.0 {
+        return set_timer(app.main, T_REDRAW, 1000);
+    }
+    RECOVERED_AT.set(now());
+    // A window takes only one composition target: the old ones go first.
+    for b in &mut app.bars {
+        b.surface = None;
+        b.behind = None;
+        b.behind_tried = -1e9;
+    }
+    app.launcher.surface = None;
+    app.popup.surface = None;
+    show_in_captures(app);
+    if let Err(e) = app.gfx.rebuild() {
+        log(&format!("graphics not ready: {e}"));
+        return set_timer(app.main, T_REDRAW, 1000);
+    }
+    log(&format!("graphics made again{}", if app.gfx.software() { " (software)" } else { "" }));
+    app.badges.sync(&mut app.gfx);
+    app.tray_changed();
+    restyle(app);
+    watch_hardware(app);
+    dirty_all(app);
+}
+
+/// While the processor draws: asks now and then whether the graphics hardware is back.
+fn watch_hardware(app: &App) {
+    if app.gfx.software() {
+        set_timer(app.main, T_HARDWARE, liquid_look::watch::hardware(HARDWARE_TRIES.get()).as_millis() as u32);
+    } else {
+        kill_timer(app.main, T_HARDWARE);
+        HARDWARE_TRIES.set(0);
+    }
+}
+
+/// Works the look out again, from the settings and what the system asks for. What was made for
+/// the old one goes when it changed.
+fn restyle(app: &mut App) {
+    use liquid_look::mode::{GlassMode, ModeConfig};
+    let c = app.store.config();
+    let mut mode = ModeConfig { mode: c.glass_mode, on_battery: c.glass_on_battery };
+    if app.qa {
+        // Pictures of the dock stay the same from run to run, unless live glass is asked for.
+        mode.mode = if std::env::args().any(|a| a == "--live-glass") { GlassMode::Live } else { GlassMode::Wallpaper };
+    }
+    let mut sys = glass::system();
+    // The views draw white text for now: a dark look with it, in high contrast too.
+    (sys.dark, sys.contrast) = (true, None);
+    sys.env.no_gpu = app.gfx.software();
+    sys.env.capture_lost = CAPTURE_LOST.get();
+    if !liquid::restyle(Default::default(), mode, c.glass_max_fps, sys) {
+        return;
+    }
+    log(&format!("glass: {:?}", liquid::style().mode));
+    for b in &mut app.bars {
+        b.behind = None;
+        b.behind_tried = -1e9;
+        b.backdrop = None;
+        b.glass_at = (0, 0, 0, 0);
+        b.maps_for = None;
+        b.rest_maps = None;
+    }
+    for key in ["bend:launcher", "light:launcher", "bend:popup", "light:popup"] {
+        app.gfx.drop_raw(key);
+    }
+    show_in_captures(app);
+    app.gfx.release_glass();
+    view::glass(app.launcher.hwnd, false);
+    view::glass(app.popup.hwnd, false);
+    dirty_all(app);
+}
+
+/// Leaves every window with live glass out of screen captures, or lets them in again.
+fn glass_windows(app: &App, hide: bool) -> bool {
+    let mut all: Vec<HWND> = app.bars.iter().map(|b| b.hwnd).collect();
+    all.extend([app.launcher.hwnd, app.popup.hwnd]);
+    glass::hide_from_capture(&all, hide)
+}
+
+/// Lets our windows into screen captures again once no dock has live glass. For whoever
+/// drops a `Bar::behind`.
+pub fn show_in_captures(app: &App) {
+    if app.bars.iter().all(|b| b.behind.is_none()) {
+        glass_windows(app, false);
+    }
+}
+
+/// The session was locked or left (nothing is watched or drawn then), or is back.
+fn session_changed(app: &mut App, event: usize) {
+    if let Some(away) = liquid_look::watch::session_away(event) {
+        app.gfx.away = away;
+        for b in &mut app.bars {
+            b.behind = None;
+            b.behind_tried = -1e9;
+        }
+        show_in_captures(app);
+        if away {
+            app.gfx.release_glass();
+        } else {
+            CAPTURE_LOST.set(false);
+            dirty_all(app);
+        }
+    }
+    // A remote session has another glass.
+    restyle(app);
+}
+
 fn draw_all(app: &mut App) {
     let t = now();
+    poll_behind(app);
     app.animating = false;
     for i in 0..app.bars.len() {
         if !app.bars[i].dirty {
@@ -243,14 +396,12 @@ fn draw_all(app: &mut App) {
         view::step_weight(app, i);
         make_liquid(app, i);
         if app.bars[i].surface.is_none() {
-            app.bars[i].surface = app.gfx.surface(app.bars[i].hwnd, w, h).ok();
+            app.bars[i].surface = drawn(app.gfx.surface(app.bars[i].hwnd, w, h));
         }
         let Some(mut s) = app.bars[i].surface.take() else { continue };
-        if app.gfx.begin(&mut s, w, h, t).is_ok() {
+        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
             view::draw_bar(app, i);
-            if let Err(e) = app.gfx.end(&mut s) {
-                log(&format!("draw bar: {e}"));
-            }
+            drawn(app.gfx.end(&mut s));
         }
         app.bars[i].surface = Some(s);
         app.frames += 1;
@@ -282,12 +433,12 @@ pub fn draw_launcher_now(app: &mut App) {
     glass_behind(app, l.x + l.w / 2, l.y + l.h / 2);
     let (w, h) = (app.launcher.w as u32, app.launcher.h as u32);
     if app.launcher.surface.is_none() {
-        app.launcher.surface = app.gfx.surface(app.launcher.hwnd, w, h).ok();
+        app.launcher.surface = drawn(app.gfx.surface(app.launcher.hwnd, w, h));
     }
     if let Some(mut s) = app.launcher.surface.take() {
-        if app.gfx.begin(&mut s, w, h, t).is_ok() {
+        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
             view::draw_launcher(app);
-            let _ = app.gfx.end(&mut s);
+            drawn(app.gfx.end(&mut s));
         }
         app.launcher.surface = Some(s);
     }
@@ -305,24 +456,15 @@ pub fn draw_popup_now(app: &mut App) {
     glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
     let (w, h) = (app.popup.w as u32, app.popup.h as u32);
     if app.popup.surface.is_none() {
-        app.popup.surface = app.gfx.surface(app.popup.hwnd, w, h).ok();
+        app.popup.surface = drawn(app.gfx.surface(app.popup.hwnd, w, h));
     }
     if let Some(mut s) = app.popup.surface.take() {
-        if app.gfx.begin(&mut s, w, h, t).is_ok() {
+        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
             view::draw_popup(app);
-            let _ = app.gfx.end(&mut s);
+            drawn(app.gfx.end(&mut s));
         }
         app.popup.surface = Some(s);
     }
-}
-
-/// Whether the docks show what is really behind them (desktop duplication). QA runs use the
-/// wallpaper, so screenshots of the dock stay the same from run to run, unless `--live-glass`.
-fn live_glass(qa: bool) -> bool {
-    if std::env::var_os("GLASSBAR_BISECT_A").is_some() {
-        return false;
-    }
-    !qa || std::env::args().any(|a| a == "--live-glass")
 }
 
 /// Debugging the look (`GLASSBAR_GLASS_SHOT=1`): the dock can be captured, and its live glass
@@ -357,12 +499,12 @@ fn behind_band(app: &App, i: usize) -> RECT {
     RECT { left: r.left.max(a.left), top: r.top.max(a.top), right: r.right.min(a.right), bottom: r.bottom.min(a.bottom).max(b.y + 1) }
 }
 
-/// Opens dock `i`'s live picture of what is behind it, if it has none (at most every 3 s
-/// after a failure: a locked screen, a display change).
+/// Opens dock `i`'s live picture of what is behind it, if it has none (at most once a
+/// minute after a failure; at once when the dock was hidden, or the screens or the session changed).
 fn open_behind(app: &mut App, i: usize) {
     let b = &app.bars[i];
     // (Over a full-screen window the dock is up only for the launcher or a panel.)
-    if !live_glass(app.qa) || b.h == 0 || b.shown <= 0.0 {
+    if liquid::style().mode != liquid_look::mode::GlassMode::Live || app.gfx.away || b.h == 0 || b.shown <= 0.0 {
         return;
     }
     let band = behind_band(app, i);
@@ -377,12 +519,17 @@ fn open_behind(app: &mut App, i: usize) {
             b.behind_tried = -1e9;
         }
     }
-    if b.behind.is_some() || now() - b.behind_tried < 3000.0 {
+    if b.behind.is_some() || now() - b.behind_tried < 60_000.0 {
         return;
     }
     b.behind_tried = now();
     let area = b.screen.area;
-    b.behind = app.gfx.behind_open(area, band);
+    if !glass_windows(app, true) {
+        log("live glass would show itself: using the wallpaper");
+        CAPTURE_LOST.set(true);
+        return restyle(app);
+    }
+    app.bars[i].behind = app.gfx.behind_open(area, band);
     if app.bars[i].behind.is_some() {
         log("live glass on");
         let b = &mut app.bars[i];
@@ -394,6 +541,7 @@ fn open_behind(app: &mut App, i: usize) {
         }
     } else {
         log("live glass unavailable: using the wallpaper");
+        show_in_captures(app);
     }
 }
 
@@ -406,23 +554,13 @@ fn glass_behind(app: &mut App, x: i32, y: i32) {
     });
     if let Some(i) = on {
         open_behind(app, i);
-        if app.bars[i].behind.is_some() {
-            start_behind_timer(app.main);
-        }
     }
 }
 
-/// While a dock with live glass is up: looks for a new picture of what is behind it.
-pub fn start_behind_timer(main: HWND) {
-    if !BEHIND_TIMER.get() {
-        BEHIND_TIMER.set(true);
-        set_timer(main, T_BEHIND, 66);
-    }
-}
-
-/// One look at what is behind each dock that is up. False when no dock needs looking.
-fn poll_behind(app: &mut App) -> bool {
-    let mut any = false;
+/// Takes the new pictures of what is behind the docks that are up. On WM_BEHIND, and before
+/// drawing: a watcher waits until its picture was taken.
+fn poll_behind(app: &mut App) {
+    let mut lost = false;
     for i in 0..app.bars.len() {
         let b = &mut app.bars[i];
         if b.shown <= 0.0 {
@@ -444,7 +582,6 @@ fn poll_behind(app: &mut App) -> bool {
             }
             continue;
         }
-        any = true;
         match app.gfx.behind_poll(x) {
             Ok(true) => {
                 if !std::mem::replace(&mut b.glass_seen, true) {
@@ -461,21 +598,22 @@ fn poll_behind(app: &mut App) -> bool {
                 b.behind = None;
                 b.behind_tried = now();
                 b.dirty = true;
+                lost = true;
             }
         }
     }
-    any
+    if lost {
+        show_in_captures(app);
+        if app.bars.iter().all(|b| b.behind.is_none()) {
+            app.gfx.release_glass();
+        }
+    }
 }
 
 /// Makes dock `i`'s glass: the light and bend maps for the live glass, or, without it, the
 /// glass picture from the wallpaper.
 fn make_liquid(app: &mut App, i: usize) {
     open_behind(app, i);
-    let waiting = app.bars[i].behind.as_ref().is_some_and(|x| !x.has_frame);
-    if waiting && app.bars[i].shown > 0.0 {
-        // The first picture comes with the screen's next frame.
-        start_behind_timer(app.main);
-    }
     if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
         let shape = view::dock_shape(&app.bars[i]);
         let rest = liquid::Shape { swell: 0.0, at: 0.0, ..shape };
@@ -491,9 +629,6 @@ fn make_liquid(app: &mut App, i: usize) {
             let (bend, light) = liquid::swell_maps(w, h, &shape, s, liquid::bend_scale(s), at_rest);
             app.gfx.put_raw(&format!("light:{i}"), w as u32, h as u32, &light);
             app.gfx.put_raw(&format!("bend:{i}"), w as u32, h as u32, &bend);
-        }
-        if app.bars[i].shown > 0.0 && !glass_shot() {
-            start_behind_timer(app.main);
         }
         return;
     }
@@ -627,15 +762,9 @@ fn make_bars(app: &mut App) {
             appbar(hwnd, Some(RECT { left: a.left, top: a.bottom - reserve, right: a.right, bottom: a.bottom }));
         }
         app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, maxed: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, maps_for: None, rest_maps: None, glass_seen: false, room, pointer: None, warp_at: (0.0, 0.0), warp_v: (0.0, 0.0), swell: 0.0, swell_v: 0.0, weight_on: 0.0, weight_t: 0.0 });
-        // The dock is left out of screen captures, its own included: its glass shows what is
-        // behind it, not itself. (So screenshots don't show the dock either.)
-        if live_glass(app.qa) {
-            // SAFETY: a display setting on our own window.
-            unsafe {
-                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
-            }
-        }
     }
+    // The old docks' live glass went with them.
+    show_in_captures(app);
     watch_zoom(!(app.store.flag("autoHide") && !app.qa));
     app.check_covered();
     watch_edge(app.main, app.any_hides());
@@ -667,6 +796,8 @@ fn rescale_bar(app: &mut App, i: usize) {
     // No size: the next draw lays the dock out and places it.
     (b.w, b.h) = (0, 0);
     b.dirty = true;
+    show_in_captures(app);
+    let b = &app.bars[i];
     if b.appbar && !b.maxed {
         reserve(b.hwnd, &b.screen, true);
     }
@@ -854,6 +985,7 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         if let Some(why) = app.store.take_problem() {
             show_problem(why);
         }
+        draw_failed(app);
         request_draw(app);
         r
     });
@@ -985,11 +1117,17 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         kill_timer(app.main, T_START);
                     }
                 }
-                T_BEHIND => {
-                    if !poll_behind(app) {
-                        kill_timer(app.main, T_BEHIND);
-                        BEHIND_TIMER.set(false);
+                T_REDRAW => {
+                    kill_timer(app.main, T_REDRAW);
+                    dirty_all(app);
+                }
+                T_HARDWARE => {
+                    kill_timer(app.main, T_HARDWARE);
+                    HARDWARE_TRIES.set(HARDWARE_TRIES.get() + 1);
+                    if app.gfx.hardware_back() {
+                        recover(app);
                     }
+                    watch_hardware(app);
                 }
                 T_ANIM => {
                     kill_timer(app.main, T_ANIM);
@@ -1007,6 +1145,18 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             DRAW_PENDING.set(false);
             draw_all(app);
             Some(LRESULT(0))
+        }
+        WM_BEHIND => {
+            poll_behind(app);
+            Some(LRESULT(0))
+        }
+        WM_SESSION => {
+            session_changed(app, w.0);
+            Some(LRESULT(0))
+        }
+        WM_SYSCOLORCHANGE => {
+            restyle(app);
+            None
         }
         WM_IMAGE => {
             if app.gfx.take_decoded() {
@@ -1046,6 +1196,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_DISPLAYCHANGE => {
             post(app.main.0 as isize, WM_SCREENS, 0);
+            CAPTURE_LOST.set(false);
+            if app.gfx.hardware_back() {
+                recover(app);
+            }
+            restyle(app);
             Some(LRESULT(0))
         }
         WM_SETTINGCHANGE => {
@@ -1065,6 +1220,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 post(app.main.0 as isize, WM_SCREENS, 0);
             }
             app.status_tick();
+            restyle(app);
             None
         }
         WM_SCANNED => {
@@ -1139,6 +1295,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_POWERBROADCAST => {
             clock_tick(app);
+            restyle(app);
             // Back from sleep (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC): screens may have
             // come back in another order or size, and the edge strips lost their place on top.
             if matches!(w.0, 0x7 | 0x12) {
@@ -1561,6 +1718,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
         // It can come inside SetWindowPos, while the app is busy: taken up after. Never the
         // default, which may move the window to the size Windows suggests; ours are placed by us.
         post(hwnd.0 as isize, WM_DPI, 0);
+        return LRESULT(0);
+    }
+    if msg == WM_WTSSESSION_CHANGE {
+        // Posted, so that it is kept while the app is busy: a missed unlock would leave the docks
+        // undrawn.
+        post(hwnd.0 as isize, WM_SESSION, w.0);
         return LRESULT(0);
     }
     if msg == WM_PAINT {
@@ -1993,14 +2156,6 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     view::glass(launcher, false);
     let popup = create(c.popup, glass_ex(false), w!(""));
     view::glass(popup, false);
-    if live_glass(qa) {
-        // Their glass shows what is behind them too, so captures leave them out (as the dock).
-        // SAFETY: a display setting on our own windows.
-        unsafe {
-            let _ = SetWindowDisplayAffinity(launcher, WDA_EXCLUDEFROMCAPTURE);
-            let _ = SetWindowDisplayAffinity(popup, WDA_EXCLUDEFROMCAPTURE);
-        }
-    }
     let gfx = make_gfx(main, qa)?;
     let mut store = store::Store::open(&data);
     winkey::set_own_launcher(store.config().own_launcher);
@@ -2064,6 +2219,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         page_spot: None,
         badges: Default::default(),
     };
+    restyle(&mut app);
+    watch_hardware(&app);
     if qa {
         // A made-up track: a QA run never controls the real players.
         app.media.set(Some(media::NowPlaying { title: "Night Drive".into(), artist: "Glass Ensemble".into(), app: "Spotify".into(), playing: true, art: None }));
@@ -2099,6 +2256,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
         let _ = ChangeWindowMessageFilterEx(main, TASKBAR_CREATED.get(), MSGFLT_ALLOW, None);
     }
+    if !qa && !glass::watch_session(main, true) {
+        log("no session notices");
+    }
     hook_events(qa);
     app.windows_changed();
     make_bars(&mut app);
@@ -2127,6 +2287,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         }
     }
     log("quitting");
+    if !qa {
+        glass::watch_session(main, false);
+    }
     // Give everything back: the tray to Explorer, the taskbar, the keyboard.
     let mut app = APP.with(|a| a.borrow_mut().take());
     if let Some(app) = app.as_mut() {

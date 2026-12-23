@@ -3,6 +3,7 @@
 //! Every error names the key it is about.
 
 use crate::pins::Pin;
+pub use liquid_look::mode::GlassMode;
 use serde_json::Value as Json;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
@@ -30,7 +31,15 @@ choice!(/// Which windows a monitor's bar lists.
     WindowsOn { All = "all", SameMonitor = "same-monitor" });
 choice!(Combine { Always = "always", WhenFull = "when-full", Never = "never" });
 choice!(Size { Standard = "standard", Compact = "compact", Touch = "touch" });
-choice!(GlassMode { Live = "live", Wallpaper = "wallpaper", Solid = "solid" });
+
+fn glass_mode(key: &str, item: &Item) -> Result<GlassMode, String> {
+    match text(key, item)? {
+        "live" => Ok(GlassMode::Live),
+        "wallpaper" => Ok(GlassMode::Wallpaper),
+        "solid" => Ok(GlassMode::Solid),
+        other => Err(format!("`{key}` is \"{other}\", but must be one of: live, wallpaper, solid")),
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Config {
@@ -160,9 +169,9 @@ fn read(doc: &DocumentMut) -> Result<Config, String> {
                 for (k, item) in table(key, item)?.iter() {
                     let key = &format!("glass.{k}");
                     match k {
-                        "mode" => c.glass_mode = GlassMode::read(key, item)?,
+                        "mode" => c.glass_mode = glass_mode(key, item)?,
                         "max_fps" => c.glass_max_fps = number(key, item, 5, 60)?,
-                        "on_battery" => c.glass_on_battery = GlassMode::read(key, item)?,
+                        "on_battery" => c.glass_on_battery = glass_mode(key, item)?,
                         _ => return Err(unknown(key)),
                     }
                 }

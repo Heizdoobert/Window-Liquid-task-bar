@@ -45,6 +45,8 @@ messages! {
     WM_JUMPLIST = 36;
     /// A badge or progress changed.
     WM_TASKBAND = 37;
+    /// The session was locked, unlocked, connected or disconnected (WM_WTSSESSION_CHANGE's wparam).
+    WM_SESSION = 38;
 
     /// Open or close Glassbar's launcher.
     WM_WINKEY = 40;

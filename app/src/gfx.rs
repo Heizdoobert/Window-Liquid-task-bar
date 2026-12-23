@@ -846,7 +846,6 @@ impl Gfx {
     /// Whether the processor draws although the graphics hardware answers (again): do what is
     /// done after `lost`. It makes a device to find out, so ask after a display change and
     /// otherwise at the pace of `liquid_look::watch::hardware`.
-    #[allow(dead_code)] // until the host calls it
     pub fn hardware_back(&self) -> bool {
         // SAFETY: no device is asked for, only whether one could be made.
         self.software && unsafe { D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, HMODULE::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, Some(&LEVELS), D3D11_SDK_VERSION, None, None, None) }.is_ok()
