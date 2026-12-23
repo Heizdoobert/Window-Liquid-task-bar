@@ -34,6 +34,8 @@ const WM_APPBAR: u32 = 0x8000 + 27;
 const WM_SECOND: u32 = 0x8000 + 28;
 /// Start pressed while a menu was open: the menu, pop-up and dock go away.
 const WM_PUT_AWAY: u32 = 0x8000 + 29;
+/// A dock's screen may have a new scale.
+const WM_DPI: u32 = 0x8000 + 33;
 // QA only.
 const WM_QA_WIN: u32 = 0x8000 + 60;
 const WM_QA_CLICK: u32 = 0x8000 + 61;
@@ -616,6 +618,37 @@ fn make_bars(app: &mut App) {
     watch_zoom(!(app.store.flag("autoHide") && !app.qa));
     app.check_covered();
     watch_edge(app.main, app.any_hides());
+}
+
+/// Dock `i`'s screen has a new scale: all that was sized or made for the old one is made again
+/// at the next draw, and the reserved strip now.
+fn rescale_bar(app: &mut App, i: usize) {
+    // The screen's own scale, not the one in the message: that is also sent when a new dock first
+    // moves to its screen (made for it already), and when a dock slides down over a screen below.
+    let old = app.bars[i].screen;
+    let Some(screen) = glass::screens().into_iter().find(|s| s.handle == old.handle) else { return };
+    if screen.scale == old.scale {
+        return;
+    }
+    log(&format!("dock {i} scale {} -> {}", old.scale, screen.scale));
+    // Sized for the old scale; they open again at the new one.
+    app.hide_popup();
+    app.close_launcher();
+    let b = &mut app.bars[i];
+    b.screen = screen;
+    b.room = (size::ROOM * screen.scale) as i32;
+    b.backdrop = None;
+    b.behind = None;
+    b.behind_tried = -1e9;
+    b.maps_for = None;
+    b.rest_maps = None;
+    b.pointer = None;
+    // No size: the next draw lays the dock out and places it.
+    (b.w, b.h) = (0, 0);
+    b.dirty = true;
+    if b.appbar && !b.maxed {
+        reserve(b.hwnd, &b.screen, true);
+    }
 }
 
 /// Watches the bottom edge (`edge_poll`) while a dock hides, and only then.
@@ -1315,6 +1348,10 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             }
             Some(LRESULT(0))
         }
+        WM_DPI => {
+            rescale_bar(app, i);
+            Some(LRESULT(0))
+        }
         WM_MOUSEACTIVATE => Some(LRESULT(MA_NOACTIVATE as isize)),
         _ => None,
     }
@@ -1455,6 +1492,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
         // SAFETY: for WM_GETMINMAXINFO, lparam points to a MINMAXINFO.
         let mm = unsafe { &mut *(l.0 as *mut MINMAXINFO) };
         mm.ptMinTrackSize = POINT { x: 1, y: 1 };
+        return LRESULT(0);
+    }
+    if msg == WM_DPICHANGED {
+        // It can come inside SetWindowPos, while the app is busy: taken up after. Never the
+        // default, which may move the window to the size Windows suggests; ours are placed by us.
+        post(hwnd.0 as isize, WM_DPI, 0);
         return LRESULT(0);
     }
     if msg == WM_PAINT {

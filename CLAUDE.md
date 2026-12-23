@@ -41,8 +41,11 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
 
 | Path | What it does |
 | --- | --- |
-| `app/src/main.rs` | windows, message loop, routing, timers, single instance, app bars, modes (setup, uninstall, guard, scan, stand-in), QA messages, log |
-| `app/src/ui.rs` | state and behaviour: buttons, clicks, menus, pop-ups, launcher, settings, `state()` for QA |
+| `app/src/main.rs` | starts the library |
+| `app/src/lib.rs` | the module list: plain logic (tested on any system), then what needs Windows |
+| `app/src/logic.rs` | decisions free of Windows types |
+| `app/src/host.rs` | windows, message loop, routing, timers, single instance, app bars, modes (setup, uninstall, guard, scan, stand-in), QA messages, log |
+| `app/src/ui.rs` | `App`, settings, status, `state()` for QA; `ui/dock.rs` buttons, clicks, hiding; `ui/popup.rs` previews, panels, menus; `ui/launcher.rs` |
 | `app/src/view.rs` | all drawing: dock, launcher, pop-ups, DWM thumbnails |
 | `app/src/gfx.rs` | Direct2D on DirectComposition swap chains, DirectWrite (Figtree), WIC decode thread, icons |
 | `app/src/glass.rs` | acrylic blur (`SetWindowCompositionAttribute`), DWM corners, screens |
