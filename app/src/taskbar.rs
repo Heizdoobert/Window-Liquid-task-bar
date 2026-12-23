@@ -1,22 +1,43 @@
 //! Windows' own taskbar: hidden while Glassbar runs, and always given back.
 //!
 //! Hiding: the taskbar is set to auto-hide (so it no longer keeps screen space for itself) and
-//! its windows are hidden. Its earlier auto-hide setting is written to `taskbar.txt` in
-//! Glassbar's data folder first. Giving it back (`restore`) puts that setting back, shows the
-//! windows and removes the file: on quitting, from `--restore` and Uninstall, and from the
-//! `--guard` process, which outlives a Glassbar that crashed or was ended from Task Manager.
+//! its windows are hidden, but only once its earlier auto-hide setting is in `taskbar.txt` in
+//! Glassbar's data folder and a guard process runs. Giving it back (`restore`) shows the
+//! windows, puts that setting back and then removes the file: on quitting, from `--restore` and
+//! Uninstall, from the panic hotkey (`panic_restore`), and from the `--guard` process, which
+//! outlives a Glassbar that crashed or was ended from Task Manager. While the file is missing
+//! nothing here hides the taskbar again: someone gave it back.
 //! At sign-out, when Glassbar starts with Windows, it is not given back (`KEEP_TASKBAR` in
 //! main.rs): Windows then signs in with the taskbar already on auto-hide, so it never flashes up.
+//!
+//! The rules are in `rescue.rs`, with tests. A named mutex keeps one process from hiding while
+//! another gives back.
 
-use std::path::Path;
+use crate::rescue::{self, AfterExit, EndSession, GuardStep, Restored, Stock};
+use std::os::windows::io::{AsHandle, AsRawHandle};
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::*;
+use windows::Win32::System::Threading::*;
 use windows::Win32::UI::Shell::{ABM_GETSTATE, ABM_SETSTATE, ABS_AUTOHIDE, APPBARDATA, SHAppBarMessage};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::*;
 
 const STATE_FILE: &str = "taskbar.txt";
+/// Set for a Glassbar its guard started again after a crash, and so for that one's guard.
+const RESTARTED: &str = "GLASSBAR_RESTARTED";
 
-/// Explorer's taskbar windows: the main one, and one per other screen.
+/// The panic hotkey was pressed: this process hides nothing any more.
+static GIVEN_BACK: AtomicBool = AtomicBool::new(false);
+/// The state file, once `hide` was called.
+static FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Explorer's taskbar windows: the main one, and one per other screen. Not another program's
+/// window of that class (Glassbar's own tray host, seen from the guard).
 pub fn windows() -> Vec<HWND> {
     let me = std::process::id();
     let mut out = Vec::new();
@@ -31,7 +52,10 @@ pub fn windows() -> Vec<HWND> {
                 let mut pid = 0u32;
                 GetWindowThreadProcessId(h, Some(&mut pid));
                 if pid != me {
-                    out.push(h);
+                    let name = crate::platform::file_name_of(pid);
+                    if name.is_empty() || name.eq_ignore_ascii_case("explorer.exe") {
+                        out.push(h);
+                    }
                 }
                 after = Some(h);
             }
@@ -54,118 +78,371 @@ fn set_state(tray: HWND, s: u32) {
     }
 }
 
-/// Waits until Explorer's taskbar exists, at most `limit`: at sign-in Glassbar can start before
-/// it. False when it never came.
-pub fn wait(limit: std::time::Duration) -> bool {
-    let from = std::time::Instant::now();
-    while windows().is_empty() {
-        if from.elapsed() > limit {
-            return false;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(15));
-    }
-    true
+fn visible(h: HWND) -> bool {
+    // SAFETY: a plain read.
+    unsafe { IsWindowVisible(h) }.as_bool()
 }
 
-/// Hides the taskbar, keeping its auto-hide setting in `data\taskbar.txt` (only the first time:
-/// a file already there holds the setting from before Glassbar).
-pub fn hide(data: &Path) {
-    let all = windows();
-    let Some(&main) = all.first() else { return };
-    let file = data.join(STATE_FILE);
-    if !file.exists() {
-        let _ = std::fs::create_dir_all(data);
-        let _ = std::fs::write(&file, format!("{}", state(main)));
-    }
-    set_state(main, ABS_AUTOHIDE);
-    for h in all {
-        // SAFETY: hides another program's window; it can be shown again the same way.
-        unsafe {
-            let _ = ShowWindow(h, SW_HIDE);
-        }
-    }
-}
-
-/// Hides the taskbar's windows again (Explorer shows them on some changes).
-pub fn hide_again() {
+/// Shows or hides those windows that are not so already, without waiting for Explorer (a hung
+/// one would hold us up; requests are carried out in the order they were made).
+fn show_windows(on: bool) {
     for h in windows() {
-        // SAFETY: as in `hide`.
-        unsafe {
-            if IsWindowVisible(h).as_bool() {
-                let _ = ShowWindow(h, SW_HIDE);
+        if on || visible(h) {
+            // SAFETY: shows or hides Explorer's window; it can be undone the same way.
+            unsafe {
+                let _ = ShowWindowAsync(h, if on { SW_SHOWNA } else { SW_HIDE });
             }
         }
     }
 }
 
-/// Gives the taskbar back as it was. Does nothing when there is no `taskbar.txt` (it was
-/// given back already).
-pub fn restore(data: &Path) {
-    let file = data.join(STATE_FILE);
-    let Ok(text) = std::fs::read_to_string(&file) else { return };
-    let before: u32 = text.trim().parse().unwrap_or(0);
-    let all = windows();
-    if let Some(&main) = all.first() {
-        set_state(main, before);
+struct Explorer;
+
+impl Stock for Explorer {
+    fn present(&self) -> bool {
+        !windows().is_empty()
     }
-    for h in all {
-        // SAFETY: shows Explorer's window again.
-        unsafe {
-            let _ = ShowWindow(h, SW_SHOWNA);
+    fn state(&self) -> u32 {
+        windows().first().map_or(0, |&h| state(h))
+    }
+    fn visible(&self) -> bool {
+        windows().first().is_some_and(|&h| visible(h))
+    }
+    fn hide(&self) {
+        if let Some(&main) = windows().first() {
+            set_state(main, ABS_AUTOHIDE);
+        }
+        show_windows(false);
+    }
+    fn show(&self, before: u32) -> bool {
+        // The windows first: that cannot block, the setting can.
+        show_windows(true);
+        let Some(&main) = windows().first() else { return false };
+        set_state(main, before);
+        let from = Instant::now();
+        loop {
+            if visible(main) && state(main) & ABS_AUTOHIDE == before & ABS_AUTOHIDE {
+                return true;
+            }
+            if from.elapsed() > Duration::from_secs(1) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
-    let _ = std::fs::remove_file(&file);
-    crate::tray::announce();
 }
 
-/// Whether a program that ended with this code crashed, rather than quit (0), failed to start (1)
-/// or was ended by someone: Task Manager and taskkill give 1, Stop-Process gives -1.
-fn crashed(code: u32) -> bool {
-    // 101: a Rust panic. 0xC...: Windows' own errors, but not Ctrl+C or signing out.
-    code == 101 || (code >= 0xC000_0000 && !matches!(code, 0xFFFF_FFFF | 0xC000_013A | 0xC000_0142))
+/// One process at a time hides or gives back.
+struct Turn(HANDLE);
+
+impl Turn {
+    /// Waits at most two seconds; `None` when another process keeps it.
+    fn take() -> Option<Turn> {
+        // SAFETY: a named mutex, released and closed in `drop`, or closed here.
+        unsafe {
+            let h = CreateMutexW(None, false, w!("Local\\GlassbarTaskbar")).ok()?;
+            let got = WaitForSingleObject(h, 2000);
+            if got == WAIT_OBJECT_0 || got == WAIT_ABANDONED {
+                return Some(Turn(h));
+            }
+            let _ = CloseHandle(h);
+            None
+        }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        // SAFETY: the mutex `take` got, on the same thread (a HANDLE is not Send).
+        unsafe {
+            let _ = ReleaseMutex(self.0);
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Waits until Explorer's taskbar exists, at most `limit`: at sign-in Glassbar can start before
+/// it. False when it never came.
+pub fn wait(limit: Duration) -> bool {
+    let from = Instant::now();
+    while windows().is_empty() {
+        if from.elapsed() > limit {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    true
+}
+
+/// Hides the taskbar, keeping its auto-hide setting in `data\taskbar.txt` (only the first time:
+/// a file already there holds the setting from before Glassbar). False when it stays as it is:
+/// no taskbar yet, no guard, or the setting could not be saved.
+pub fn hide(data: &Path) -> bool {
+    let file = FILE.get_or_init(|| data.join(STATE_FILE));
+    if !start_guard() {
+        crate::log("no guard: Windows' taskbar stays");
+        // It may still be hidden from before a crash.
+        try_restore(data, Duration::ZERO);
+        return false;
+    }
+    let turn = Turn::take();
+    let given_back = GIVEN_BACK.load(Ordering::SeqCst);
+    let done = turn.is_some() && !given_back && rescue::hide(&Explorer, file);
+    if !done {
+        // The same.
+        show_windows(true);
+    }
+    crate::log(if done { "Windows' taskbar hidden" } else { "Windows' taskbar not hidden" });
+    done
+}
+
+/// Hides the taskbar's windows again (Explorer shows them on some changes), unless the taskbar
+/// was given back meanwhile or no guard can be had.
+pub fn hide_again() {
+    let Some(file) = FILE.get() else { return };
+    if !windows().into_iter().any(visible) {
+        return;
+    }
+    let guarded = start_guard();
+    let Some(_turn) = Turn::take() else { return };
+    if rescue::may_hide_again(GIVEN_BACK.load(Ordering::SeqCst), guarded, file) {
+        show_windows(false);
+    }
+}
+
+/// WM_ENDSESSION: does what the taskbar needs before the message is answered, as Windows may end
+/// the process right after. The caller quits unless the answer is `Stay`, and on `KeepHidden`
+/// does not call `restore` on its way out. `starts_again`: `install::autostart()`.
+pub fn end_session(data: &Path, wparam: usize, lparam: isize, starts_again: bool) -> EndSession {
+    let what = rescue::end_session(wparam, lparam, starts_again);
+    match what {
+        EndSession::Stay => {}
+        EndSession::KeepHidden => stop_guard(),
+        EndSession::Restore => {
+            GIVEN_BACK.store(true, Ordering::SeqCst);
+            // Once: Windows waits five seconds at most. The guard has the rest.
+            try_restore(data, Duration::ZERO);
+        }
+    }
+    crate::log(&format!("session ending: {what:?}"));
+    what
+}
+
+fn restore_once(data: &Path) -> Restored {
+    let r = rescue::restore(&Explorer, &data.join(STATE_FILE));
+    if matches!(r, Restored::Done | Restored::FileStuck) {
+        crate::tray::announce();
+    }
+    r
+}
+
+/// Gives the taskbar back as it was, trying for `limit` (at least once).
+fn try_restore(data: &Path, limit: Duration) -> Restored {
+    let from = Instant::now();
+    loop {
+        let r = {
+            // Without the turn too: better twice than not at all.
+            let _turn = Turn::take();
+            restore_once(data)
+        };
+        if !matches!(r, Restored::NoTaskbar | Restored::NotYet) || from.elapsed() >= limit {
+            return r;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Gives the taskbar back as it was, trying for `limit` (at least once). False when Explorer did
+/// not show it; `taskbar.txt` is then kept.
+pub fn restore_within(data: &Path, limit: Duration) -> bool {
+    !matches!(try_restore(data, limit), Restored::NoTaskbar | Restored::NotYet)
+}
+
+/// Gives the taskbar back as it was. When that is not finished within a second (Explorer has none
+/// now, the file is in use), a guard is left behind that goes on trying.
+pub fn restore(data: &Path) {
+    if !matches!(try_restore(data, Duration::from_secs(1)), Restored::Done | Restored::NotHidden) {
+        let _ = spawn_guard(0);
+    }
+}
+
+/// The panic hotkey (Ctrl+Alt+Shift+R): gives the taskbar back and ends Glassbar, whatever the UI
+/// thread (`main`'s) is doing. Returns at once.
+pub fn panic_restore(main: isize) {
+    if GIVEN_BACK.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    fn end() -> ! {
+        std::thread::sleep(Duration::from_secs(2));
+        // SAFETY: ends this process without running anything a stuck thread could hold up.
+        unsafe {
+            let _ = TerminateProcess(GetCurrentProcess(), 0);
+        }
+        std::process::abort()
+    }
+    let work = move || {
+        show_windows(true);
+        // A fresh guard finishes the job (setting, file) when this process is gone; the
+        // usual one may be too, and twice does no harm.
+        let _ = spawn_guard(std::process::id());
+        let _ = std::thread::Builder::new().spawn(|| end());
+        // A UI thread that still answers quits properly before `end`.
+        crate::post(main, WM_CLOSE, 0);
+        // Can block on a stuck UI thread (its tray host is asked first).
+        if let Some(before) = rescue::saved(&crate::store::data_dir().join(STATE_FILE)) {
+            Explorer.show(before);
+        }
+        end()
+    };
+    if std::thread::Builder::new().name("panic".into()).spawn(work).is_err() {
+        work();
+    }
+}
+
+// ---------- The guard ----------
+
+struct Guard {
+    child: Option<Child>,
+    /// A thread waits for it to end.
+    watched: bool,
+    stopped: bool,
+}
+
+static GUARD: Mutex<Guard> = Mutex::new(Guard { child: None, watched: false, stopped: false });
+
+fn guard_slot() -> MutexGuard<'static, Guard> {
+    GUARD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn spawn_guard(pid: u32) -> std::io::Result<Child> {
+    const NO_WINDOW: u32 = 0x0800_0000;
+    const DETACHED: u32 = 0x0000_0008;
+    const BREAKAWAY: u32 = 0x0100_0000;
+    let exe = std::env::current_exe()?;
+    let start = |flags| Command::new(&exe).args(["--guard", &pid.to_string()]).creation_flags(flags).spawn();
+    // Out of a job that would end it together with Glassbar, where the job allows that.
+    start(NO_WINDOW | DETACHED | BREAKAWAY).or_else(|_| start(NO_WINDOW | DETACHED))
+}
+
+/// Makes sure the `--guard` process runs, and starts it again whenever it ends. False when it
+/// could not be started. `hide` calls this.
+pub fn start_guard() -> bool {
+    let mut g = guard_slot();
+    let ended = g.child.as_mut().and_then(|c| c.try_wait().ok()).map(|code| code.is_some());
+    match rescue::guard_step(g.stopped, ended) {
+        GuardStep::Refuse => return false,
+        GuardStep::Keep => {}
+        GuardStep::Start => match spawn_guard(std::process::id()) {
+            Ok(c) => g.child = Some(c),
+            Err(e) => {
+                crate::log(&format!("guard: {e}"));
+                g.child = None;
+                return false;
+            }
+        },
+    }
+    if !g.watched {
+        g.watched = std::thread::Builder::new().name("guard".into()).spawn(watch_guard).is_ok();
+    }
+    true
+}
+
+/// Ends the guard for good, without it giving the taskbar back (signing out with
+/// `KEEP_TASKBAR`).
+pub fn stop_guard() {
+    let mut g = guard_slot();
+    g.stopped = true;
+    if let Some(mut c) = g.child.take() {
+        let _ = c.kill();
+    }
+}
+
+fn watch_guard() {
+    loop {
+        let since = Instant::now();
+        let handle = guard_slot().child.as_ref().and_then(|c| c.as_handle().try_clone_to_owned().ok());
+        if let Some(h) = handle {
+            // SAFETY: waits on a handle this thread owns.
+            unsafe {
+                WaitForSingleObject(HANDLE(h.as_raw_handle()), INFINITE);
+            }
+            if guard_slot().stopped {
+                return;
+            }
+            crate::log("the guard ended: starting it again");
+        }
+        // Not in a tight loop when it cannot start or ends at once.
+        if since.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        if !start_guard() && guard_slot().stopped {
+            return;
+        }
+    }
+}
+
+/// Waits for a process of this program to end: its exit code and how many seconds it lived.
+/// `None` when it is gone already (another program may have its number by now).
+fn wait_for_end(pid: u32) -> Option<(u32, u64)> {
+    let ticks = |t: FILETIME| (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime);
+    // SAFETY: a handle to wait on and read from, closed after that. While it is open the
+    // number is not given to another process.
+    unsafe {
+        let p = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let me = crate::platform::file_name_of(std::process::id());
+        let mut ended = None;
+        if crate::platform::file_name_of(pid).eq_ignore_ascii_case(&me) {
+            WaitForSingleObject(p, INFINITE);
+            let mut code = 0u32;
+            let [mut made, mut gone, mut kernel, mut user] = [FILETIME::default(); 4];
+            if GetExitCodeProcess(p, &mut code).is_ok() && GetProcessTimes(p, &mut made, &mut gone, &mut kernel, &mut user).is_ok() {
+                ended = Some((code, ticks(gone).saturating_sub(ticks(made)) / 10_000_000));
+            }
+        }
+        let _ = CloseHandle(p);
+        ended
+    }
 }
 
 /// `--guard <pid>`: waits for Glassbar's process to end. After a crash it starts Glassbar again,
-/// with the taskbar still hidden (not when it crashed within a minute: it would go on crashing).
-/// Otherwise it gives the taskbar back, unless a new Glassbar took over (an update, a restart).
+/// once, with the taskbar still hidden (`rescue::after_exit`). Otherwise it gives the taskbar
+/// back, waiting for Explorer if need be, unless a new Glassbar took over (an update, a restart).
 pub fn guard(pid: u32, data: &Path, main_class: PCWSTR) {
-    use windows::Win32::System::Threading::{GetExitCodeProcess, INFINITE, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, WaitForSingleObject};
-    let from = std::time::Instant::now();
-    let mut code = 0u32;
-    // SAFETY: a handle to wait on and read the exit code from, closed after that.
-    unsafe {
-        let Ok(p) = OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return };
-        WaitForSingleObject(p, INFINITE);
-        let _ = GetExitCodeProcess(p, &mut code);
-        let _ = CloseHandle(p);
-    }
-    if crashed(code)
-        && from.elapsed().as_secs() >= 60
+    let ended = wait_for_end(pid);
+    if rescue::after_exit(ended, std::env::var_os(RESTARTED).is_some()) == AfterExit::Restart
         && let Ok(exe) = std::env::current_exe()
-        && std::process::Command::new(exe).arg("--signin").spawn().is_ok()
+        && Command::new(exe).env(RESTARTED, "1").spawn().is_ok()
     {
         // The new one has its own guard. This one looks once more, in case it could not start.
-        std::thread::sleep(std::time::Duration::from_secs(5));
+        std::thread::sleep(Duration::from_secs(5));
     }
-    std::thread::sleep(std::time::Duration::from_millis(800));
-    // SAFETY: a plain lookup.
-    let taken_over = unsafe { FindWindowW(main_class, None) }.is_ok_and(|h| !h.is_invalid());
-    if !taken_over {
-        restore(data);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::crashed;
-
-    #[test]
-    fn only_a_crash_starts_glassbar_again() {
-        for code in [101, 0xC000_0005, 0xC000_0409] {
-            assert!(crashed(code), "{code:#x}");
+    std::thread::sleep(Duration::from_millis(800));
+    let mut failed = 0;
+    let mut file_only = false;
+    loop {
+        {
+            // The look and the giving back in one turn: a new Glassbar has its window before it
+            // hides the taskbar.
+            let _turn = Turn::take();
+            // SAFETY: a plain lookup.
+            if unsafe { FindWindowW(main_class, None) }.is_ok_and(|h| !h.is_invalid()) {
+                return;
+            }
+            if file_only {
+                // The setting was put back; the person may have changed it since.
+                if rescue::remove(&data.join(STATE_FILE)) {
+                    return;
+                }
+                failed += 1;
+            } else {
+                match restore_once(data) {
+                    Restored::Done | Restored::NotHidden => return,
+                    Restored::NoTaskbar => {}
+                    Restored::NotYet => failed += 1,
+                    Restored::FileStuck => file_only = true,
+                }
+            }
         }
-        for code in [0, 1, 0xFFFF_FFFF, 0xC000_013A, 0xC000_0142, 0x4001_0004] {
-            assert!(!crashed(code), "{code:#x}");
-        }
+        std::thread::sleep(Duration::from_secs(rescue::retry_secs(failed)));
     }
 }

@@ -4,7 +4,9 @@
 //! no warning, as in a program.)
 
 pub mod draw;
+pub mod keys;
 pub mod logic;
+pub mod rescue;
 pub mod search;
 pub mod store;
 
