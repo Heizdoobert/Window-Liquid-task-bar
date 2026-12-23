@@ -6,6 +6,7 @@ use crate::apps::{self, Entry, IconSource, Icons, Launch, Pin};
 use crate::draw::Rect;
 use crate::gfx::{Gfx, Surface};
 use crate::glass::{self, Screen};
+use crate::logic;
 use crate::search::{self, Found, Kind};
 use crate::status::{self, Status};
 use crate::store::Store;
@@ -527,8 +528,47 @@ impl App {
             self.want_icon(it);
         }
         let changed = items != self.items;
-        self.items = items;
+        let old = std::mem::replace(&mut self.items, items);
+        if changed {
+            self.follow_items(&old);
+        }
         changed
+    }
+
+    /// The buttons changed: whatever was about one of them (a menu, previews, a press, where it
+    /// was drawn) stays with that app wherever it is now, and goes when the app is gone.
+    fn follow_items(&mut self, old: &[Item]) {
+        let was: Vec<&str> = old.iter().map(|it| it.icon_key.as_str()).collect();
+        let is: Vec<String> = self.items.iter().map(|it| it.icon_key.clone()).collect();
+        let is: Vec<&str> = is.iter().map(String::as_str).collect();
+        let at = |i: usize| logic::follow(&was, &is, i);
+        let spot = |s: Spot| match s {
+            Spot::Item(i) => at(i).map(Spot::Item),
+            s => Some(s),
+        };
+        self.hover = self.hover.and_then(|(b, s)| Some((b, spot(s)?)));
+        self.press = self.press.and_then(|(b, s, x)| Some((b, spot(s)?, x)));
+        self.drag = self.drag.and_then(at);
+        self.pad = self.pad.map(|s| spot(s).unwrap_or(Spot::Launcher));
+        for b in &mut self.bars {
+            b.hits = b.hits.iter().filter_map(|(s, r)| Some((spot(*s)?, *r))).collect();
+        }
+        let mut gone = false;
+        if let Some(MenuOn::Item(i)) = &mut self.menu_on {
+            match at(*i) {
+                Some(n) => *i = n,
+                None => gone = true,
+            }
+        }
+        if let Some(PopupKind::Previews { item, .. }) = &mut self.popup.kind {
+            match at(*item) {
+                Some(n) => *item = n,
+                None => gone = true,
+            }
+        }
+        if gone {
+            self.hide_popup();
+        }
     }
 
     /// Asks the `icons` thread for a button's icon if it has none yet.
@@ -1126,8 +1166,8 @@ impl App {
         if !above && py + h > area.bottom - gap {
             py = y - h - 2;
         }
-        px = px.clamp(area.left + gap, (area.right - gap - w).max(area.left));
-        py = py.clamp(area.top + gap, (area.bottom - gap - h).max(area.top));
+        px = logic::fit(px, area.left + gap, area.right - gap - w);
+        py = logic::fit(py, area.top + gap, area.bottom - gap - h);
         self.popup.kind = Some(kind);
         self.popup.scale = s;
         self.popup.hover = None;
@@ -1680,7 +1720,7 @@ impl App {
         let Some(b) = self.bars.get(bar) else { return };
         let area = b.screen.area;
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
-        let x = (cx - w / 2).clamp(area.left + 8, (area.right - 8 - w).max(area.left));
+        let x = logic::fit(cx - w / 2, area.left + 8, area.right - 8 - w);
         let top = if top == 0 { b.y } else { b.y.min(top) };
         let y = top - h - (10.0 * s) as i32;
         let same = self.popup.kind.as_ref() == Some(&kind) && (self.popup.x, self.popup.y, self.popup.w, self.popup.h) == (x, y, w, h);
@@ -2122,6 +2162,10 @@ impl App {
     /// opened lately and then every app.
     pub fn search(&mut self) {
         let q = self.launcher.query.clone();
+        let menu_row = match self.menu_on {
+            Some(MenuOn::LauncherRow(r)) => self.launcher.rows.get(r).map(|f| f.launch.clone()),
+            _ => None,
+        };
         self.launcher.sections.clear();
         if q.trim().is_empty() {
             let mut rows = Vec::new();
@@ -2144,6 +2188,13 @@ impl App {
             self.launcher.rows = rows;
         } else {
             self.launcher.rows = search::find(&q, &self.entries, &self.recent(), &self.web_search());
+        }
+        // An open row menu stays with its row, or goes with it.
+        if let Some(MenuOn::LauncherRow(r)) = &mut self.menu_on {
+            match self.launcher.rows.iter().position(|f| Some(&f.launch) == menu_row.as_ref()) {
+                Some(n) => *r = n,
+                None => self.hide_popup(),
+            }
         }
         self.launcher.sel = 0;
         self.launcher.scroll = 0.0;

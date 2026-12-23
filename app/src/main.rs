@@ -16,6 +16,7 @@ mod icons;
 mod controls;
 mod install;
 mod liquid;
+mod logic;
 mod media;
 mod mixer;
 mod pad;
@@ -1989,7 +1990,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         let saved: Vec<apps::Pin> = app.store.list("pins").iter().filter_map(apps::Pin::from_json).collect();
         let n = saved.len();
         // QA's made-up programs have no files: only duplicates are dropped there.
-        app.pins = apps::tidy_pins(saved, |p| qa || std::path::Path::new(p).exists());
+        app.pins = apps::tidy_pins(saved, |p| qa || !logic::removed(p, |p| std::path::Path::new(p).exists()));
         if app.pins.len() != n {
             log(&format!("dropped {} duplicate or missing pins", n - app.pins.len()));
             app.save_pins();
