@@ -178,6 +178,11 @@ impl App {
 
     // ---------- Notification area and status ----------
 
+    /// The icon `id` names, wherever it is in the list now. None when it is gone.
+    pub fn tray_icon(&self, id: tray::TrayId) -> Option<&tray::Icon> {
+        self.tray.iter().find(|t| t.id() == id)
+    }
+
     pub fn tray_changed(&mut self) {
         self.tray = tray::icons();
         for icon in &self.tray {
@@ -266,9 +271,9 @@ impl App {
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({
-            "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code()).collect::<Vec<_>>()).unwrap_or_default(),
+            "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
-            "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(Spot::code),
+            "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),
             "docks": self.bars.iter().map(|b| json!({ "shown": b.shown > 0.0, "maxed": b.maxed })).collect::<Vec<_>>(),
             "items": items,
             "tray": tray,
@@ -280,7 +285,7 @@ impl App {
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
             "weight": self.bars.first().map(|b| json!({ "on": (b.weight_on * 100.0).round() / 100.0, "x": b.warp_at.0.round(), "swell": (b.swell * 10.0).round() / 10.0, "room": b.room })),
             "frames": self.frames,
-            "pad": self.pad.map(Spot::code),
+            "pad": self.pad.map(|s| s.code(&self.tray)),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })
     }

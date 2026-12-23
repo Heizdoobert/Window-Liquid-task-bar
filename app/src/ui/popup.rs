@@ -19,7 +19,8 @@ pub enum PopupSpot {
     Window(isize),
     /// A preview's close button, by its window.
     Close(isize),
-    Tray(usize),
+    /// A hidden notification icon: the list may change before the click.
+    Tray(tray::TrayId),
     /// A button of the control center or the calendar (`tile::…`).
     Tile(u8),
     /// A slider of the control center (`slider::…`).
@@ -374,7 +375,9 @@ impl App {
                 }
             }
             (_, cmd::TASK_MANAGER) => {
-                apps::launch(&Launch::Open("taskmgr.exe".into()), false);
+                if let Some(exe) = crate::controls::system_file("taskmgr.exe") {
+                    apps::launch(&Launch::Open(exe), false);
+                }
             }
             (_, cmd::TASKBAR_SETTINGS) => {
                 apps::launch(&Launch::Open("ms-settings:taskbar".into()), false);
@@ -481,11 +484,10 @@ impl App {
             Spot::Notifications => self.show_label(bar, spot, "Notifications".into()),
             Spot::ShowDesktop => self.show_label(bar, spot, "Show desktop".into()),
             Spot::Chevron => self.show_label(bar, spot, "Show hidden icons".into()),
-            Spot::Tray(n) => {
-                let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
-                if let Some(icon) = icons.get(n) {
+            Spot::Tray(id) => {
+                if let Some(icon) = self.tray_icon(id).cloned() {
                     let (x, y) = self.spot_screen(bar, spot);
-                    tray::hover(icon, true, x, y);
+                    tray::hover(&icon, true, x, y);
                     if icon.show_tip && !icon.tip.is_empty() {
                         self.show_label(bar, spot, icon.tip.clone());
                     }
@@ -883,12 +885,11 @@ impl App {
         if self.popup.kind.is_none() {
             return;
         }
-        if let (Some((bar, Spot::Tray(n))), false) = (self.hover, self.qa) {
-            let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
-            if let Some(icon) = icons.get(n) {
-                let (x, y) = self.spot_screen(bar, Spot::Tray(n));
-                tray::hover(icon, false, x, y);
-            }
+        if let (Some((bar, spot @ Spot::Tray(id))), false) = (self.hover, self.qa)
+            && let Some(icon) = self.tray_icon(id).cloned()
+        {
+            let (x, y) = self.spot_screen(bar, spot);
+            tray::hover(&icon, false, x, y);
         }
         if self.popup.kind == Some(PopupKind::Menu) {
             self.menu.clear();
@@ -938,12 +939,11 @@ impl App {
                     crate::tasks::close(w);
                 }
             }
-            (Some(PopupKind::Overflow), PopupSpot::Tray(n)) => {
-                let hidden: Vec<tray::Icon> = self.tray.iter().filter(|t| !t.promoted).cloned().collect();
-                if let Some(icon) = hidden.get(n) {
+            (Some(PopupKind::Overflow), PopupSpot::Tray(id)) => {
+                if let Some(icon) = self.tray_icon(id).cloned() {
                     let r = self.popup.hits.iter().find(|(s, _)| *s == spot).map_or(Rect::default(), |(_, r)| *r);
                     let (x, y) = (self.popup.x + (r.x + r.w / 2.0) as i32, self.popup.y + (r.y + r.h / 2.0) as i32);
-                    tray::click(icon, press, x, y);
+                    tray::click(&icon, press, x, y);
                     self.hide_popup();
                 }
             }

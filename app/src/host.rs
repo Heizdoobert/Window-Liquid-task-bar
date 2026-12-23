@@ -1358,7 +1358,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         // QA: what a person would do, by message.
         WM_QA_CLICK => {
-            let spot = Spot::from_code(w.0)?;
+            let spot = Spot::from_code(w.0, &app.tray)?;
             let bar = 0;
             let press = match l.0 {
                 2 => tray::Press::Right,
@@ -1374,7 +1374,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_QA_HOVER => {
-            if let Some(spot) = Spot::from_code(w.0) {
+            if let Some(spot) = Spot::from_code(w.0, &app.tray) {
                 app.hover = Some((0, spot));
                 app.hover_popup(0, spot);
                 // The pointer's weight sits on the middle of the spot (window pixels).
@@ -1410,7 +1410,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             };
             let spot = match l.0 {
                 1 => ui::PopupSpot::Close(window),
-                2 => ui::PopupSpot::Tray(w.0),
+                2 => ui::PopupSpot::Tray(app.tray.iter().filter(|t| !t.promoted).nth(w.0)?.id()),
                 3 => ui::PopupSpot::Tile(w.0 as u8),
                 // A slider: w = which * 1000 + value (0 to 100).
                 4 => {
@@ -1432,7 +1432,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_QA_WHEEL => {
-            if let Some(spot) = Spot::from_code(w.0) {
+            if let Some(spot) = Spot::from_code(w.0, &app.tray) {
                 app.wheel(spot, l.0 as i32);
             }
             Some(LRESULT(0))

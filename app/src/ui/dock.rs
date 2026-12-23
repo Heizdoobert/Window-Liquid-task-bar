@@ -12,7 +12,8 @@ pub enum Spot {
     TaskView,
     Item(usize),
     Chevron,
-    Tray(usize),
+    /// A shown notification icon: the list may change before the click.
+    Tray(tray::TrayId),
     Net,
     Volume,
     Battery,
@@ -34,8 +35,9 @@ pub enum Spot {
 }
 
 impl Spot {
-    /// The number a QA run names it by.
-    pub fn code(self) -> usize {
+    /// The number a QA run names it by: a notification icon by its place among the shown ones of
+    /// `icons` (2999 when it is gone).
+    pub fn code(self, icons: &[tray::Icon]) -> usize {
         match self {
             Spot::Item(i) => i,
             Spot::Launcher => 1000,
@@ -54,10 +56,10 @@ impl Spot {
             Spot::Input => 1013,
             Spot::Notifications => 1014,
             Spot::ShowDesktop => 1015,
-            Spot::Tray(i) => 2000 + i,
+            Spot::Tray(id) => 2000 + icons.iter().filter(|t| t.promoted).position(|t| t.id() == id).unwrap_or(999),
         }
     }
-    pub fn from_code(c: usize) -> Option<Spot> {
+    pub fn from_code(c: usize, icons: &[tray::Icon]) -> Option<Spot> {
         Some(match c {
             0..=999 => Spot::Item(c),
             1000 => Spot::Launcher,
@@ -76,7 +78,7 @@ impl Spot {
             1013 => Spot::Input,
             1014 => Spot::Notifications,
             1015 => Spot::ShowDesktop,
-            2000..=2999 => Spot::Tray(c - 2000),
+            2000..=2999 => Spot::Tray(icons.iter().filter(|t| t.promoted).nth(c - 2000)?.id()),
             _ => return None,
         })
     }
@@ -650,11 +652,10 @@ impl App {
                 }
             }
             Spot::Chevron => self.show_overflow(bar),
-            Spot::Tray(n) => {
-                let icons: Vec<tray::Icon> = self.tray.iter().filter(|t| t.promoted).cloned().collect();
-                if let Some(icon) = icons.get(n) {
+            Spot::Tray(id) => {
+                if let Some(icon) = self.tray_icon(id).cloned() {
                     let (x, y) = self.spot_screen(bar, spot);
-                    tray::click(icon, press, x, y);
+                    tray::click(&icon, press, x, y);
                 }
             }
             Spot::Search | Spot::More | Spot::Input | Spot::Notifications | Spot::ShowDesktop if press == Press::Right => {}

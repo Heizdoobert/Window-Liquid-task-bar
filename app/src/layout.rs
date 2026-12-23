@@ -4,6 +4,7 @@
 //! corner at 0, 0.
 
 use crate::draw::Rect;
+use crate::traydata::TrayId;
 use std::ops::Range;
 
 /// The dock's measures (device-independent pixels). A theme supplies them later.
@@ -62,7 +63,7 @@ pub enum Target {
     /// The menu of hidden notification icons.
     Chevron,
     /// A shown notification icon.
-    Tray(usize),
+    Tray(TrayId),
     Input,
     Net,
     Volume,
@@ -115,7 +116,7 @@ pub struct Input<'a> {
     /// Nice to have, with their widths: gone, not in the menu, as soon as space is short.
     pub extras: &'a [(Target, f32)],
     /// Shown notification icons, and whether there are hidden ones too.
-    pub tray: usize,
+    pub tray: &'a [TrayId],
     pub tray_hidden: bool,
     /// After the notification icons, with their widths.
     pub end: &'a [(Target, f32)],
@@ -182,7 +183,7 @@ pub fn layout(i: &Input) -> Layout {
     let mut start = i.start.to_vec();
     let mut extras = i.extras.to_vec();
     let mut end = i.end.to_vec();
-    let mut tray = i.tray;
+    let mut tray = i.tray.len();
     let mut chevron = i.tray_hidden;
     let mut dropped: Vec<Target> = Vec::new();
 
@@ -191,7 +192,7 @@ pub fn layout(i: &Input) -> Layout {
         if chevron {
             v.push((Target::Chevron, small));
         }
-        v.extend((0..tray).map(|n| (Target::Tray(n), small)));
+        v.extend(i.tray[..tray].iter().map(|&t| (Target::Tray(t), small)));
         v.extend_from_slice(end);
         v
     };
@@ -519,7 +520,8 @@ mod tests {
             let end = [(Target::Input, small), (Target::Net, small), (Target::Volume, small), (Target::Battery, small), (Target::Clock, (71.3 * s).ceil()), (Target::Notifications, small), (Target::ShowDesktop, (self.metrics.strip * s).round())];
             let media = [(Target::Media, 190.0 * s), (Target::MediaPlay, small)];
             let bar = self.frame().bar;
-            layout(&Input { w: bar.w, h: bar.h, scale: s, edge: Edge::Bottom, metrics: self.metrics, start: &START, items: &self.items, extras: if self.media { &media } else { &[] }, tray: self.tray, tray_hidden: false, end: &end })
+            let tray: Vec<TrayId> = (0..self.tray as u32).map(|n| TrayId::Window(1, n)).collect();
+            layout(&Input { w: bar.w, h: bar.h, scale: s, edge: Edge::Bottom, metrics: self.metrics, start: &START, items: &self.items, extras: if self.media { &media } else { &[] }, tray: &tray, tray_hidden: false, end: &end })
         }
     }
 

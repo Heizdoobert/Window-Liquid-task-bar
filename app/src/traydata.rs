@@ -35,6 +35,22 @@ pub struct Notify {
     pub guid: Option<u128>,
 }
 
+/// Which icon, however the list around it changes. Drawing, clicks, the keyboard and assistive
+/// programs keep this, never a place in the list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TrayId {
+    /// Its bytes as sent. Icons that have one may share a window and number.
+    Guid(u128),
+    /// The window that added it, and its number there.
+    Window(isize, u32),
+}
+
+impl TrayId {
+    pub fn new(owner: isize, uid: u32, guid: Option<u128>) -> TrayId {
+        guid.map_or(TrayId::Window(owner, uid), TrayId::Guid)
+    }
+}
+
 fn u32_at(b: &[u8], at: usize) -> Option<u32> {
     b.get(at..at + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
@@ -131,6 +147,22 @@ mod tests {
         b[8 + 936..8 + 952].copy_from_slice(&g.to_le_bytes());
         assert_eq!(parse(&b).unwrap().guid, Some(g));
         assert_eq!(parse(&b[..8 + 951]).unwrap().guid, None, "cut inside the GUID");
+    }
+
+    #[test]
+    fn an_id_still_names_its_icon_after_the_list_changes() {
+        let id = |(owner, uid, guid)| TrayId::new(owner, uid, guid);
+        let mut icons = vec![(1, 0, None), (2, 0, Some(7)), (2, 0, Some(8)), (2, 0, None), (2, 1, None)];
+        let ids: Vec<TrayId> = icons.iter().copied().map(id).collect();
+        for (n, i) in ids.iter().enumerate() {
+            assert_eq!(ids.iter().position(|x| x == i), Some(n), "every icon has an id of its own");
+        }
+        let (gone, kept) = (ids[0], ids[2]);
+        icons.remove(0);
+        let find = |i| icons.iter().copied().find(|x| id(*x) == i);
+        assert_eq!(find(kept), Some((2, 0, Some(8))));
+        assert_eq!(find(gone), None, "not the icon that took its place");
+        assert_eq!(id((9, 9, Some(8))), kept, "a GUID counts before the window");
     }
 
     #[test]

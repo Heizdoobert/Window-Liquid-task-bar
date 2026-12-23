@@ -432,8 +432,8 @@ fn private(name: &str) -> &str {
 }
 
 /// A program in Windows' own folder, by its full path. By its bare name Windows would also look
-/// in other folders, and this one is started as administrator.
-fn system_file(name: &str) -> Option<String> {
+/// in other folders, and some are started as administrator.
+pub fn system_file(name: &str) -> Option<String> {
     let mut buf = [0u16; 260];
     // SAFETY: writes into a local buffer of the given size.
     let n = unsafe { windows::Win32::System::SystemInformation::GetSystemDirectoryW(Some(&mut buf)) } as usize;

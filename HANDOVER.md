@@ -189,7 +189,6 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all`.
 - **Live glass lỗi** chỉ được thử mở lại sau 60 giây (`host.rs`, `behind_tried`).
 - **`Taskband::install` lỗi** chỉ được ghi log, không thử lại: phiên đó không có badge và progress.
-- **Tray** vẫn chỉ tới icon bằng số thứ tự (`Spot::Tray(n)`, `PopupSpot::Tray(n)`): danh sách đổi giữa lúc vẽ và lúc click có thể trúng icon khác.
 
 ### Đã xong
 
@@ -207,6 +206,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **C12** (`status::watch` đăng ký thêm `GUID_POWER_SAVING_STATUS`, nên bật tắt battery saver gửi `WM_POWERBROADCAST`): xong code, chưa kiểm trên Windows (mục 13 phần 8).
 - **Test roundtrip của `taskband` an toàn mặc định**: chỉ chạy khi có `LIQUID_TASKBAND_LIVE_TEST=1`, và tiến trình Explorer giả luôn bị kết thúc kể cả khi test hỏng (`Drop`).
 - **Vùng bóng không còn nhận click** (window region theo `layout::Frame::click_area`, đặt trong `host.rs` `limit_clicks`): chưa kiểm trên Windows (mục 22 phần 8). Region cũng cắt đuôi bóng (khoảng 3% alpha) phía trên lề 6 DIP.
+- **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows.
 
 ### E. Sau khi chạy ổn
 
@@ -221,11 +221,12 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Nếu thư mục dữ liệu bị xóa khi taskbar đang ẩn, thiết lập auto-hide gốc bị mất: taskbar hiện lại nhưng vẫn auto-hide.
 - Nếu app thoát sớm trên Windows, xem `%TEMP%\glassbar.log` (chạy với `--log`) trước.
 - `taskkill /IM` giết cả app và guard, taskbar không tự trở lại cho đến lần đăng nhập sau (`--recover`). Đề xuất chưa làm: guard dùng tên exe khác.
-- `ui/popup.rs` gọi `taskmgr.exe` bằng tên trần; nên dùng đường dẫn tuyệt đối trong System32.
+- Còn mở: `search.rs` (bảng `TOOLS` của launcher) vẫn mở công cụ của Windows, như `taskmgr.exe`, bằng tên trần.
 - Với `--log`, tooltip của tray và giá trị đã copy được ghi vào log. Xem lại log trước khi chia sẻ.
 - App đã lấy `ITaskbarList3` trước khi `Taskband` chạy có thể không gửi badge cho đến khi app đó khởi động lại.
 - Chưa đo: CPU khi làm mờ wallpaper 4K, click trong viền bóng, nội dung có bảo vệ (DRM).
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
+- Còn mở: nếu icon tray đang giữ focus bàn phím biến mất, vòng focus mất theo (`ui/reach.rs`).
 
 ## 8. Checklist Windows 11, theo ưu tiên
 

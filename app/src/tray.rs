@@ -81,6 +81,9 @@ impl Icon {
     pub fn picture_key(&self) -> String {
         format!("tray:{}:{}:{}", self.owner, self.uid, self.picture)
     }
+    pub fn id(&self) -> TrayId {
+        TrayId::new(self.owner, self.uid, self.guid)
+    }
     fn same(&self, n: &Notify) -> bool {
         match (self.guid, n.guid) {
             (Some(a), Some(b)) => a == b,

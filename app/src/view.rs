@@ -9,6 +9,7 @@ use crate::icons::icon;
 use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, Metrics, Progress, Target};
 use crate::status::Net;
 use crate::taskgroup::ButtonId;
+use crate::traydata::TrayId;
 use crate::ui::{App, Launcher, LSpot, MenuLine, MenuOn, Popup, PopupKind, PopupSpot, Spot, size};
 use crate::uia::{self, Element, Role};
 use paint::Fill;
@@ -126,7 +127,7 @@ pub fn spot_of(t: Target) -> Spot {
         Target::Media => Spot::Media,
         Target::MediaPlay => Spot::MediaPlay,
         Target::Chevron => Spot::Chevron,
-        Target::Tray(n) => Spot::Tray(n),
+        Target::Tray(id) => Spot::Tray(id),
         Target::Net => Spot::Net,
         Target::Volume => Spot::Volume,
         Target::Battery => Spot::Battery,
@@ -179,8 +180,8 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     }
     end.extend([(Target::Clock, clock.ceil()), (Target::Notifications, small), (Target::ShowDesktop, (m.strip * s).round())]);
 
-    let tray = app.tray.iter().filter(|t| t.promoted).count();
-    layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge: Edge::Bottom, metrics: m, start: &start, items: &items, extras: &extras, tray, tray_hidden: app.tray.len() > tray, end: &end })
+    let tray: Vec<TrayId> = app.tray.iter().filter(|t| t.promoted).map(|t| t.id()).collect();
+    layout::layout(&layout::Input { w: bar.w, h: bar.h, scale: s, edge: Edge::Bottom, metrics: m, start: &start, items: &items, extras: &extras, tray: &tray, tray_hidden: app.tray.len() > tray.len(), end: &end })
 }
 
 fn area(r: &RECT) -> Rect {
@@ -217,7 +218,6 @@ pub fn item_state(app: &App, bar: usize, n: usize) -> ButtonState {
 
 /// What a place on the dock is called, and its state, both in words.
 fn describe(app: &App, bar: usize, t: Target, hidden: usize) -> (String, String) {
-    let tray = |n: usize| app.tray.iter().filter(|t| t.promoted).nth(n).map(tray_name).unwrap_or_default();
     let (name, state) = match t {
         Target::Start => ("Start", String::new()),
         Target::Search => ("Search", String::new()),
@@ -228,7 +228,7 @@ fn describe(app: &App, bar: usize, t: Target, hidden: usize) -> (String, String)
         Target::Media => ("Now playing", app.playing.as_ref().map(|p| if p.artist.is_empty() { p.title.clone() } else { format!("{}, {}", p.title, p.artist) }).unwrap_or_default()),
         Target::MediaPlay => (if app.playing.as_ref().is_some_and(|p| p.playing) { "Pause" } else { "Play" }, String::new()),
         Target::Chevron => ("Show hidden icons", String::new()),
-        Target::Tray(n) => return (tray(n), String::new()),
+        Target::Tray(id) => return (app.tray_icon(id).map(tray_name).unwrap_or_default(), String::new()),
         Target::Input => ("Input language", input_language(app).unwrap_or_default()),
         Target::Net => (
             "Network",
@@ -269,7 +269,6 @@ fn bar_elements(app: &App, i: usize, l: &Layout) -> Vec<(Target, Element)> {
         let key = match p.target {
             // (A pin's own key is its place among the pins, which changes.)
             Target::Item(n) => app.items.get(n).map(|it| format!("item:{}", it.icon_key)).unwrap_or_default(),
-            Target::Tray(n) => app.tray.iter().filter(|t| t.promoted).nth(n).map(|t| format!("tray:{}:{}", t.owner, t.uid)).unwrap_or_default(),
             t => format!("{t:?}"),
         };
         let (name, status) = describe(app, i, p.target, l.hidden.len());
@@ -582,10 +581,9 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
         }
         Target::ShowDesktop => app.gfx.fill(Rect::new((r.x + r.w / 2.0).round(), r.y + r.h * 0.3, 1.0 * s.max(1.0), r.h * 0.4), paint::dim(on), 0.0),
         Target::Chevron => draw_icon(app, "chevronUp", centered(r, small), paint::text(on), s),
-        Target::Tray(n) => {
-            let icons: Vec<String> = app.tray.iter().filter(|t| t.promoted).map(|t| t.picture_key()).collect();
-            if let Some(key) = icons.get(n) {
-                app.gfx.raw(key, centered(r, m.icon * s * 2.0 / 3.0), 1.0);
+        Target::Tray(id) => {
+            if let Some(key) = app.tray_icon(id).map(|t| t.picture_key()) {
+                app.gfx.raw(&key, centered(r, m.icon * s * 2.0 / 3.0), 1.0);
             }
         }
         Target::Net => {
@@ -955,15 +953,15 @@ pub fn draw_popup(app: &mut App) {
             draw_scroll_mark(app, &v, windows.len(), w, h, s);
         }
         PopupKind::Overflow => {
-            let hidden: Vec<String> = app.tray.iter().filter(|t| !t.promoted).map(|t| t.picture_key()).collect();
+            let hidden: Vec<(TrayId, String)> = app.tray.iter().filter(|t| !t.promoted).map(|t| (t.id(), t.picture_key())).collect();
             let cols = (((w - 16.0 * s) / (36.0 * s)).round() as usize).max(1);
-            for (n, key) in hidden.iter().enumerate() {
+            for (n, (id, key)) in hidden.iter().enumerate() {
                 let r = Rect::new(8.0 * s + (n % cols) as f32 * 36.0 * s, 8.0 * s + (n / cols) as f32 * 36.0 * s, 36.0 * s, 36.0 * s);
-                if app.popup.hover == Some(PopupSpot::Tray(n)) {
+                if app.popup.hover == Some(PopupSpot::Tray(*id)) {
                     app.gfx.fill(r.inset(2.0 * s), paint::hover(), 6.0 * s);
                 }
                 app.gfx.raw(key, centered(r, 16.0 * s), 1.0);
-                hits.push((PopupSpot::Tray(n), r));
+                hits.push((PopupSpot::Tray(*id), r));
             }
         }
         PopupKind::Network => crate::panels::draw_network(app, w, s, &mut hits),
@@ -1001,9 +999,9 @@ fn popup_elements(app: &App) -> Vec<(PopupSpot, Element)> {
                     (format!("window:{hwnd}"), title.clone(), if *hwnd == app.tracker.foreground { "active" } else { "" }, Role::ListItem)
                 }
             }
-            (Some(PopupKind::Overflow), PopupSpot::Tray(n)) => {
-                let Some(t) = app.tray.iter().filter(|t| !t.promoted).nth(n) else { continue };
-                (format!("tray:{}:{}", t.owner, t.uid), tray_name(t), "", Role::Button)
+            (Some(PopupKind::Overflow), PopupSpot::Tray(id)) => {
+                let Some(t) = app.tray_icon(id) else { continue };
+                (format!("{id:?}"), tray_name(t), "", Role::Button)
             }
             (Some(PopupKind::Menu), PopupSpot::Menu(n)) => {
                 let Some(l) = app.menu.get(n) else { continue };
