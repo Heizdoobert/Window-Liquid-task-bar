@@ -17,6 +17,8 @@ its own. It is meant to do what the stock taskbar does; it does not do all of th
 
 The program, its folders and its menus are still named Glassbar.
 
+For GNOME on Linux there is a small extension and the mini player: see [Linux](#linux).
+
 <img src="docs/readme/toolbar.svg" width="100%" alt="Illustration of a wooden dock. Six slots hold a magnifying glass, a calendar, a hammer, a sprout, a lantern and a letter. On the right are sound, network and battery icons and a clock.">
 
 *An illustration, not a screenshot of the app. Each slot stands for a section below:*
@@ -160,6 +162,45 @@ it. It must ship with `WebView2Loader.dll` beside it; the build puts that file n
 It is not lighter than a browser tab: about 343 MB of private memory with YouTube Music. Not
 checked: Google sign-in, clicks in its tray menu, and where its window goes with the dock running
 or above 100% scale. The installer does not copy it.
+
+<a id="linux"></a>
+
+## Linux
+
+Two parts run on Linux: a GNOME Shell extension and the mini player. They have only been tried in
+containers with a headless GNOME Shell 50 (Ubuntu 26.04), never on a real desktop.
+
+### Dock extension
+
+A strip at the bottom of the primary screen with pixel art at both ends, what is playing (the wheel
+over it changes that app's volume) and a **Mini player** button. It needs GNOME Shell 50. It has no
+app list and no settings, and the Ubuntu Dock stays as it is.
+
+1. Copy the folder `linux/liquid-dock@heizdoobert` to `~/.local/share/gnome-shell/extensions/`.
+2. Log out and in.
+3. Run `gnome-extensions enable liquid-dock@heizdoobert`.
+
+The art in `art.js` comes from `look/src/decor.rs`. After changing it, run
+`python3 linux/tools/gen-art.py`.
+
+### Mini player
+
+To run it, on Ubuntu:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-0 gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+    gstreamer1.0-plugins-bad xdg-utils
+```
+
+To build it you also need Rust 1.97 or newer, and `build-essential pkg-config libwebkit2gtk-4.1-dev
+libgtk-3-dev libsoup-3.0-dev libdbus-1-dev`:
+
+```sh
+cargo build --locked --release -p liquid-mini
+```
+
+Put `target/release/liquid-mini` on your `PATH` and copy `linux/liquid-mini.desktop` to
+`~/.local/share/applications/`. The dock then shows its **Mini player** button.
 
 <a id="getting-the-windows-taskbar-back"></a>
 
