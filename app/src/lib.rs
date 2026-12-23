@@ -3,6 +3,7 @@
 //! nor what it uses touches Windows. (All `pub`: other modules' helpers without a caller yet are
 //! no warning, as in a program.)
 
+pub mod badges;
 pub mod config;
 pub mod draw;
 pub mod keys;

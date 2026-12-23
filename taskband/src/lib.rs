@@ -42,4 +42,29 @@ mod taskband;
 
 pub use decode::Progress;
 #[cfg(windows)]
-pub use taskband::{Badge, BgraImage, Event, Taskband, restore_explorer};
+pub use taskband::{Taskband, restore_explorer};
+
+/// Top-down rows, 4 bytes per pixel in B, G, R, A order, alpha not premultiplied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BgraImage {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Badge {
+    Cleared,
+    Image(BgraImage),
+    /// A badge is set but its icon could not be read: draw a dot.
+    Unreadable,
+}
+
+/// `window` is sign-extended from 32 bits: compare the low 32 bits.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Event {
+    Progress { window: isize, progress: Progress },
+    Badge { window: isize, badge: Badge },
+    /// A window that had progress or a badge was destroyed.
+    Closed { window: isize },
+}

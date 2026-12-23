@@ -229,6 +229,8 @@ pub fn end_session(data: &Path, wparam: usize, lparam: isize, starts_again: bool
 }
 
 fn restore_once(data: &Path) -> Restored {
+    // Whatever the file says: a Glassbar that crashed left Explorer's taskbar pointing at its window.
+    liquid_taskband::restore_explorer();
     let r = rescue::restore(&Explorer, &data.join(STATE_FILE));
     if matches!(r, Restored::Done | Restored::FileStuck) {
         crate::tray::announce();

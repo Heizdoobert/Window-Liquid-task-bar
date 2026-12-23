@@ -43,7 +43,7 @@ messages! {
     WM_STATUS = 35;
     /// A jump list was read.
     WM_JUMPLIST = 36;
-    /// Reserved for `taskband`: a badge or progress changed.
+    /// A badge or progress changed.
     WM_TASKBAND = 37;
 
     /// Open or close Glassbar's launcher.
