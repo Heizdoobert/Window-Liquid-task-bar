@@ -294,7 +294,7 @@ fn on_copydata(from: usize, cds: &COPYDATASTRUCT) -> Option<bool> {
 /// thread this does not hold up `Shell_NotifyIcon`.
 fn to_explorer(msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     // Explorer's window is looked up again when it is not known yet (messages can come before
-    // `start`, from Glassbar's own `taskbar::hide`) or Explorer restarted.
+    // `host`, from Glassbar's own `taskbar::hide`) or Explorer restarted.
     let explorer = {
         let mut t = tray();
         if t.qa {
@@ -432,17 +432,6 @@ fn forwarder(ended: std::sync::mpsc::Sender<()>) -> Option<SyncSender<(usize, Ve
         })
         .ok()?;
     Some(tx)
-}
-
-/// `host`, for a caller that made the window itself: that one is on the caller's thread, so it
-/// is replaced. To be removed once `main` calls `host`.
-pub fn start(window: isize, notify: isize, msg: u32, qa: bool) {
-    let class = HSTRING::from(crate::tasks::class_of(HWND(window as *mut _)));
-    // SAFETY: the caller's own window, on the caller's thread.
-    unsafe {
-        let _ = DestroyWindow(HWND(window as *mut _));
-    }
-    host(PCWSTR(class.as_ptr()), notify, msg, qa);
 }
 
 /// Keeps the host first among `Shell_TrayWnd` windows (Explorer raises its own now and then).

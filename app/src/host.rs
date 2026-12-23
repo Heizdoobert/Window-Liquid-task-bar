@@ -2012,13 +2012,12 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         taskbar::hide(&data);
     }
     // Take over from Windows' taskbar (never in a QA run).
-    let tray_host = create(c.tray, WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!(""));
     if !qa {
         hide_taskbar_later(main.0 as isize);
         EXPLORER.with(|e| e.set(tray::explorer_tray()));
         pad::start(main.0 as isize);
     }
-    tray::start(tray_host.0 as isize, main.0 as isize, WM_TRAY, qa);
+    tray::host(c.tray, main.0 as isize, WM_TRAY, qa);
     // SAFETY: registers our main window for shell and Explorer notifications.
     unsafe {
         let _ = RegisterShellHookWindow(main);
@@ -2064,11 +2063,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     if let Some(t) = winkey_thread {
         let _ = t.join();
     }
+    // Its window goes with its own thread: no other thread can destroy it.
     tray::stop();
-    // SAFETY: our own window.
-    unsafe {
-        let _ = DestroyWindow(tray_host);
-    }
     if !qa && !KEEP_TASKBAR.load(Ordering::SeqCst) {
         taskbar::restore(&data);
     }
