@@ -27,6 +27,7 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - **Đợt sửa tiếp theo** (từ `cd67f35` đến `81656c3`): ở mỗi commit, `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0. Tại `81656c3`: 112 passed, 1 ignored (app) + 27 + 6 passed, 0 failed.
 - Người dùng đã chạy app với `--qa` và báo click bị trễ (phần 7). Chạy thường (không `--qa`) chưa có lần nào được ghi nhận; `qa\*.ps1` chưa chạy. "Xong" trong tài liệu này nghĩa là xong phía code.
 - **Sau dọn C4 và render bước 5** (cùng máy, GNU host): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets` (0 warning) và `cargo test --locked --workspace` đều exit 0: 108 passed, 1 ignored (`glassbar`) + 27 (`liquid-look`) + 6 (`liquid-taskband`) passed; `roundtrip` tự bỏ qua. App không được chạy.
+- **Nối `theme`, `size`, `docked`** (đọc lúc khởi động và mỗi khi `config.toml` được lưu; `size`, `docked` hoặc số đo của theme đổi thì dựng lại dock): `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0: 121 passed, 1 ignored (app) + 30 (`liquid-look`) + 6 (`liquid-taskband`). App không được chạy.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -128,8 +129,8 @@ cargo clippy --locked --workspace --all-targets
 
 Khóa trong `config.toml` (mẫu và giá trị mặc định ở `app/src/config.rs`, `TEMPLATE`):
 
-- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`, `tray.show_all`.
-- Đọc và kiểm tra được nhưng chưa có tác dụng: `edge`, `windows_on`, `combine`, `size`, `docked`, `theme` (D7).
+- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`, `tray.show_all`, `size`, `docked`, `theme`.
+- Đọc và kiểm tra được nhưng chưa có tác dụng: `edge`, `windows_on`, `combine` (D7).
 
 Cross-build từ Linux: `cargo zigbuild --locked --release --target x86_64-pc-windows-gnu`.
 
@@ -185,10 +186,10 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 ### Còn mở
 
-- **B12 (còn một phần).** `view::metrics` luôn trả `Metrics::STANDARD` (dock nổi, cỡ standard); cần đọc `size` và `docked` (cùng D7). `bar_frame` và `bar_layout` cũng luôn dùng `Edge::Bottom` (khóa `edge`).
+- **B12 (còn một phần).** `bar_frame` và `bar_layout` luôn dùng `Edge::Bottom` (khóa `edge`). `size`, `docked` và `theme` đã nối.
 - **C4 (còn phần nhìn).** Theme sáng và high contrast chưa từng được nhìn thấy.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
-- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`. Phần không dùng Win32 cho `combine`, `windows_on`, `edge` đã có trong `app/src/layout.rs` (`app_room`, `combining`, `showing`, `From<config::Edge>`, `impl Edge`, `Frame::reserve_rect`, `Frame::input_area`), có test, **chưa nối**. `cargo clippy --locked --workspace --all-targets` không cảnh báo; `cargo test --locked --workspace`: 114 qua và 1 bỏ qua (app), 27 (look), 6 (taskband).
+- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`. Phần không dùng Win32 cho `combine`, `windows_on`, `edge` đã có trong `app/src/layout.rs` (`app_room`, `combining`, `showing`, `From<config::Edge>`, `impl Edge`, `Frame::reserve_rect`, `Frame::input_area`), có test, **chưa nối**. `cargo clippy --locked --workspace --all-targets` không cảnh báo; `cargo test --locked --workspace`: 114 qua và 1 bỏ qua (app), 27 (look), 6 (taskband).
 
 ### Đã xong
 
@@ -240,6 +241,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - Vì lượt `--qa` không còn gõ Alt, Windows có thể từ chối đưa cửa sổ ra trước: các mục của `qa\qa.ps1` cần foreground thật có thể chập chờn. Chưa chạy để xác nhận.
 - Người dùng báo click trên dock bị trễ khi chạy `--qa`. Chưa đo; nghi do `view::step_weight` vẽ lại liên tục, chưa xác nhận.
 - Menu overflow của tray chỉ được tính lại kích thước, hoặc đóng, khi tray đổi. Nếu app, media hay trạng thái đổi lúc menu đang mở, danh sách có thể lệch với menu cho đến lần tray đổi kế tiếp. Suy từ code, chưa chạy để xác nhận.
+- File theme trong `themes\` không được theo dõi: sửa nó chỉ có tác dụng khi `config.toml` được lưu lại (hoặc khởi động lại app).
 
 ## 8. Checklist Windows 11, theo ưu tiên
 
@@ -310,3 +312,5 @@ Bản mẫu ở `docs/prototype/` có bộ giá trị khởi đầu khác; khi k
 - Có licence tương thích và có chép code: ghi vào `THIRD-PARTY-NOTICES.md` ngay trong commit đó.
 - Giữ `taskband/LICENSE-lumbak`.
 - Trước khi phát hành exe: thêm licence text đầy đủ của các crate.
+24. [ ] `size` (compact, standard, touch) và `docked` đổi khi app đang chạy: dock đổi cỡ ngay, dải app bar đổi theo, cửa sổ phóng to không bị dock che hay hở; auto-hide vẫn trượt đúng.
+25. [ ] `theme`: đặt file trong `%APPDATA%\liquid-taskbar\themes\`, đổi `theme` khi app đang chạy; tên file không có hoặc nội dung sai thì hiện hộp báo lỗi và giữ theme cũ.

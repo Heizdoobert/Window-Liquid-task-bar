@@ -209,6 +209,7 @@ fn saved_pins(app: &App) -> Vec<apps::Pin> {
 fn config_changed(app: &mut App) {
     let screens = |app: &App| (app.store.config().autohide, app.store.config().monitors);
     let before = screens(app);
+    let measures = view::metrics(app);
     match app.store.reload() {
         store::Reload::Same => return,
         store::Reload::Bad(why) => return show_problem(why),
@@ -221,8 +222,10 @@ fn config_changed(app: &mut App) {
     status::set_clock_format(&app.store.config().clock_format);
     clock_tick(app);
     app.tray_changed();
+    load_theme(app);
     restyle(app);
-    if screens(app) != before {
+    // New measures need new docks: `restyle` says nothing of `size` or `docked`.
+    if screens(app) != before || view::metrics(app) != measures {
         post(app.main.0 as isize, WM_SCREENS, 0);
     }
     app.check_covered();
@@ -326,6 +329,13 @@ fn start_badges(app: &mut App) {
     }
 }
 
+/// Takes the settings' theme; the last good one stays when it cannot be read.
+fn load_theme(app: &mut App) {
+    if let Some(why) = app.store.load_theme(&mut app.themes) {
+        show_problem(why);
+    }
+}
+
 /// Works the look out again, from the settings and what the system asks for. What was made for
 /// the old one goes when it changed.
 fn restyle(app: &mut App) {
@@ -340,7 +350,7 @@ fn restyle(app: &mut App) {
     }
     sys.env.no_gpu = app.gfx.software();
     sys.env.capture_lost = CAPTURE_LOST.get();
-    if !liquid::restyle(Default::default(), mode, c.glass_max_fps, sys) {
+    if !liquid::restyle(app.themes.current().clone(), mode, c.glass_max_fps, sys) {
         return;
     }
     log(&format!("glass: {:?}", liquid::style().mode));
@@ -686,7 +696,7 @@ fn poll_behind(app: &mut App) {
 fn make_liquid(app: &mut App, i: usize) {
     open_behind(app, i);
     if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
-        let shape = view::dock_shape(&app.bars[i]);
+        let shape = view::dock_shape(app, i);
         let b = &mut app.bars[i];
         if b.maps_for != Some(shape) || !app.gfx.has_raw(&format!("light:{i}")) {
             b.maps_for = Some(shape);
@@ -704,6 +714,7 @@ fn make_liquid(app: &mut App, i: usize) {
 /// Makes dock `i`'s glass picture from the wallpaper again when the dock moved or changed size
 /// (or the wallpaper changed: its backdrop was dropped).
 fn make_wallpaper_glass(app: &mut App, i: usize) {
+    let shape = view::dock_shape(app, i);
     let b = &mut app.bars[i];
     let at = (b.x, b.y, b.w, b.h);
     let key = format!("liquid:{i}");
@@ -731,7 +742,7 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     let s = b.screen.scale;
     // The whole window: the shadow falls into the room above the dock.
     let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
-    let px = liquid::picture(bd, b.x, b.y - b.room, w as usize, h as usize, &view::dock_shape(b), s);
+    let px = liquid::picture(bd, b.x, b.y - b.room, w as usize, h as usize, &shape, s);
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
 }
@@ -2358,7 +2369,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         sofa_windows: Vec::new(),
         page_spot: None,
         badges: Default::default(),
+        themes: Default::default(),
     };
+    load_theme(&mut app);
     restyle(&mut app);
     watch_hardware(&app);
     if qa {

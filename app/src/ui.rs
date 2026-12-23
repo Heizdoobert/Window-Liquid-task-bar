@@ -111,6 +111,8 @@ pub struct App {
     pub page_spot: Option<Spot>,
     /// What programs show on their buttons: progress and badges.
     pub badges: crate::badges::Badges,
+    /// The theme in force: the settings' one, or the last that could be read.
+    pub themes: liquid_look::themes::Themes,
 }
 
 pub fn now() -> f64 {

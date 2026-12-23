@@ -20,9 +20,8 @@ use windows::Win32::Graphics::Dwm::*;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "monitor", "toggles", "dock", "quit", "file"];
 
-/// Corner radii (device-independent pixels): the dock, the large panels, the small pop-ups.
-/// The panels' corners are DWM's (8 px at 96 dpi), so the drawn rim follows them.
-pub const DOCK_R: f32 = Metrics::STANDARD.radius;
+/// Corner radii (device-independent pixels): the large panels, the small pop-ups (the dock's is
+/// in `metrics`). The panels' corners are DWM's (8 px at 96 dpi), so the drawn rim follows them.
 pub const PANEL_R: f32 = 8.0;
 pub const POPUP_R: f32 = 8.0;
 
@@ -103,9 +102,10 @@ pub fn centered(r: Rect, side: f32) -> Rect {
 
 // ---------- Dock ----------
 
-/// The dock's measures. The theme's place to come in.
-pub fn metrics(_app: &App) -> Metrics {
-    Metrics::STANDARD
+/// The dock's measures, from the theme and the settings' `size` and `docked`.
+pub fn metrics(app: &App) -> Metrics {
+    let c = app.store.config();
+    Metrics::from_theme(app.themes.current(), c.size, c.docked)
 }
 
 /// Where a dock and its windows go on a screen.
@@ -341,9 +341,10 @@ pub fn more_menu(app: &mut App, i: usize) -> (Vec<MenuLine>, Vec<Pick>) {
 }
 
 /// The dock's liquid shape, at the bottom of its window.
-pub fn dock_shape(b: &crate::ui::Bar) -> crate::liquid::Shape {
+pub fn dock_shape(app: &App, i: usize) -> crate::liquid::Shape {
+    let b = &app.bars[i];
     let s = b.screen.scale;
-    crate::liquid::Shape::new(b.room as f32, b.w as f32, b.h as f32, DOCK_R * s, s, true)
+    crate::liquid::Shape::new(b.room as f32, b.w as f32, b.h as f32, metrics(app).radius * s, s, true)
 }
 
 pub fn draw_bar(app: &mut App, i: usize) {
@@ -355,7 +356,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
     match b.behind.as_ref().filter(|x| x.has_frame) {
         Some(live) => {
             let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - b.room - live.band.top) as f32);
-            let outline = dock_shape(b).outline();
+            let outline = dock_shape(app, i).outline();
             if let Err(e) = app.gfx.draw_glass(live, x, y, &outline, &format!("bend:{i}"), &format!("light:{i}")) {
                 crate::log(&format!("live glass draw: {e}"));
             }
@@ -366,7 +367,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
     }
     let l = bar_layout(app, i);
     let m = metrics(app);
-    let round = (m.radius - m.gap).max(6.0) * s;
+    let round = m.button_radius * s;
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     for p in &l.places {
         // The buttons sit in the dock, below the room kept for its shadow.
