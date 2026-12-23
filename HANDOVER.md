@@ -4,7 +4,7 @@ Tài liệu này dành cho người (hoặc coding agent) tiếp tục dự án 
 
 **Điều quan trọng nhất: phiên bản này chưa từng chạy trên Windows 11 thật.** Toàn bộ code được viết trên Linux và cross-build sang Windows. Phần lớn mô tả hành vi dưới đây đến từ việc đọc code và báo cáo của các agent đã viết từng phần.
 
-**`main` lúc này là Glassbar gốc cộng tài liệu, `tools/harness/` và `docs/prototype/`. Chưa có branch `lt/*` nào được merge.** Code mới nằm ở các branch `lt/*`; việc đầu tiên là merge chúng theo thứ tự ở phần 2. Phần an toàn mới (guard, phím khẩn cấp) nằm ở `lt/shell`, nên đừng chạy thật bản `main`.
+**`main` đã có `lt/taskband` (gồm `lt/core`) qua PR #1. Branch `integrate` thêm `lt/shell` và phần 6A.** Các branch `lt/*` còn lại chưa merge; làm tiếp trên `integrate` theo thứ tự ở phần 2. Phần an toàn mới (guard, phím khẩn cấp) chỉ có trên `integrate`, nên đừng chạy thật bản `main`.
 
 ## 1. Mục tiêu
 
@@ -12,16 +12,17 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 
 ## 2. Trạng thái hiện tại
 
-- Branch đã merge: chưa có. Wiring ở phần 6: chưa làm mục nào.
-- Build bản tích hợp: chưa có bản tích hợp để build.
+- Đã merge: `lt/taskband` (gồm `lt/core`) vào `main` qua PR #1; `lt/shell` vào `integrate` (`42667ce`).
+- Wiring ở phần 6: xong 6A phía code (A3 và A4 phải kiểm lại khi merge `lt/config`). Chưa mục nào được chạy trên Windows.
+- Bản tích hợp (`integrate`), chạy trên Linux: release build, clippy (0 warning) và build test cho `x86_64-pc-windows-gnu` đều đạt; `cargo test --locked --workspace`: 42 passed, 0 failed (36 của `glassbar`, 6 của `taskband`). Test phía Windows chỉ mới biên dịch, chưa chạy.
 - `lt/taskband` tách từ `lt/core`, nên đã chứa toàn bộ `lt/core`. Nó thêm crate `taskband/` (badge và progress, chưa nối vào app) và bản sửa để app chỉ tự khởi động khi người dùng bật.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật lại phần 2 và phần 6 của file này trong cùng commit.
 
 Thứ tự merge đề xuất, build và test sau mỗi bước. Các conflict ghi dưới đây lấy từ việc merge thử từng branch riêng vào `lt/taskband`; khi merge lần lượt có thể có thêm:
 
-1. `lt/taskband`: nền cho các phần còn lại (gồm cả `lt/core`).
-2. `lt/shell`, rồi làm ngay phần 6A. Conflict ở `main.rs`: giữ bản ngắn của core, thêm `keys` và `rescue` vào danh sách module thuần logic trong `lib.rs`. Sau đó thử kill, crash, sign-out và uninstall.
+1. `lt/taskband`: nền cho các phần còn lại (gồm cả `lt/core`). Xong, PR #1.
+2. `lt/shell` và phần 6A: xong trên `integrate`. Còn phải thử kill, crash, sign-out và uninstall trên Windows.
 3. `lt/config`, rồi `lt/tasks`: `lt/config` conflict ở `main.rs`, `store.rs` (bỏ `launchAtLogin`) và `Cargo.lock`; `lt/tasks` conflict ở `main.rs`. `lt/config` đổi thư mục dữ liệu, nên phải mang theo `taskbar.txt` đang có.
 4. `lt/render`: conflict ở `Cargo.toml` (giữ cả `look` và `taskband` trong `members`) và `Cargo.lock`. Để `wallpaper` làm glass mode mặc định cho tới khi sửa xong C5 đến C8.
 5. `lt/dock`: conflict ở `main.rs`, nhưng cần nối nhiều nhất (phần 6B).
@@ -30,13 +31,13 @@ Mỗi phần nằm trên một branch riêng, đều tách từ `b48ae25`, trừ
 
 | Branch | HEAD | Nội dung | Merge? |
 | --- | --- | --- | --- |
-| `lt/core` | `1dc0abc` | Tách `main.rs` thành library (`lib.rs`, `host.rs`), chia `ui.rs`, sửa crash, icon và manifest, đổi DPI | Chưa |
+| `lt/core` | `1dc0abc` | Tách `main.rs` thành library (`lib.rs`, `host.rs`), chia `ui.rs`, sửa crash, icon và manifest, đổi DPI | `main`, qua `lt/taskband` |
 | `lt/config` | `cdef7f0` | `config.toml`, pins, trạng thái mạng/âm lượng theo thông báo, ngôn ngữ nhập | Chưa |
 | `lt/tasks` | `010c094` | Nhóm cửa sổ với ID ổn định, tray trên thread riêng, jump list (file gần đây) | Chưa |
-| `lt/shell` | `e680091` | Giấu/trả taskbar gốc, guard, phím nóng, cài/gỡ | Chưa |
+| `lt/shell` | `e680091` | Giấu/trả taskbar gốc, guard, phím nóng, cài/gỡ | `integrate`, `42667ce` |
 | `lt/render` | `a24485d` | Kính Meniscus, crate `look/`, live capture, khôi phục khi mất GPU | Chưa |
 | `lt/dock` | `150c5c3` | Layout, overflow, UI Automation, gom màu vào `view::paint` | Chưa |
-| `lt/taskband` | `350c1ab` | `lt/core`, crate `taskband/`, autostart mặc định tắt | Chưa |
+| `lt/taskband` | `350c1ab` | `lt/core`, crate `taskband/`, autostart mặc định tắt | `main`, PR #1 |
 
 Có sẵn trên `main`: `tools/harness/` (công cụ test) và `docs/prototype/` (bản mẫu giao diện chạy trong trình duyệt).
 
@@ -73,6 +74,7 @@ Luồng chính: UI thread giữ `App` và message loop. Các thread phụ (keybo
 | `main.rs`, `lib.rs` | Khởi động; danh sách module: thuần logic trước, `#[cfg(windows)]` sau | core |
 | `host.rs` | Cửa sổ, `wndproc`, `handle`, timer, app bar, các chế độ chạy | core |
 | `logic.rs` | Quyết định không dính Win32 | core |
+| `messages.rs` | Mọi message ID tính từ `WM_APP`, có test không trùng | integrate |
 | `ui.rs`, `ui/dock.rs`, `ui/popup.rs`, `ui/launcher.rs` | `App`, nút, preview, menu, launcher | core |
 | `config.rs`, `store.rs`, `pins.rs` | Đọc/ghi `config.toml`, import `glassbar.json` một lần | config |
 | `status.rs`, `controls.rs` | Mạng, âm lượng, pin, đồng hồ, ngôn ngữ nhập; Wi-Fi, độ sáng | config |
@@ -106,7 +108,7 @@ Quy tắc phải giữ:
 
 | Cách build | Trạng thái |
 | --- | --- |
-| GNU, cross-build từ Linux bằng `cargo-zigbuild` | Đã chứng minh với từng phần (bảng ở phần 2); bản tích hợp: chưa có |
+| GNU, cross-build từ Linux bằng `cargo-zigbuild` | Đã chứng minh với từng phần và với `integrate` (phần 2) |
 | GNU, ngay trên Windows | Chưa thử. Glassbar gốc dùng cách này |
 | MSVC, ngay trên Windows | Chưa thử với code này |
 
@@ -197,15 +199,14 @@ Khi xong mục nào, ghi "xong" ngay tại mục đó, kèm commit. Tên hàm l�
 
 ### A. An toàn, làm trước lần chạy thật đầu tiên
 
-- **A1. Chỉ một guard.** `host.rs` `run`: bỏ đoạn tự spawn guard và `static GUARD`; dùng `hidden = taskbar::hide(&data)`. Nếu không, có hai guard chạy cùng lúc.
-- **A2. Sign-out.** `host.rs` `handle`: tách `WM_ENDSESSION` khỏi `WM_CLOSE`, gọi `taskbar::end_session(&app.data, w.0, l.0, install::autostart())`. `Stay`: trả về ngay, không thoát; `KeepHidden`: đặt `KEEP_TASKBAR`; `Restore`: đã trả taskbar. Nếu thiếu, auto-hide có thể bị bật mãi. Gọi hàm này trong `wndproc`, trước `handle`, chỉ cho cửa sổ chính và ngoài QA: khi menu đang giữ `App`, `handle` bị bỏ qua và taskbar sẽ không được trả lại.
-- **A3. Một thư mục dữ liệu.** App, guard, `--restore` và uninstall phải cùng dùng `store::data_dir()`.
-- **A4. Autostart.** `lt/taskband` đã làm phần lớn mục này; kiểm lại sau khi merge `lt/shell` và `lt/config`. Một nguồn duy nhất là `install::autostart()` (Run key). Bỏ đồng bộ `launchAtLogin` khi khởi động ở `host.rs` `run`; sửa hàng tương ứng ở `panels.rs` và `ui/popup.rs`; gọi `install(VERSION, install::autostart())`. `config.toml` còn khóa `start_with_windows`: bỏ hoặc nối.
-- **A5. Trùng message ID**, tính từ `WM_APP`. Gom vào một chỗ và thêm test kiểm tra không trùng:
-  - +32: `pad::WM_PAD` và `store::WM_CONFIG`
-  - +33: `host::WM_DPI` và `status::WM_STATUS`
-  - +43: `winkey::WM_DOCKFOCUS` và `uia::WM_UIA`
-- **A6. Lỗi khi gỡ.** `host::main`, nhánh `--uninstall`: hiện nội dung `Failure::Error(e)`.
+Xong phía code, chưa mục nào được chạy trên Windows.
+
+- **A1. Chỉ một guard.** Xong (`84c87a5`). Chỉ `taskbar::hide` (qua `start_guard`) khởi động guard; `host.rs` không còn `GUARD` riêng. Guard phụ chỉ có khi nhấn phím khẩn cấp hoặc khi `taskbar::restore` chưa trả xong; mutex giữ cho hai guard không chạy đè nhau.
+- **A2. Sign-out.** Xong (`84c87a5`). `host.rs` `wndproc` xử lý `WM_ENDSESSION` và `WM_CLOSE` của cửa sổ chính trước `handle`, không cần `App`, và gọi `taskbar::end_session` với `store::data_dir()`. Trước đó, `WM_CLOSE` đến lúc `App` đang bận làm cửa sổ chính bị hủy mà app vẫn chạy, taskbar vẫn ẩn.
+- **A3. Một thư mục dữ liệu.** Đã đúng sau khi merge: app, guard, `--restore`, uninstall, phím khẩn cấp và sign-out đều dùng `store::data_dir()`. Khi merge `lt/config` (đổi thư mục), kiểm lại và mang theo `taskbar.txt`.
+- **A4. Autostart.** Xong sau `lt/taskband` và `42667ce`: nguồn duy nhất là `install::autostart()` (Run key), mặc định tắt; không còn `launchAtLogin` trong `app/`. Khi merge `lt/config`: bỏ hoặc nối khóa `start_with_windows`.
+- **A5. Trùng message ID.** Xong (`777ba41`). Mọi ID ở `messages.rs`, kèm test. Đã giữ chỗ: `WM_BEHIND` +2, `WM_CONFIG` +34, `WM_STATUS` +35, `WM_JUMPLIST` +36, `WM_TASKBAND` +37, `WM_UIA` +44. Khi merge, xóa hằng của branch và dùng `crate::messages`. Không dùng +60 đến +71: đó là message QA, bị bỏ qua khi chạy thật.
+- **A6. Lỗi khi gỡ.** Xong (`777ba41`): `--uninstall` hiện nội dung `Failure::Error(e)`, trừ khi có `--quiet`.
 
 ### B. Nối `lt/dock`
 
@@ -273,7 +274,8 @@ Mức thấp:
 
 ## 7. Lỗi và rủi ro đã biết
 
-- Mọi mục còn mở ở phần 6, nhất là A5 (ba cặp ID trùng nhau).
+- Mọi mục còn mở ở phần 6.
+- Sign-out khi autostart tắt: nếu Explorer đã đóng trước khi app nhận `WM_ENDSESSION`, app không trả được auto-hide, và guard cũng bị Windows kết thúc. `taskbar.txt` còn đó, nên `--restore` ở lần đăng nhập sau sẽ trả lại.
 - Glassbar gốc tự thoát trong 20 giây trên Wine. Nếu Windows cũng vậy, xem `%TEMP%\glassbar.log` trước.
 - `taskkill /IM` giết cả app và guard, taskbar không tự trở lại. Đề xuất chưa làm: guard dùng tên exe khác.
 - `ui/popup.rs` gọi `taskmgr.exe` bằng tên trần; nên dùng đường dẫn tuyệt đối trong System32.
