@@ -126,8 +126,8 @@ cargo clippy --locked --workspace --all-targets
 
 Khóa trong `config.toml` (mẫu và giá trị mặc định ở `app/src/config.rs`, `TEMPLATE`):
 
-- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`.
-- Đọc và kiểm tra được nhưng chưa có tác dụng: `edge`, `windows_on`, `combine`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all` (D7).
+- Đã nối: `monitors`, `autohide`, `over_full_screen`, `taskbar_labels`, `glass_panels`, `own_launcher`, `web_search`, `clock_format`, `glass.mode` (mặc định `wallpaper`), `glass.max_fps`, `glass.on_battery`, `preview.delay_ms`.
+- Đọc và kiểm tra được nhưng chưa có tác dụng: `edge`, `windows_on`, `combine`, `size`, `docked`, `theme`, `tray.show_all` (D7).
 
 Cross-build từ Linux: `cargo zigbuild --locked --release --target x86_64-pc-windows-gnu`.
 
@@ -187,7 +187,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **C4 (còn phần dọn).** Màu đã lấy từ `liquid::style()` (`26b499c`). Còn: `view::TINT` (và tham số không đọc của `glass::make_glass`), `view::glass_surface`, `view::step_weight`, `gfx::Look`, `gfx::Warp` (`draw_glass` không đọc hai tham số này). Theme sáng và high contrast chưa từng được nhìn thấy.
 - **Render bước 5.** Nối `liquid::picture` và phần bóng.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
-- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `preview.delay_ms`, `tray.show_all`.
+- **D7.** Nối hoặc bỏ: `windows_on`, `combine` (hiện mọi dock dùng chung `Show::All`, `Combine::Always` trong `ui/dock.rs`), `edge`, `size`, `docked`, `theme`, `tray.show_all`.
 - **Live glass lỗi** chỉ được thử mở lại sau 60 giây (`host.rs`, `behind_tried`).
 - **`Taskband::install` lỗi** chỉ được ghi log, không thử lại: phiên đó không có badge và progress.
 
@@ -210,6 +210,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Tray theo danh tính** (`TrayId` trong `traydata.rs`: GUID, hoặc cửa sổ và số của icon): click, hover, bàn phím và UI Automation không còn dùng số thứ tự. Menu của dock mở `taskmgr.exe` bằng đường dẫn tuyệt đối trong System32. Chưa kiểm trên Windows. Commit `1f531c9`.
 - **`qa/qa.ps1`, `qa/desktop.ps1`** đọc `config.toml` và kiểm tra theo hành vi hiện tại: chỉ parse, chưa chạy. Commit `891c987`.
 - **Công cụ của launcher mở bằng đường dẫn đầy đủ** (`platform::tool_path`, gắn khi dựng danh sách kết quả nên cả "Run as administrator" cũng dùng; công cụ không có trên máy thì không hiện): xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
+- **`preview.delay_ms`** (thời gian trỏ vào nút trước khi preview hiện): đã nối, xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 109 passed, 1 ignored (app) + 27 + 6 passed.
 
 ### E. Sau khi chạy ổn
 

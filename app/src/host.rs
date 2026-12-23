@@ -1510,7 +1510,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                         if !app.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky()) {
                             app.hide_popup();
                         }
-                        set_timer(app.main, T_HOVER, 400);
+                        set_timer(app.main, T_HOVER, app.store.config().preview_delay_ms);
                     }
                     None => kill_timer(app.main, T_HOVER),
                 }
