@@ -65,7 +65,7 @@ Wine không kiểm được: tray (`Shell_NotifyIcon` dùng layout riêng), shel
 
 ## 3. Kiến trúc
 
-Một file exe, nhiều chế độ: dock, `--guard <pid>`, `--restore`, `--uninstall [--quiet]`, `--signin`, `--scan <cache>`, `--qa`, `--standin <name>`. Tên file có chữ "setup" thì tự cài đặt khi chạy. `--log` ghi vào `%TEMP%\glassbar.log`.
+Một file exe, nhiều chế độ: dock, `--guard <pid>`, `--recover`, `--restore`, `--uninstall [--quiet]`, `--signin`, `--scan <cache>`, `--qa`, `--standin <name>`. Tên file có chữ "setup" thì tự cài đặt khi chạy. `--log` ghi vào `%TEMP%\glassbar.log`.
 
 Luồng chính: UI thread giữ `App` và message loop. Các thread phụ (keyboard hook, tray, icon, media, status, screen capture) chỉ `post` message về UI thread. Chỉ vẽ khi có thay đổi (`dirty`, `WM_DRAW`).
 
@@ -143,6 +143,7 @@ cargo clippy --locked --workspace --all-targets
 
 - Trên Windows, `cargo test` chạy thêm nhiều test mà Linux bỏ qua. Lần chạy đầu có thể lộ lỗi mới.
 - App hoặc guard còn chạy sẽ khóa `glassbar.exe`, khiến link thất bại. Thoát app trước khi build lại.
+- Khi taskbar đang ẩn, value RunOnce trỏ tới đúng file exe đang chạy. Sau khi mất điện hoặc bị kill, đừng xóa hay chuyển file đó (kể cả `cargo clean`) trước khi taskbar trở lại.
 - `qa\*.ps1` kế thừa từ Glassbar, còn đọc `glassbar.json` và kiểm tra sign-in task đã bỏ. Phải sửa trước khi tin kết quả.
 - `QA.md`, `PRODUCT.md`, `CLAUDE.md`, `docs/screenshots/` và `docs/demo.webp`, nếu còn trong repo, là của Glassbar gốc. Số liệu và ảnh trong đó không áp dụng cho phiên bản này.
 
@@ -191,7 +192,8 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
    - Bản tự build: `.\target\release\glassbar.exe --restore`, tại thư mục repo. Với `--target` hoặc `CARGO_TARGET_DIR` thì đường dẫn khác.
    - Lệnh không in gì. Nếu thành công, `%APPDATA%\liquid-taskbar\taskbar.txt` biến mất.
 5. **Khởi động lại Explorer**: Task Manager > Windows Explorer > Restart. Thoát app trước, nếu không app sẽ giấu taskbar lại. Cách này không xóa auto-hide.
-6. **Tắt auto-hide**: Settings (Win+I) > Personalization > Taskbar > Taskbar behaviors > bỏ chọn "Automatically hide the taskbar".
+6. **Đăng nhập lại**: value RunOnce chạy `--recover` một lần, trả taskbar nếu Glassbar không chạy.
+7. **Tắt auto-hide**: Settings (Win+I) > Personalization > Taskbar > Taskbar behaviors > bỏ chọn "Automatically hide the taskbar".
 
 ## 6. Việc còn lại, theo thứ tự
 
@@ -203,10 +205,15 @@ Xong phía code, chưa mục nào được chạy trên Windows.
 
 - **A1. Chỉ một guard.** Xong (`84c87a5`). Chỉ `taskbar::hide` (qua `start_guard`) khởi động guard; `host.rs` không còn `GUARD` riêng. Guard phụ chỉ có khi nhấn phím khẩn cấp hoặc khi `taskbar::restore` chưa trả xong; mutex giữ cho hai guard không chạy đè nhau.
 - **A2. Sign-out.** Xong (`84c87a5`). `host.rs` `wndproc` xử lý `WM_ENDSESSION` và `WM_CLOSE` của cửa sổ chính trước `handle`, không cần `App`, và gọi `taskbar::end_session` với `store::data_dir()`. Trước đó, `WM_CLOSE` đến lúc `App` đang bận làm cửa sổ chính bị hủy mà app vẫn chạy, taskbar vẫn ẩn.
+  Từ `d171b27`: khi `wParam` là TRUE, app luôn trả taskbar rồi thoát, kể cả khi autostart bật: app khác vẫn có thể chặn việc tắt máy sau đó, và phiên làm việc tiếp tục mà không có app lẫn guard. Đường "giữ taskbar ẩn khi đăng xuất" (`KEEP_TASKBAR`, `stop_guard`) đã bỏ. Đổi lại, taskbar gốc có thể chớp lên khi đăng nhập.
 - **A3. Một thư mục dữ liệu.** Đã đúng sau khi merge: app, guard, `--restore`, uninstall, phím khẩn cấp và sign-out đều dùng `store::data_dir()`. Khi merge `lt/config` (đổi thư mục), kiểm lại và mang theo `taskbar.txt`.
 - **A4. Autostart.** Xong sau `lt/taskband` và `42667ce`: nguồn duy nhất là `install::autostart()` (Run key), mặc định tắt; không còn `launchAtLogin` trong `app/`. Khi merge `lt/config`: bỏ hoặc nối khóa `start_with_windows`.
 - **A5. Trùng message ID.** Xong (`777ba41`). Mọi ID ở `messages.rs`, kèm test. Đã giữ chỗ: `WM_BEHIND` +2, `WM_CONFIG` +34, `WM_STATUS` +35, `WM_JUMPLIST` +36, `WM_TASKBAND` +37, `WM_UIA` +44. Khi merge, xóa hằng của branch và dùng `crate::messages`. Không dùng +60 đến +71: đó là message QA, bị bỏ qua khi chạy thật.
 - **A6. Lỗi khi gỡ.** Xong (`777ba41`): `--uninstall` hiện nội dung `Failure::Error(e)`, trừ khi có `--quiet`.
+- **A7. Mất điện, bugcheck, app và guard cùng bị giết.** Xong (`1cab159`). Ngay trước khi giấu taskbar, `rescue::hide` ghi value `Glassbar` vào `HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce`, chạy exe hiện tại với `--recover`; `rescue::restore` xóa value khi đã thấy taskbar trở lại, uninstall cũng xóa. QA không ghi.
+  - `--recover` (`taskbar::recover`): không có `taskbar.txt` thì thoát. Có thì chờ taskbar của Explorer tối đa 120 giây rồi dùng lại vòng lặp của guard; vòng này không làm gì nếu Glassbar đang chạy.
+  - Windows xóa value trước khi chạy lệnh, nên mỗi lần giấu phải ghi lại. Nếu Glassbar tự khởi động đã giấu taskbar trước, `--recover` chờ 30 giây rồi ghi lại value.
+  - Ghi value lỗi (hoặc lệnh dài từ 260 ký tự) chỉ được ghi vào log, app vẫn chạy. Không đường khôi phục nào khác dựa vào value này.
 
 ### B. Nối `lt/dock`
 
@@ -275,9 +282,12 @@ Mức thấp:
 ## 7. Lỗi và rủi ro đã biết
 
 - Mọi mục còn mở ở phần 6.
-- Sign-out khi autostart tắt: nếu Explorer đã đóng trước khi app nhận `WM_ENDSESSION`, app không trả được auto-hide, và guard cũng bị Windows kết thúc. `taskbar.txt` còn đó, nên `--restore` ở lần đăng nhập sau sẽ trả lại.
+- Sign-out: nếu Explorer đã đóng trước khi app nhận `WM_ENDSESSION`, app không trả được auto-hide, và guard cũng bị Windows kết thúc. `taskbar.txt` còn đó, nên `--recover` (hoặc `--restore` chạy tay) ở lần đăng nhập sau sẽ trả lại.
+- `--recover` không chạy nếu file exe đã bị xóa hay chuyển chỗ, nếu policy tắt RunOnce, hoặc trong Safe Mode (value được giữ cho lần đăng nhập thường sau đó). Khi đó dùng `--restore`.
+- Tài liệu Microsoft khuyên không liên tục tạo lại value RunOnce. App ghi một lần mỗi lần giấu taskbar (khởi động, Explorer restart), không theo timer.
+- Nếu thư mục dữ liệu bị xóa khi taskbar đang ẩn, thiết lập auto-hide gốc bị mất: taskbar hiện lại nhưng vẫn auto-hide.
 - Glassbar gốc tự thoát trong 20 giây trên Wine. Nếu Windows cũng vậy, xem `%TEMP%\glassbar.log` trước.
-- `taskkill /IM` giết cả app và guard, taskbar không tự trở lại. Đề xuất chưa làm: guard dùng tên exe khác.
+- `taskkill /IM` giết cả app và guard, taskbar không tự trở lại cho đến lần đăng nhập sau (`--recover`). Đề xuất chưa làm: guard dùng tên exe khác.
 - `ui/popup.rs` gọi `taskmgr.exe` bằng tên trần; nên dùng đường dẫn tuyệt đối trong System32.
 - Với `--log`, tooltip của tray và giá trị đã copy được ghi vào log. Xem lại log trước khi chia sẻ.
 - Preview rộng hơn màn hình cần `popup_size` của `lt/dock` để thu nhỏ hoặc cuộn.
@@ -290,6 +300,9 @@ Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI.
 
 1. [ ] Taskbar gốc trở lại sau: Ctrl+Alt+Shift+R, Quit, End task, crash, `--restore`, uninstall.
 2. [ ] Sign-out rồi sign-in, autostart bật và tắt; restart Explorer khi app đang chạy.
+   - [ ] Mất điện: tắt cứng máy ảo khi taskbar đang ẩn, rồi đăng nhập, autostart tắt và bật. Tắt: taskbar trở lại với thiết lập gốc, `taskbar.txt` và value RunOnce biến mất. Bật: dock chạy, sau khoảng một phút value RunOnce có mặt, `taskbar.txt` vẫn giữ thiết lập gốc; Quit thì taskbar trở lại đúng.
+   - [ ] Hủy tắt máy: mở Notepad có nội dung chưa lưu hoặc app khác chặn tắt máy, chọn Shut down rồi Cancel, autostart bật. Nếu Glassbar đã thoát thì taskbar gốc phải có mặt; nếu chưa thì dock vẫn chạy bình thường.
+   - [ ] `taskkill /F /IM glassbar.exe`, sign-out, sign-in: taskbar trở lại.
 3. [ ] App sống quá 60 giây và dock hiện ra.
 4. [ ] Live mode, desktop đứng yên: số frame không tăng, CPU gần 0.
 5. [ ] Dock, launcher, pop-up không xuất hiện trong chính lớp kính của mình.
