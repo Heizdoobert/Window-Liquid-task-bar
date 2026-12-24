@@ -19,3 +19,24 @@
 #liquidDockMini:hover {
     background-color: rgba(255, 255, 255, 0.18);
 }
+
+.liquid-dock-app {
+    border-radius: 10px;
+    padding: 4px 5px;
+}
+
+.liquid-dock-app:hover,
+.liquid-dock-app:focus {
+    background-color: rgba(255, 255, 255, 0.12);
+}
+
+.liquid-dock-app.focused {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+.liquid-dock-dot {
+    width: 12px;
+    height: 3px;
+    border-radius: 2px;
+    background-color: #f2c14e;
+}

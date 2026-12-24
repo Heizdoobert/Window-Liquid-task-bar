@@ -172,13 +172,18 @@ containers with a headless GNOME Shell 50 (Ubuntu 26.04), never on a real deskto
 
 ### Dock extension
 
-A strip at the bottom of the primary screen with pixel art at both ends, what is playing (the wheel
-over it changes that app's volume) and a **Mini player** button. It needs GNOME Shell 50. It has no
-app list and no settings, and the Ubuntu Dock stays as it is.
+A strip at the bottom of the primary screen with pixel art at both ends, your pinned and running
+apps, what is playing (the wheel over it changes that app's volume) and a **Mini player** button. It
+needs GNOME Shell 50 and has no settings.
+
+Click an app to start it, switch to it, minimize it, or go through its windows. Middle-click or
+Ctrl+click opens another window. Right-click has its windows, **Pin to Dash** and **Quit**.
 
 1. Copy the folder `linux/liquid-dock@heizdoobert` to `~/.local/share/gnome-shell/extensions/`.
 2. Log out and in.
 3. Run `gnome-extensions enable liquid-dock@heizdoobert`.
+4. A Ubuntu Dock at the bottom covers the strip. Turn it off with
+   `gnome-extensions disable ubuntu-dock@ubuntu.com`; the same command with `enable` brings it back.
 
 The art in `art.js` comes from `look/src/decor.rs`. After changing it, run
 `python3 linux/tools/gen-art.py`.

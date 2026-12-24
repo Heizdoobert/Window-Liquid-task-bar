@@ -246,12 +246,14 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 ## 6b. Linux (GNOME Shell 50)
 
-Gồm extension `linux/liquid-dock@heizdoobert` (dải ở đáy màn hình chính: tranh pixel, chip "đang phát" có con lăn chỉnh âm lượng, nút Mini player; không có danh sách app hay cài đặt, Ubuntu Dock giữ nguyên) và `liquid-mini` chạy trên Linux (WebKitGTK). Cách cài: README, mục Linux. CI có thêm job `linux` (`ubuntu-24.04`) chỉ build, clippy `-D warnings` và test `-p liquid-mini`.
+Gồm extension `linux/liquid-dock@heizdoobert` (dải ở đáy màn hình chính: tranh pixel, chip "đang phát" có con lăn chỉnh âm lượng, nút Mini player, và nút app đã ghim cùng app đang chạy trong `apps.js`; không có cài đặt) và `liquid-mini` chạy trên Linux (WebKitGTK). Cách cài: README, mục Linux. CI có thêm job `linux` (`ubuntu-24.04`) chỉ build, clippy `-D warnings` và test `-p liquid-mini`.
 
 ### Đã kiểm, chỉ trong container (2026-12-24)
 
 - **Ubuntu 26.04 và 24.04**: build `--locked --release`, clippy `-D warnings`, test `-p liquid-mini` đều exit 0 (12 passed). Job `linux` trên GitHub **chưa chạy lần nào**.
 - **`linux/test/check_ext.py`** (GNOME Shell 50.1 headless, player MPRIS giả, stream `pacat`): 45/45 PASS.
+- **`linux/test/check_apps.py`** (2026-12-24, GNOME Shell 50.1 headless trên Ubuntu 26.04, `RUNG=2`, thư mục HOME và bus riêng): 15/15 PASS. Kiểm nút app: mở, chuyển, thu nhỏ, đi qua các cửa sổ, chuột giữa, menu, ghim, tắt rồi bật extension. `check_ext.py` chưa chạy lại sau thay đổi này.
+- **Trên desktop thật**: extension chạy được trên một máy Ubuntu 26.04, nhưng Ubuntu Dock ở đáy che mất dải, nên phải tắt Ubuntu Dock. Chưa có menu tràn: khoảng 25 nút là chạm tranh pixel trên màn hình 1920 px. Chưa có tên app khi rê chuột.
 - **Đầu cuối với `liquid-mini` thật** (cùng GNOME Shell, PulseAudio null sink, `--qa` qua một script bọc tên `liquid-mini`, file `linux/liquid-mini.desktop` nguyên bản): 23/23 PASS. Nút trên dock mở app; đóng cửa sổ thì tiến trình vẫn chạy; chip hiện; mỗi nấc con lăn đổi đúng stream của nó 2 đơn vị, stream khác và loa giữ nguyên; bấm chip thì tạm dừng và phát tiếp. Script kiểm đầu cuối không nằm trong repo.
 - **Tên thấy được ở trang `--qa`**: MPRIS `org.mpris.MediaPlayer2.org.webkit.app-<hash>.Sandboxed.instance-N`, Identity `YouTube Music`, DesktopEntry rỗng; stream `application.name` = `YouTube Music`, không có `application.id`, tiến trình `WebKitWebProcess` là con của `liquid-mini`. Cách khớp tên hiện tại dùng được.
 - **Tên MPRIS và chip, ở trang `--qa`**: trong GNOME Wayland headless này, đóng cửa sổ rồi chờ 25 s (chưa đụng vào trang) thì **không** có tên MPRIS nào và chip không hiện. Tên xuất hiện sau khi bấm tạm dừng rồi phát trên trang, nên lượt kiểm đầu cuối phải làm thêm việc đó. Chưa rõ nguyên nhân (cần cú bấm của người dùng hay chỉ cần đổi trạng thái phát). Một lượt thử trước trên X11 đã thấy tên mà không bấm gì.

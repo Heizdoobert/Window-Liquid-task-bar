@@ -7,6 +7,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
 
+import {AppButtons} from './apps.js';
 import {LEFT, RIGHT, PALETTE} from './art.js';
 
 // Logical pixels; multiplied by the theme's scale factor.
@@ -55,6 +56,8 @@ export default class LiquidDockExtension extends Extension {
             x_align: Clutter.ActorAlign.CENTER,
             y_align: Clutter.ActorAlign.CENTER,
         });
+        this._appButtons = new AppButtons();
+        middle.add_child(this._appButtons.actor);
         middle.add_child(this._chip);
         middle.add_child(this._mini);
         this._strip.add_child(middle);
@@ -80,10 +83,11 @@ export default class LiquidDockExtension extends Extension {
         this._players.forEach(player => player.disconnectObject(this));
         Main.layoutManager.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
+        this._appButtons.destroy();
         Main.layoutManager.removeChrome(this._strip);
         this._strip.destroy();
 
-        this._strip = this._arts = this._chip = this._label = this._mini = null;
+        this._strip = this._appButtons = this._arts = this._chip = this._label = this._mini = null;
         this._source = this._mixer = this._apps = this._players = this._player = null;
     }
 
