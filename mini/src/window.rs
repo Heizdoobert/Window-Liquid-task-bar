@@ -4,9 +4,13 @@ use std::error::Error;
 use std::io::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
+#[cfg(target_os = "linux")]
+use std::sync::mpsc::SyncSender;
 
 use liquid_mini::policy::{self, Decision};
 use liquid_mini::place;
+#[cfg(target_os = "linux")]
+use liquid_mini::search::Request;
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
@@ -24,6 +28,9 @@ enum Signal {
     Quit,
     /// An allowed page asked for a window of its own: it goes in the one there is.
     Load(String),
+    /// `--search` or `--play`.
+    #[cfg(target_os = "linux")]
+    Page(Request, SyncSender<platform::Answer>),
 }
 
 /// Lines of a QA run, for the script that checks it.
@@ -94,6 +101,10 @@ fn show(window: &Window) {
 }
 
 pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    let background = matches!(ask, Ask::Background);
+    #[cfg(not(target_os = "linux"))]
+    let background = false;
     let Some(instance) = platform::claim(qa, ask)? else { return Ok(()) };
 
     platform::prepare()?;
@@ -109,6 +120,10 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
             let _ = proxy.send_event(match ask {
                 Ask::Show => Signal::Show,
                 Ask::Quit => Signal::Quit,
+                #[cfg(target_os = "linux")]
+                Ask::Background => return,
+                #[cfg(target_os = "linux")]
+                Ask::Page(request, reply) => Signal::Page(request, reply),
             });
         });
     }
@@ -149,7 +164,9 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
         let log = log.clone();
         move |address| route(address, local.as_deref(), &log)
     })?;
-    show(&window);
+    if !background {
+        show(&window);
+    }
     log.line("started");
 
     {
@@ -205,6 +222,17 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
             Event::UserEvent(Signal::Load(address)) => {
                 if let Some(view) = &webview {
                     let _ = view.load_url(&address);
+                }
+            }
+            #[cfg(target_os = "linux")]
+            Event::UserEvent(Signal::Page(request, reply)) => {
+                if let Some(view) = &webview {
+                    // A QA run never goes to the real site.
+                    if qa {
+                        let _ = reply.send(Err("not in a QA run".into()));
+                    } else {
+                        platform::ask_page(view, request, reply);
+                    }
                 }
             }
             Event::UserEvent(Signal::Quit) => {

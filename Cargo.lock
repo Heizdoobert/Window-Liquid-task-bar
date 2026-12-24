@@ -1449,6 +1449,8 @@ name = "liquid-mini"
 version = "1.0.0"
 dependencies = [
  "gtk",
+ "javascriptcore-rs",
+ "libc",
  "serde_json",
  "tao",
  "tray-icon",
