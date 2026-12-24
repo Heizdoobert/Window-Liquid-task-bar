@@ -303,7 +303,7 @@ impl App {
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),
-            "docks": self.bars.iter().map(|b| json!({ "shown": b.shown > 0.0, "maxed": b.maxed })).collect::<Vec<_>>(),
+            "docks": self.bars.iter().map(|b| json!({ "shown": b.shown > 0.0 })).collect::<Vec<_>>(),
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },

@@ -162,7 +162,7 @@ impl App {
         self.keys_from = 0;
         self.pad = None;
         self.dirty_bars();
-        if self.any_hides() {
+        if self.hides() {
             crate::autohide_soon(self.main);
         }
     }

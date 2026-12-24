@@ -26,6 +26,7 @@ public static class QaWin {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+  [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
 }
 '@
@@ -539,15 +540,13 @@ Check 'B12 a right click on Start opens Windows'' quick link menu (Win+X)' (Logg
 Mark; Main-Post $M.Desktop
 Check 'B6 show desktop' (Logged 'action keys \[91, 68\]')
 
-# A maximized window in front: the always-shown dock steps aside, and comes back once it is not.
+# A maximized window in front: the always-shown dock stays up.
 [void][QaWin]::ShowWindow($notes, 3)
 Start-Sleep -Milliseconds 900
 $s = State
-Check-Focus 'B13 a maximized window in front hides the dock' ($s.docks[0].maxed -and -not $s.docks[0].shown) "$($s.docks | ConvertTo-Json -Compress)" (-not $s.docks[0].maxed -and (Front) -ne $notes)
+Check-Focus 'B13 a maximized window in front leaves the dock up' ([QaWin]::IsZoomed($notes) -and (Front) -eq $notes -and $s.docks[0].shown) "$($s.docks | ConvertTo-Json -Compress)" ([QaWin]::IsZoomed($notes) -and (Front) -ne $notes -and $s.docks[0].shown)
 [void][QaWin]::ShowWindow($notes, 9)
 Start-Sleep -Milliseconds 900
-$s = State
-Check 'B14 restored, the dock is back' (-not $s.docks[0].maxed -and $s.docks[0].shown) "$($s.docks | ConvertTo-Json -Compress)"
 
 # ---------------------------------------------------------------- launcher
 Mark; Main-Post $M.Win 0 0 600

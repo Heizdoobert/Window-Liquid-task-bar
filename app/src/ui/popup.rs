@@ -925,7 +925,7 @@ impl App {
         self.popup.kind = None;
         self.popup.hover = None;
         crate::view::drop_thumbnails(&mut self.popup);
-        if self.any_hides() {
+        if self.hides() {
             crate::autohide_soon(self.main);
         }
         // SAFETY: hides our own window.

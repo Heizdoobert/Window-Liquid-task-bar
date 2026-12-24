@@ -21,9 +21,8 @@ each screen. It does what the taskbar does, faster, and nothing else.
   volume and outputs, brightness, now playing, capture,
   Settings and power; the time, date and month. Everything deeper links to Windows Settings.
 - **Out of the way.** Hidden by default, like the taskbar's auto-hide: the pointer at the
-  bottom under the dock, or the Windows key, brings it up. Always show the dock keeps it up and its space free,
-  except for a maximized window in front: the dock steps aside for it (the bottom edge still
-  brings it out). A
+  bottom under the dock, or the Windows key, brings it up. Always show the dock keeps it up and its space free:
+  maximized windows end above it. A
   full-screen game or video puts it away; Windows' own invisible overlays do not. With Show
   over full-screen windows on, only games (and presentations) put it away: over a full-screen
   video or app it acts as anywhere else.

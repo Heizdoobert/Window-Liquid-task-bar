@@ -648,16 +648,10 @@ pub fn showing(setting: WindowsOn, bar: isize, bars: &[isize]) -> Show<'_> {
     }
 }
 
-/// What the hook on windows moving is needed for: (the window in front being maximized or
-/// restored, it going to another screen). `docks`: how many screens have one.
-pub fn move_watch(always_shown: bool, windows_on: WindowsOn, docks: usize) -> (bool, bool) {
-    (always_shown, windows_on == WindowsOn::SameMonitor && docks > 1)
-}
-
-/// Whether the window in front moving calls for a refresh. `watch`: from `move_watch`;
-/// `before` and `now`: whether it is maximized, and its screen.
-pub fn move_matters(watch: (bool, bool), before: (bool, isize), now: (bool, isize)) -> bool {
-    (watch.0 && before.0 != now.0) || (watch.1 && before.1 != now.1)
+/// Whether the hook on windows moving is needed: to see the window in front go to another screen.
+/// `docks`: how many screens have one.
+pub fn move_watch(windows_on: WindowsOn, docks: usize) -> bool {
+    windows_on == WindowsOn::SameMonitor && docks > 1
 }
 
 impl From<config::Edge> for Edge {
@@ -810,21 +804,10 @@ mod tests {
     #[test]
     fn moves_are_watched_only_while_needed() {
         use WindowsOn::{All, SameMonitor};
-        assert_eq!(move_watch(true, All, 2), (true, false));
-        assert_eq!(move_watch(false, All, 2), (false, false));
+        assert!(!move_watch(All, 2));
         // One dock lists every window: no screen to follow.
-        assert_eq!(move_watch(false, SameMonitor, 1), (false, false));
-        assert_eq!(move_watch(false, SameMonitor, 2), (false, true));
-        assert_eq!(move_watch(true, SameMonitor, 2), (true, true));
-    }
-
-    #[test]
-    fn only_a_watched_change_refreshes() {
-        assert!(move_matters((false, true), (false, 1), (false, 2)));
-        assert!(!move_matters((true, false), (false, 1), (false, 2)));
-        assert!(move_matters((true, false), (false, 1), (true, 1)));
-        assert!(!move_matters((false, true), (false, 1), (true, 1)));
-        assert!(!move_matters((true, true), (false, 1), (false, 1)));
+        assert!(!move_watch(SameMonitor, 1));
+        assert!(move_watch(SameMonitor, 2));
     }
 
     #[test]
