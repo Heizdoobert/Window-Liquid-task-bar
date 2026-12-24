@@ -178,7 +178,8 @@ def log_text():
 def state():
     return js(f'(() => {{ const w = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex); '
               f'{find}return [Main.uiGroup.get_n_children(), Main.layoutManager._trackedActors.length, '
-              '[w.x, w.y, w.width, w.height], !!find(Main.uiGroup, "liquidDock")]; })()')
+              '[w.x, w.y, w.width, w.height], !!find(Main.uiGroup, "liquidDock"), '
+              'Main.ctrlAltTabManager._items.length]; })()')
 
 
 def ext_state():
@@ -189,6 +190,321 @@ def toggle(on):
     js(f'Main.extensionManager.{"enable" if on else "disable"}Extension("{uuid}"); true')
     wait(lambda: ext_state() == (1 if on else 2))
     time.sleep(1.5)
+
+
+# A stand-in liquid-mini. It records its arguments; files in CONTROL say how it behaves.
+CONTROL = os.path.join(out, 'mini')
+STAND_IN = """#!/usr/bin/python3
+import json, os, sys, time
+control = %r
+args = sys.argv[1:]
+with open(os.path.join(control, 'calls'), 'a') as file:
+    file.write(json.dumps(args) + chr(10))
+running = os.path.join(control, 'running')
+if args == ['--background']:
+    if os.path.exists(running):
+        sys.exit(0)
+    if os.path.exists(os.path.join(control, 'broken')):
+        time.sleep(600)
+    time.sleep(1.5)
+    with open(running, 'w') as file:
+        file.write(str(os.getpid()))
+    time.sleep(600)
+elif len(args) == 2 and args[0] == '--play':
+    if os.path.exists(os.path.join(control, 'slowplay')):
+        time.sleep(600)
+    sys.exit(0 if os.path.exists(running) else 1)
+elif len(args) == 2 and args[0] == '--search':
+    if not os.path.exists(running):
+        sys.exit(1)
+    query = args[1]
+    song = lambda n, title: {'id': 'abcdefgh_-%%d' %% n, 'title': title, 'artist': 'Artist %%d' %% n}
+    if query == 'none':
+        print('[]')
+    elif query == 'fail':
+        sys.exit(2)
+    elif query == 'junk':
+        print('not json')
+    elif query == 'badid':
+        print(json.dumps([{'id': '--background', 'title': 'x', 'artist': 'y'}]))
+    elif query == 'nine':
+        print(json.dumps([song(n, 'x') for n in range(9)]))
+    elif query == 'huge':
+        print(json.dumps([song(1, 'x' * 200000)]))
+    elif query == 'hang':
+        time.sleep(600)
+    else:
+        if query == 'slow':
+            time.sleep(4)
+        print(json.dumps([song(1, query + ' first'), song(2, '<b>' + query + '</b> second')]))
+else:
+    sys.exit(64)
+""" % CONTROL
+
+
+def install_stand_in(folder):
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, 'liquid-mini')
+    with open(path, 'w') as file:
+        file.write(STAND_IN)
+    os.chmod(path, 0o755)
+    return path
+
+
+def mini_calls():
+    try:
+        with open(os.path.join(CONTROL, 'calls')) as file:
+            return [json.loads(line) for line in file]
+    except FileNotFoundError:
+        return []
+
+
+def new_calls(seen):
+    return mini_calls()[seen:]
+
+
+def alive():
+    try:
+        with open(os.path.join(CONTROL, 'running')) as file:
+            os.kill(int(file.read()), 0)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def stop_player():
+    path = os.path.join(CONTROL, 'running')
+    if alive():
+        with open(path) as file:
+            os.kill(int(file.read()), 9)
+    if os.path.exists(path):
+        os.remove(path)
+
+
+def press(*names):
+    for name in names:
+        keyval = f'imports.gi.Clutter.KEY_{name}'
+        for state in ('PRESSED', 'RELEASED'):
+            js(f'liquidKeyboard.notify_keyval(imports.gi.GLib.get_monotonic_time(), {keyval}, '
+               f'imports.gi.Clutter.KeyState.{state}); true')
+            time.sleep(0.05)
+    time.sleep(0.4)
+
+
+def query(text):
+    """Replaces the entry's text by typing, and presses Enter."""
+    actor('liquidDockSearchEntry', 'a.clutter_text.set_selection(0, -1) ?? true')
+    press(*('minus' if c == '-' else c for c in text), 'Return')
+
+
+def rows():
+    """The text of every row of the popup."""
+    return actor('liquidDockSearchResults', '(() => { const texts = x => x.text !== undefined ? [x.text] '
+                 ': x.get_children().flatMap(texts); return a.get_children().map(row => '
+                 'texts(row).filter(t => t)); })()')
+
+
+def opened():
+    return actor('liquidDockSearchEntry', 'a.mapped')
+
+
+def focused(name, inner=''):
+    return actor(name, f'a{inner}.has_key_focus()')
+
+
+def focus(name):
+    actor(name, 'a.grab_key_focus() ?? true')
+
+
+def found(word):
+    return [[f'{word} first', 'Artist 1'], [f'<b>{word}</b> second', 'Artist 2']]
+
+
+def screenshot(name, crop=None):
+    path = os.path.join(out, name)
+    ok, used = call('org.gnome.Shell.Screenshot', '/org/gnome/Shell/Screenshot',
+                    'org.gnome.Shell.Screenshot', 'Screenshot',
+                    GLib.Variant('(bbs)', (False, False, path)))
+    if crop:
+        GdkPixbuf.Pixbuf.new_from_file(used).new_subpixbuf(*crop).savev(path, 'png', [], [])
+
+
+def check_media():
+    shown = 'a.visible'
+    can = '[a.reactive, a.can_focus]'
+    icon = 'a.child.icon_name'
+    buttons = ('liquidDockPrevious', 'liquidDockPlay', 'liquidDockNext')
+    js('globalThis.liquidKeyboard = global.stage.context.get_backend().get_default_seat()'
+       '.create_virtual_device(imports.gi.Clutter.InputDeviceType.KEYBOARD_DEVICE); true')
+    os.makedirs(CONTROL, exist_ok=True)
+    local = install_stand_in(os.path.expanduser('~/.local/bin'))
+
+    point('no-player-no-transport', actor('liquidDockTransport', shown) is False
+          and actor('liquidDockSearch', shown) is True, 'three hidden, search shown')
+
+    alpha = Player('alpha', 'Alpha')
+    point('transport-shown', wait(lambda: actor('liquidDockTransport', shown)))
+    point('icon-playing', wait(lambda: actor('liquidDockPlay', icon) == 'media-playback-pause-symbolic'))
+    names = [actor(n, 'a.accessible_name') for n in (*buttons, 'liquidDockSearch')]
+    point('accessible-names', names == ['Previous track', 'Pause', 'Next track', 'Search songs'], str(names))
+    got = [actor(n, can) for n in buttons]
+    point('previous-next-insensitive', got == [[False, False], [True, True], [False, False]], str(got))
+    click('liquidDockNext')
+    click('liquidDockPrevious')
+    point('insensitive-does-nothing', alpha.calls() == [], str(alpha.calls()))
+    alpha.send('can CanGoNext 1')
+    alpha.send('can CanGoPrevious 1')
+    point('previous-next-sensitive', wait(lambda: all(actor(n, can) == [True, True] for n in buttons)))
+    for name in buttons:
+        click(name)
+    point('buttons-drive-the-player', alpha.calls() == ['Previous', 'PlayPause', 'Next'], str(alpha.calls()))
+    point('icon-paused', wait(lambda: actor('liquidDockPlay', icon) == 'media-playback-start-symbolic'
+                              and actor('liquidDockPlay', 'a.accessible_name') == 'Play'))
+    for name in buttons:
+        focus(name)
+        press('Return')
+    point('buttons-work-by-keyboard', alpha.calls()[3:] == ['Previous', 'PlayPause', 'Next'],
+          str(alpha.calls()))
+    alpha.send('pause')
+    beta = Player('beta', 'Beta')
+    wait(lambda: chip() == 'Song Beta - Artist Beta')
+    before = len(alpha.calls())
+    click('liquidDockPlay')
+    point('buttons-follow-the-chip', beta.calls() == ['PlayPause'] and len(alpha.calls()) == before,
+          f'alpha={alpha.calls()} beta={beta.calls()}')
+    beta.close()
+    alpha.send('can CanGoNext 0')
+    point('next-turns-insensitive-again', wait(lambda: actor('liquidDockNext', can) == [False, False]))
+    alpha.close()
+    point('transport-hidden-after-exit', wait(lambda: actor('liquidDockTransport', shown) is False))
+
+    # No player, no chip and no copy of liquid-mini running.
+    js('Main.overview.hide(); true')
+    wait(lambda: not js('Main.overview.visible'))
+    time.sleep(1)
+    click('liquidDockSearch')
+    point('popup-opens-with-focused-entry', opened() and focused('liquidDockSearchEntry', '.clutter_text'))
+    query('harvest')
+    point('searching-shown', rows() == [['Searching...']], str(rows()))
+    point('search-starts-a-copy', wait(lambda: rows() == found('harvest'), 30), str(rows()))
+    calls = mini_calls()
+    point('background-then-retry', calls[0] == ['--search', 'harvest'] and calls.count(['--background']) == 1
+          and calls[-1] == ['--search', 'harvest'], str(calls))
+    screenshot('search.png')
+    seen = len(mini_calls())
+    move(*actor('liquidDockSearchResults', '(() => { const r = a.get_child_at_index(1); '
+                'const [x, y] = r.get_transformed_position(); const [w, h] = r.get_transformed_size(); '
+                'return [x + w / 2, y + h / 2]; })()'))
+    for state_name in ('PRESSED', 'RELEASED'):
+        js('liquidPointer.notify_button(imports.gi.GLib.get_monotonic_time(), 1, '
+           f'imports.gi.Clutter.ButtonState.{state_name}); true')
+        time.sleep(0.2)
+    point('click-plays-and-closes', wait(lambda: new_calls(seen) == [['--play', 'abcdefgh_-2']])
+          and not opened(), str(new_calls(seen)))
+
+    move(100, 300)  # a row under the pointer would take the focus by hover
+    focus('liquidDockSearch')
+    press('Return')
+    point('keyboard-opens-empty', opened() and rows() == [] and focused('liquidDockSearchEntry', '.clutter_text')
+          and actor('liquidDockSearchEntry', 'a.text') == '', str(rows()))
+    seen = len(mini_calls())
+    query('-x')
+    point('leading-dash-is-the-query', wait(lambda: rows() == found('-x'))
+          and new_calls(seen) == [['--search', '-x']], str(new_calls(seen)))
+    press('Down')
+    seen = len(mini_calls())
+    press('Return')
+    point('enter-on-a-row-plays-and-closes', wait(lambda: new_calls(seen) == [['--play', 'abcdefgh_-1']])
+          and not opened(), str(new_calls(seen)))
+
+    click('liquidDockSearch')
+    query('none')
+    point('no-results-shown', wait(lambda: rows() == [['No results']]), str(rows()))
+    for word in ('fail', 'junk', 'badid', 'nine', 'huge'):
+        query(word)
+        point(f'failure-shown-{word}', wait(lambda: rows() == [['Search failed']], 25), str(rows()))
+    started = time.monotonic()
+    query('hang')
+    point('hung-search-ends', wait(lambda: rows() == [['Search failed']], 45),
+          f'{time.monotonic() - started:.0f} s, {rows()}')
+    hung = subprocess.run(['pgrep', '-af', 'liquid-mini --search'], capture_output=True, text=True).stdout
+    point('no-client-left', not hung, repr(hung))
+
+    seen = len(mini_calls())
+    query('slow')
+    query('fast')
+    time.sleep(5)
+    point('stale-search-ignored', rows() == found('fast'), f'{rows()} {new_calls(seen)}')
+    query('slow')
+    press('Escape')
+    point('escape-closes', not opened())
+    click('liquidDockSearch')
+    time.sleep(5)
+    point('closed-search-ignored', rows() == [], str(rows()))
+    point('player-survives-cancelling', alive())
+    press('Escape')
+
+    # disable() with the popup open and a search running.
+    click('liquidDockSearch')
+    query('slow')
+    toggle(False)
+    seen = len(mini_calls())
+    time.sleep(5)
+    point('disable-mid-search', actor('liquidDockSearchEntry', 'true') is None and not new_calls(seen)
+          and alive() and not js('Main.actionMode & imports.gi.Shell.ActionMode.POPUP'), str(new_calls(seen)))
+    toggle(True)
+
+    # disable() with a play request that does not return.
+    open(os.path.join(CONTROL, 'slowplay'), 'w').close()
+    click('liquidDockSearch')
+    query('held')
+    wait(lambda: rows() == found('held'))
+    press('Down')
+    press('Return')
+
+    def playing():
+        return subprocess.run(['pgrep', '-f', 'liquid-mini --play'], capture_output=True).returncode == 0
+
+    started = wait(playing)
+    toggle(False)
+    point('disable-ends-the-play', started and wait(lambda: not playing(), 3))  # RUN_MS is 12 s
+    toggle(True)
+    os.remove(os.path.join(CONTROL, 'slowplay'))
+
+    # No copy and one that never answers: the retries end. Then disable() between two retries.
+    stop_player()
+    open(os.path.join(CONTROL, 'broken'), 'w').close()
+    click('liquidDockSearch')
+    started = time.monotonic()
+    query('never')
+    point('retries-are-bounded', wait(lambda: rows() == [['Search failed']], 40),
+          f'{time.monotonic() - started:.0f} s')
+    query('again')
+    time.sleep(2)
+    toggle(False)
+    seen = len(mini_calls())
+    time.sleep(4)
+    point('disable-stops-retries', not new_calls(seen), str(new_calls(seen)))
+    toggle(True)
+    subprocess.run(['pkill', '-f', 'liquid-mini --background'])
+    os.remove(os.path.join(CONTROL, 'broken'))
+
+    # Without ~/.local/bin/liquid-mini the one in PATH is used.
+    os.remove(local)
+    click('liquidDockSearch')
+    query('lost')
+    point('not-installed-fails', wait(lambda: rows() == [['Search failed']]), str(rows()))
+    folder = os.path.join(CONTROL, 'bin')
+    install_stand_in(folder)
+    js(f'imports.gi.GLib.setenv("PATH", {json.dumps(folder)} + ":" + imports.gi.GLib.getenv("PATH"), true)')
+    query('path')
+    point('found-in-path', wait(lambda: rows() == found('path'), 30), str(rows()))
+    press('Escape')
+
+    every = mini_calls()
+    plain = [c for c in every if not c or c[0] not in ('--background', '--search', '--play')]
+    point('plain-liquid-mini-never-called', every and not plain, f'{len(every)} calls, {plain} without a command')
+    stop_player()
 
 
 if not wait(lambda: js('!Main.layoutManager._startingUp'), 90):
@@ -322,6 +638,8 @@ try:
     click('liquidDockMini')
     point('mini-button-launches', wait(lambda: os.path.exists(marker)), 'stand-in liquid-mini.desktop ran')
 
+    check_media()
+
     # Disable and enable again and again: the same state every time.
     enabled = state()
     toggle(False)
@@ -410,6 +728,7 @@ try:
           f'left {left[0]}, right {1280 - (right[0] + right[2])}')
     strip = actor('liquidDock', '[...a.get_transformed_position(), ...a.get_transformed_size()]')
     point('strip-full-width-bottom', strip == [0, 752, 1280, 48], f'{strip}, work area {state()[2]}')
+    screenshot('strip.png', (0, 752, 1280, 48))
 
     fullscreen = subprocess.Popen(
         [sys.executable, '-c',
@@ -437,8 +756,10 @@ time.sleep(1)
 text = log_text()
 bad = [line for line in text.splitlines() if re.search(r'JS ERROR|-CRITICAL \*\*', line)]
 mine = text.count(uuid)
-point('no-extension-js-error', text and not mine,
-      f'{uuid} named {mine} times in shell.log; {len(bad)} error or critical lines in all')
+disposed = text.count('already disposed')
+point('no-extension-js-error', text and not mine and not disposed,
+      f'{uuid} named {mine} times in shell.log, {disposed} uses of a disposed object; '
+      f'{len(bad)} error or critical lines in all')
 for line in bad:
     print('  log:', line)
 print(f'{sum(results)} of {len(results)} passed')

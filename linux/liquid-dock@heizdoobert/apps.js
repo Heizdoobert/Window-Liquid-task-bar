@@ -96,7 +96,12 @@ export class AppButtons {
         button.dot = dot;
         button.connect('clicked', (actor, which) => this._onClicked(button, which));
         button.connect('popup-menu', () => this._openMenu(button));
-        button.connect('destroy', () => button.menu?.destroy());
+        button.connect('destroy', () => {
+            // Laid out first: Clutter would else measure the menu after it is destroyed.
+            button.menu?.close();
+            button.menu?.actor.get_allocation_box();
+            button.menu?.destroy();
+        });
         return button;
     }
 

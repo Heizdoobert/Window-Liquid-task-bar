@@ -4,4 +4,5 @@
 pub mod place;
 pub mod policy;
 pub mod qa;
+pub mod search;
 pub mod xdg;
