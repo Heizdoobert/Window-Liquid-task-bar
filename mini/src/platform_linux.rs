@@ -26,6 +26,10 @@ use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as
 /// `liquid-mini.desktop`.
 const APP_ID: &str = "liquid-mini";
 
+/// How many queues to the graphics card CUDA sets up, 8 if not told. NVIDIA's video decoder runs
+/// on CUDA and one is enough for it; each of the others takes about 10 MB of memory.
+const CUDA_QUEUES: &str = "CUDA_DEVICE_MAX_CONNECTIONS";
+
 /// What another start asks of the running copy.
 #[derive(Clone, Copy)]
 pub enum Ask {
@@ -104,6 +108,10 @@ impl Instance {
 /// GTK, and the names the desktop knows the program by. Before the event loop, which would
 /// end the process if there were no display.
 pub fn prepare() -> Result<(), Box<dyn Error>> {
+    if std::env::var_os(CUDA_QUEUES).is_none() {
+        // SAFETY: no other thread runs yet. The web process gets it from here.
+        unsafe { std::env::set_var(CUDA_QUEUES, "1") };
+    }
     // Not a GApplication ID, which must have a dot: the program name is what Wayland and
     // X11 take as the application ID.
     gtk::glib::set_prgname(Some(APP_ID));
@@ -204,8 +212,9 @@ pub fn primary_screen() -> Option<(Rect, Rect)> {
 
 /// Opens a web address in the default browser. Only pass what `policy` calls `Browser`.
 pub fn open_in_browser(address: &str) {
-    // One argument and no shell.
-    match Command::new("xdg-open").arg(address).spawn() {
+    // One argument and no shell. The number of queues was meant for the web view alone.
+    let mut browser = Command::new("xdg-open");
+    match browser.arg(address).env_remove(CUDA_QUEUES).spawn() {
         Ok(mut child) => {
             std::thread::spawn(move || child.wait());
         }
