@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """A made-up MPRIS player. Usage: fake_mpris.py NAME IDENTITY DESKTOP_ENTRY TITLE ARTIST
 
-Reads "play", "pause", "title X" and "quit" lines on stdin; prints each method it is asked to run.
+Reads "play", "pause", "title X", "can PROPERTY 0|1" and "quit" lines on stdin; prints each method
+it is asked to run.
 """
 import sys
 
@@ -29,6 +30,7 @@ XML = """<node>
 PATH = '/org/mpris/MediaPlayer2'
 PLAYER = 'org.mpris.MediaPlayer2.Player'
 status = 'Paused'
+can = {'CanPlay': True, 'CanGoNext': False, 'CanGoPrevious': False}
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
 loop = GLib.MainLoop()
 
@@ -42,9 +44,7 @@ def get(_bus, _sender, _path, _iface, prop):
         'Metadata': GLib.Variant('a{sv}', {
             'xesam:title': GLib.Variant('s', title),
             'xesam:artist': GLib.Variant('as', [artist])}),
-        'CanPlay': GLib.Variant('b', True),
-        'CanGoNext': GLib.Variant('b', False),
-        'CanGoPrevious': GLib.Variant('b', False),
+        **{key: GLib.Variant('b', value) for key, value in can.items()},
     }
     return values[prop]
 
@@ -65,6 +65,13 @@ def set_title(value):
                     GLib.Variant('(sa{sv}as)', (PLAYER, changed, [])))
 
 
+def set_can(prop, value):
+    can[prop] = value == '1'
+    changed = {prop: GLib.Variant('b', can[prop])}
+    bus.emit_signal(None, PATH, 'org.freedesktop.DBus.Properties', 'PropertiesChanged',
+                    GLib.Variant('(sa{sv}as)', (PLAYER, changed, [])))
+
+
 def call(_bus, _sender, _path, _iface, method, _args, invocation):
     print(method, flush=True)
     if method == 'PlayPause':
@@ -80,6 +87,8 @@ def command(channel, _condition):
         set_status('Paused')
     elif line.startswith('title '):
         set_title(line[len('title '):])
+    elif line.startswith('can '):
+        set_can(*line.split()[1:])
     else:
         loop.quit()
         return False

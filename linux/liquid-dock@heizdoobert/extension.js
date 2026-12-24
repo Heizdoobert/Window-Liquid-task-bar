@@ -9,6 +9,7 @@ import {getMixerControl} from 'resource:///org/gnome/shell/ui/status/volume.js';
 
 import {AppButtons} from './apps.js';
 import {LEFT, RIGHT, PALETTE} from './art.js';
+import {SongSearch, Transport} from './media.js';
 
 // Logical pixels; multiplied by the theme's scale factor.
 const HEIGHT = 48;
@@ -58,11 +59,17 @@ export default class LiquidDockExtension extends Extension {
         });
         this._appButtons = new AppButtons();
         middle.add_child(this._appButtons.actor);
+        this._transport = new Transport();
+        this._search = new SongSearch();
+        middle.add_child(this._transport.actor);
         middle.add_child(this._chip);
+        middle.add_child(this._search.actor);
         middle.add_child(this._mini);
         this._strip.add_child(middle);
 
         Main.layoutManager.addChrome(this._strip, {affectsStruts: true, trackFullscreen: true});
+        // Ctrl+Alt+Tab reaches the strip's buttons from the keyboard.
+        Main.ctrlAltTabManager.addGroup(this._strip, 'Liquid dock', 'audio-x-generic-symbolic');
         Main.layoutManager.connectObject('monitors-changed', () => this._place(), this);
         St.ThemeContext.get_for_stage(global.stage).connectObject(
             'notify::scale-factor', () => this._place(), this);
@@ -84,10 +91,13 @@ export default class LiquidDockExtension extends Extension {
         Main.layoutManager.disconnectObject(this);
         St.ThemeContext.get_for_stage(global.stage).disconnectObject(this);
         this._appButtons.destroy();
+        this._search.destroy();
+        Main.ctrlAltTabManager.removeGroup(this._strip);
         Main.layoutManager.removeChrome(this._strip);
         this._strip.destroy();
 
         this._strip = this._appButtons = this._arts = this._chip = this._label = this._mini = null;
+        this._transport = this._search = null;
         this._source = this._mixer = this._apps = this._players = this._player = null;
     }
 
@@ -167,6 +177,7 @@ export default class LiquidDockExtension extends Extension {
         this._player = next;
 
         this._chip.visible = next !== null;
+        this._transport.setPlayer(next);
         if (next) {
             this._label.text = [next.trackTitle, next.trackArtists?.join(', ')]
                 .filter(text => text).join(' - ') || next.app?.get_name() || 'Playing';

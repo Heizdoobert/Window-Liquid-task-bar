@@ -53,8 +53,12 @@ def of(app, expression):
 
 
 def click(app, button=1):
-    x, y = of(app, '(() => { const [x, y] = b.get_transformed_position(); '
-                   'const [w, h] = b.get_transformed_size(); return [x + w / 2, y + h / 2]; })()')
+    def centre():
+        point = of(app, '(() => { const [x, y] = b.get_transformed_position(); '
+                        'const [w, h] = b.get_transformed_size(); return [x + w / 2, y + h / 2]; })()')
+        return None not in point and point  # NaN until a new button is laid out
+
+    x, y = wait(centre)
     for _ in range(3):  # the first motion of a new virtual device can lose a coordinate
         js(f'pointer.notify_absolute_motion(imports.gi.GLib.get_monotonic_time(), {x}, {y}); true')
         time.sleep(0.2)
@@ -97,7 +101,9 @@ if not wait(lambda: js('!Main.layoutManager._startingUp'), 60):
     print('FAIL shell: did not come up')
     sys.exit(3)
 try:
-    wait(lambda: js(f'Main.extensionManager.lookup("{uuid}")?.state') == 1, 30)
+    # The dock is still loading when ours is up; disabled then, the shell's dash throws.
+    for name in (uuid, 'ubuntu-dock@ubuntu.com'):
+        wait(lambda: js(f'Main.extensionManager.lookup("{name}")?.state') == 1, 30)
     js('Main.extensionManager.disableExtension("ubuntu-dock@ubuntu.com"); Main.overview.hide(); true')
     wait(lambda: js('!Main.overview.visible'))
     js('globalThis.pointer = global.stage.context.get_backend().get_default_seat()'

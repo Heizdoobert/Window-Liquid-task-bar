@@ -4,7 +4,8 @@
 }
 
 #liquidDockChip,
-#liquidDockMini {
+#liquidDockMini,
+.liquid-dock-media {
     color: #f2f2f2;
     background-color: rgba(255, 255, 255, 0.10);
     border-radius: 10px;
@@ -16,8 +17,27 @@
 }
 
 #liquidDockChip:hover,
-#liquidDockMini:hover {
+#liquidDockMini:hover,
+.liquid-dock-media:hover,
+.liquid-dock-media:focus {
     background-color: rgba(255, 255, 255, 0.18);
+}
+
+.liquid-dock-media {
+    padding: 6px 8px;
+}
+
+.liquid-dock-media:insensitive {
+    color: rgba(242, 242, 242, 0.35);
+    background-color: rgba(255, 255, 255, 0.05);
+}
+
+.liquid-dock-search .popup-menu-content {
+    width: 360px;
+}
+
+.liquid-dock-artist {
+    font-size: 0.85em;
 }
 
 .liquid-dock-app {
