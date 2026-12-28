@@ -71,8 +71,7 @@ The seasons show the order of the work. They are not dates.
 | Autumn | Test on real Windows 11 and fix what breaks |
 | Winter | Use it as an everyday taskbar |
 
-**Do not run `main`.** It has only part of the new work and lacks the newer safety code. All parts
-are merged on the `integrate` branch, which still has to be tested on Windows.
+`main` has all the parts of the `integrate` branch merged. It still has to be tested on Windows.
 
 [HANDOVER.md](HANDOVER.md) (in Vietnamese) has the live status: what is done, what is still open,
 the known defects and the Windows 11 test checklist.
@@ -245,8 +244,7 @@ Put `target/release/liquid-mini` on your `PATH` and copy `linux/liquid-mini.desk
 
 Try these in order:
 
-1. Press **Ctrl+Alt+Shift+R**, with the left Alt key. The `integrate`
-   branch has this key; `main` does not.
+1. Press **Ctrl+Alt+Shift+R**, with the left Alt key.
 2. Right-click the dock and choose **Quit Glassbar**.
 3. Press Ctrl+Shift+Esc for Task Manager, end every Glassbar process, then choose **Run new task**
    and enter the path of the program you started, followed by `--restore`:

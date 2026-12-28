@@ -29,10 +29,54 @@ A release passes all of these:
    again at the end.
 
 `qa\desktop.ps1` reads `%APPDATA%\liquid-taskbar\config.toml` and checks the Run key for start with
-Windows (K13, K14), not a sign-in task. Both scripts were updated but have only been parsed, never
-run (see HANDOVER.md), so run `qa\desktop.ps1` before trusting it.
+Windows (K13, K14), not a sign-in task. `qa\qa.ps1` last ran on Windows before the liquid panels
+(see HANDOVER.md); `qa\desktop.ps1` has never run. The scripts as they are now have not run, so
+read the first results with that in mind.
+
+## Scripts
+
+Run each with `powershell -NoProfile -ExecutionPolicy Bypass -File qa\<name>.ps1`. The order to run
+them in, and the commands for the "before" build, are in HANDOVER.md, section 8.
+
+| Script | Options | Exit code |
+| --- | --- | --- |
+| `qa.ps1` | `-Exe`, `-Out`, `-NoBuild` | 0 all pass; 1 a check or the build failed; 2 not started, because the exe under test or another QA run is open (nothing touched) |
+| `desktop.ps1` | `-Exe` (default: the installed app), `-Out` | 0 all pass; 1 a failure, or it stopped before touching anything: not installed, nothing in front, or the Glassbar running is not `-Exe` |
+| `media.ps1` | `-NoBuild` (passed on to `qa.ps1`) | 1 if `qa.ps1` did not start. Overwrites `docs\screenshots\*.jpg` |
+| `smooth.ps1` | `-After <exe>` with optional `-Before <exe>`, or `-Log <path>`; `-Hz <n>` | 0 every limit that could be judged passes; 1 a limit or the run failed; 2 neither `-After` nor `-Log` |
+| `mini-memory.ps1` | `-Exe`, `-Rounds` (1-20, default 3), `-Settle` (30-3600 s, default 60; above 110 needs `-ProcessId`), `-Baseline`, `-ProcessId <n>` | 0 all pass; 1 otherwise. Writes `shots\mini-memory.txt` |
+
+`qa.ps1` stops only what it started. `desktop.ps1` does act on the running dock: it presses real
+keys, crashes, kills and quits it, and starts it again whatever fails; it closes only the Explorer
+window it opened.
+
+`smooth.ps1` reads the `perf` lines of the log. With `-After` it starts each exe with
+`--qa --no-scan` (about 45 s each, an estimate) and also reports private memory, idle CPU and
+threads (F1, F2, F3 no higher than before). With `-Log` it summarises a `--log` session
+(`%TEMP%\glassbar.log`), which covers what a QA run does not: the dock's slide, real sound calls,
+radios and live glass. Its output holds numbers and fixed names only; the raw log does not and must
+not be shared. Limits at 60 Hz: first open 50 ms; open again or another page, median 16 ms and
+maximum 33 ms; longest stall after 2 s 50 ms; no panel wallpaper read on the UI thread; no
+wallpaper read per auto-hide toggle (`-After` only); slide and drag intervals, median within 15 %
+of the refresh period, p95 at most 1.5 periods, maximum 50 ms.
+
+`mini-memory.ps1` needs 64-bit PowerShell and Windows 10 or 11 22H2 with the September 2023 update.
+It starts `liquid-mini --qa`, hides, shows and minimizes it, and checks: M1 hidden gives `memory
+low`, shown `memory normal`; M2 the same minimized; M3 the clip plays on; M4 one `memory` line per
+change; M5 `--quit` ends the app and its WebView2 processes. `-Baseline` (and a log with `memory
+level not set`) skips M1, M2 and M4. The memory numbers are reported, not judged. With
+`-ProcessId` it only reads a running copy.
+
+CI's Windows job has one step for these scripts, "Check the QA scripts": Windows PowerShell 5.1
+parses every `qa\*.ps1` and compiles the C# given to `Add-Type` as a single-quoted here-string. No
+script is run. The step has not run yet.
 
 ## Results
+
+### Smooth panels and mini player memory: not run
+
+Nothing was run on Windows: no `smooth.ps1` before/after table, no `mini-memory.ps1` numbers, and
+`qa.ps1`, `desktop.ps1` and `media.ps1` have not run since they changed.
 
 ### Liquid panels: not run
 
