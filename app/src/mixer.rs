@@ -190,10 +190,14 @@ pub(crate) fn apply_output(id: &str) {
     // SAFETY: the object is queried for IPolicyConfig and the 14th vtable entry is its
     // SetDefaultEndpoint (stable layout since Windows 7); the queried reference is released.
     unsafe {
-        let Ok(unknown) = CoCreateInstance::<_, IUnknown>(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL) else { return };
+        let unknown = match CoCreateInstance::<_, IUnknown>(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL) {
+            Ok(unknown) => unknown,
+            Err(e) => return crate::log(&format!("sound output not changed: no policy config: {e}")),
+        };
         let mut raw: *mut c_void = std::ptr::null_mut();
-        if unknown.query(&IID_POLICY_CONFIG, &mut raw).is_err() || raw.is_null() {
-            return;
+        let queried = unknown.query(&IID_POLICY_CONFIG, &mut raw);
+        if queried.is_err() || raw.is_null() {
+            return crate::log(&format!("sound output not changed: no IPolicyConfig ({:#010x})", queried.0));
         }
         let config = IUnknown::from_raw(raw);
         let vtable = *(raw as *const *const usize);

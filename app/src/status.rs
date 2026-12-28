@@ -469,6 +469,12 @@ impl IMMNotificationClient_Impl for DeviceSink_Impl {
     }
 }
 
+/// An output that is held but can no longer be read is gone for good: Windows' audio service was
+/// restarted, and its objects with it. No output held is a PC without one.
+fn lost(held: bool, read: bool) -> bool {
+    held && !read
+}
+
 /// The default sound output, telling of its changes.
 #[derive(Default)]
 struct Sound {
@@ -507,7 +513,17 @@ impl Audio for Sound {
     }
 
     fn volume(&mut self) -> Option<(u32, bool)> {
-        self.output.as_ref().and_then(|(ep, _)| volume_of(ep))
+        let read = self.output.as_ref().and_then(|(ep, _)| volume_of(ep));
+        if lost(self.output.is_some(), read.is_some()) {
+            // `keep_live` follows again every few seconds while deaf; the devices' registration
+            // is made anew too.
+            self.deaf = true;
+            if let Some((e, sink)) = self.devices.take() {
+                // SAFETY: unregisters what `follow` registered, on the same thread.
+                let _ = unsafe { e.UnregisterEndpointNotificationCallback(&sink) };
+            }
+        }
+        read
     }
 
     fn apply(&mut self, cmd: &Cmd) {
@@ -559,7 +575,7 @@ impl Audio for Sound {
     }
 
     fn mixer(&mut self) -> Mixer {
-        Mixer::load()
+        crate::part("mixer-load", Mixer::load)
     }
 }
 
@@ -824,6 +840,13 @@ mod tests {
         assert_eq!(audio.log, ["follow", "Volume(20)"]);
         assert_eq!(done.volume, Some(Some((20, false))));
         assert_eq!(b.waiting.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn only_a_held_output_that_cannot_be_read_is_lost() {
+        assert!(lost(true, false));
+        assert!(!lost(true, true));
+        assert!(!lost(false, false), "a PC with no output is left alone");
     }
 
     #[test]
