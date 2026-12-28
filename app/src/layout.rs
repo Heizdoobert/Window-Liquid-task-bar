@@ -740,6 +740,20 @@ impl Edge {
     }
 }
 
+/// The window around a pop-up: `margin` more on each side for its shadow, but never on another
+/// screen nor over the dock. `dock`: its edge and rectangle; None away from a dock.
+#[allow(dead_code)]
+pub fn popup_window(panel: Rect, margin: f32, screen: Rect, dock: Option<(Edge, Rect)>) -> Rect {
+    let (left, mut top) = ((panel.x - margin).max(screen.x), (panel.y - margin).max(screen.y));
+    let (right, mut bottom) = ((panel.right() + margin).min(screen.right()), (panel.bottom() + margin).min(screen.bottom()));
+    match dock {
+        Some((Edge::Bottom, d)) => bottom = bottom.min(d.y).max(panel.bottom()),
+        Some((Edge::Top, d)) => top = top.max(d.bottom()).min(panel.y),
+        None => {}
+    }
+    Rect::new(left, top, right - left, bottom - top)
+}
+
 impl Frame {
     /// The strip of screen an app bar keeps free of maximized windows.
     pub fn reserve_rect(&self) -> Rect {
@@ -1313,5 +1327,78 @@ mod tests {
         // Kept on the screen at its sides and, when too tall, at its top.
         assert_eq!(Edge::Top.popup_at(high, 0, (300, 200), 10, 8, area), (8, 64));
         assert_eq!(Edge::Bottom.popup_at(low, 990, (300, 900), 10, 8, area), (692, 8));
+    }
+
+    // ---------- The window around a pop-up ----------
+
+    /// A pop-up placed by `popup_at` (10 DIP from the dock, 8 DIP inside the screen) with its
+    /// button at `cx` DIP, and its window, at `scale`; all given and returned in screen pixels.
+    fn popup_case(screen: Rect, scale: f32, edge: Edge, cx: f32) -> (Rect, Rect, Rect) {
+        let px = |dip: f32| (dip * scale).round();
+        let bar = frame(screen, scale, edge, &Metrics::STANDARD, px(20.0)).bar;
+        let (w, h) = (px(360.0), px(400.0));
+        let (x, y) = edge.popup_at(bar, (screen.x + px(cx)) as i32, (w as i32, h as i32), px(10.0) as i32, px(8.0) as i32, screen);
+        let panel = Rect::new(x as f32, y as f32, w, h);
+        (panel, popup_window(panel, px(20.0), screen, Some((edge, bar))), bar)
+    }
+
+    #[test]
+    fn popup_window_is_the_same_in_dips_at_each_scale() {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let screen = Rect::new(0.0, 0.0, 1920.0 * scale, 1080.0 * scale);
+            let dips = |r: Rect| Rect::new(r.x / scale, r.y / scale, r.w / scale, r.h / scale);
+            let (panel, win, bar) = popup_case(screen, scale, Edge::Bottom, 960.0);
+            // Centred on its button, 10 DIP above the dock, where the window ends.
+            assert_eq!(dips(panel), Rect::new(780.0, 616.0, 360.0, 400.0), "x{scale}");
+            assert_eq!(dips(win), Rect::new(760.0, 596.0, 400.0, 430.0), "x{scale}");
+            assert_eq!(win.bottom(), bar.y, "x{scale}");
+            let (panel, win, bar) = popup_case(screen, scale, Edge::Top, 960.0);
+            assert_eq!(dips(panel), Rect::new(780.0, 64.0, 360.0, 400.0), "x{scale}");
+            assert_eq!(dips(win), Rect::new(760.0, 54.0, 400.0, 430.0), "x{scale}");
+            assert_eq!(win.y, bar.bottom(), "x{scale}");
+        }
+    }
+
+    #[test]
+    fn popup_window_stops_at_each_edge_of_each_screen() {
+        // The main screen, and a second one to its left and lower, at negative coordinates.
+        for screen in [Rect::new(0.0, 0.0, 1920.0, 1080.0), Rect::new(-1920.0, 700.0, 1920.0, 1080.0)] {
+            for edge in [Edge::Bottom, Edge::Top] {
+                // At the screen's sides the panel keeps 8 px, so the shadow gets those 8 only.
+                let (panel, win, _) = popup_case(screen, 1.0, edge, 0.0);
+                assert_eq!((panel.x, win.x, win.right()), (screen.x + 8.0, screen.x, panel.right() + 20.0));
+                let (panel, win, _) = popup_case(screen, 1.0, edge, 1920.0);
+                assert_eq!((panel.right(), win.right(), win.x), (screen.right() - 8.0, screen.right(), panel.x - 20.0));
+            }
+            // Each corner, away from a dock.
+            let (l, t) = (screen.x + 8.0, screen.y + 8.0);
+            let (r, b) = (screen.right() - 108.0, screen.bottom() - 108.0);
+            for (x, y, wx, wy) in [(l, t, screen.x, screen.y), (r, t, r - 20.0, screen.y), (l, b, screen.x, b - 20.0), (r, b, r - 20.0, b - 20.0)] {
+                let win = popup_window(Rect::new(x, y, 100.0, 100.0), 20.0, screen, None);
+                assert_eq!(win, Rect::new(wx, wy, 128.0, 128.0));
+            }
+        }
+    }
+
+    #[test]
+    fn popup_window_without_a_dock_has_the_margin_on_every_side() {
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let panel = Rect::new(500.0, 300.0, 360.0, 400.0);
+        assert_eq!(popup_window(panel, 20.0, screen, None), Rect::new(480.0, 280.0, 400.0, 440.0));
+    }
+
+    #[test]
+    fn popup_window_never_cuts_into_the_panel() {
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let panel = Rect::new(500.0, 300.0, 360.0, 400.0);
+        // Touching the dock, then reaching over it.
+        for (dock_y, edge) in [(700.0, Edge::Bottom), (690.0, Edge::Bottom), (252.0, Edge::Top), (262.0, Edge::Top)] {
+            let win = popup_window(panel, 20.0, screen, Some((edge, Rect::new(0.0, dock_y, 1920.0, 48.0))));
+            let want = match edge {
+                Edge::Bottom => Rect::new(480.0, 280.0, 400.0, 420.0),
+                Edge::Top => Rect::new(480.0, 300.0, 400.0, 420.0),
+            };
+            assert_eq!(win, want, "dock at {dock_y}");
+        }
     }
 }
