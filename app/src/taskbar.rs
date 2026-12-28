@@ -13,6 +13,9 @@
 //! While it is hidden a RunOnce entry has Windows run `--recover` at the next sign-in, for when all
 //! of that was cut short (power loss). Nothing else relies on that entry.
 //!
+//! Once this process has given it back by the hotkey, at sign-out or after a failed start
+//! (`GIVEN_BACK`), it hides nothing more; a hide already under way undoes itself.
+//!
 //! The rules are in `rescue.rs`, with tests. A named mutex keeps one process from hiding while
 //! another gives back.
 
@@ -34,7 +37,8 @@ const STATE_FILE: &str = "taskbar.txt";
 /// Set for a Glassbar its guard started again after a crash, and so for that one's guard.
 const RESTARTED: &str = "GLASSBAR_RESTARTED";
 
-/// The panic hotkey was pressed, or the session is ending: this process hides nothing any more.
+/// The panic hotkey was pressed, the session is ending or the start failed: this process hides
+/// nothing any more.
 static GIVEN_BACK: AtomicBool = AtomicBool::new(false);
 /// The state file, once `hide` was called.
 static FILE: OnceLock<PathBuf> = OnceLock::new();
@@ -170,11 +174,11 @@ impl Drop for Turn {
 }
 
 /// Waits until Explorer's taskbar exists, at most `limit`: at sign-in Glassbar can start before
-/// it. False when it never came.
+/// it. False when it never came, or the taskbar was given back meanwhile.
 pub fn wait(limit: Duration) -> bool {
     let from = Instant::now();
     while windows().is_empty() {
-        if from.elapsed() > limit {
+        if GIVEN_BACK.load(Ordering::SeqCst) || from.elapsed() > limit {
             return false;
         }
         std::thread::sleep(Duration::from_millis(15));
@@ -194,8 +198,7 @@ pub fn hide(data: &Path) -> bool {
         return false;
     }
     let turn = Turn::take();
-    let given_back = GIVEN_BACK.load(Ordering::SeqCst);
-    let done = turn.is_some() && !given_back && rescue::hide(&Explorer, file);
+    let done = turn.is_some() && rescue::hide_unless_given_back(&Explorer, file, || GIVEN_BACK.load(Ordering::SeqCst));
     if !done {
         // The same.
         show_windows(true);
@@ -215,6 +218,51 @@ pub fn hide_again() {
     let Some(_turn) = Turn::take() else { return };
     if rescue::may_hide_again(GIVEN_BACK.load(Ordering::SeqCst), guarded, file) {
         show_windows(false);
+        // The panic hotkey came in between.
+        if GIVEN_BACK.load(Ordering::SeqCst) {
+            show_windows(true);
+        }
+    }
+}
+
+/// The second try, for a first `hide` that failed (at sign-in Explorer may have no taskbar yet):
+/// on its own thread, so that it hides as soon as there is one while the start goes on. `join`
+/// it before the tray window is made. Dropped without that (the start failed), it stops the
+/// thread and waits for it, so that nothing hides after the caller's `restore`.
+pub struct EarlyHide {
+    thread: Option<std::thread::JoinHandle<()>>,
+    data: PathBuf,
+}
+
+fn hide_when_there(data: &Path) {
+    crate::log(&format!("waited for Explorer's taskbar: {}", wait(Duration::from_secs(30))));
+    hide(data);
+}
+
+impl EarlyHide {
+    pub fn start(data: &Path) -> EarlyHide {
+        let own = data.to_path_buf();
+        let thread = std::thread::Builder::new().name("hide".into()).spawn(move || hide_when_there(&own)).ok();
+        EarlyHide { thread, data: data.to_path_buf() }
+    }
+
+    pub fn join(mut self) {
+        match self.thread.take() {
+            Some(t) => {
+                let _ = t.join();
+            }
+            // No thread could be had: here and now.
+            None => hide_when_there(&self.data),
+        }
+    }
+}
+
+impl Drop for EarlyHide {
+    fn drop(&mut self) {
+        if let Some(t) = self.thread.take() {
+            GIVEN_BACK.store(true, Ordering::SeqCst);
+            let _ = t.join();
+        }
     }
 }
 

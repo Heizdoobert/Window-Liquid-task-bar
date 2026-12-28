@@ -443,6 +443,9 @@ fn session_changed(app: &mut App, event: usize) {
         } else {
             CAPTURE_LOST.set(false);
             dirty_all(app);
+            if !app.qa {
+                hide_taskbar_later(app.main.0 as isize);
+            }
         }
     }
     // A remote session has another glass.
@@ -1252,6 +1255,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 BAND_TRIES.set(0);
                 start_badges(app);
                 make_bars(app);
+            } else {
+                // Sent again by the same Explorer (the main screen's scale changed, say).
+                hide_taskbar_later(app.main.0 as isize);
             }
         }
         return Some(LRESULT(0));
@@ -1437,6 +1443,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_SCREENS => {
             make_bars(app);
+            // Explorer shows its taskbar on some of these changes without an event we see.
+            if !app.qa {
+                hide_taskbar_later(app.main.0 as isize);
+            }
             Some(LRESULT(0))
         }
         WM_DISPLAYCHANGE => {
@@ -2072,7 +2082,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
 
 /// Explorer applies the auto-hide change a moment after `taskbar::hide`, and a guard that is
 /// still giving the taskbar back (a restart) can show it too, before our event hook is in
-/// place: look again after 0.3, 1 and 3 s (`WM_TASKBAR_SHOWN` hides only what is visible).
+/// place: look again after 0.3, 1 and 3 s. Also after what may show it again unseen: changed
+/// screens or scale, and coming back to the session (`WM_TASKBAR_SHOWN` hides only what is visible).
 fn hide_taskbar_later(main: isize) {
     std::thread::spawn(move || {
         for ms in [300, 700, 2000] {
@@ -2483,10 +2494,13 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     // launcher can open), and Windows' taskbar, on screen until now. `taskbar::hide` starts the
     // guard before it hides anything: should the rest fail, that gives the taskbar back.
     let mut winkey_thread = None;
-    let mut hidden = false;
+    // Dropped by a `?` below: stopped and waited for before `main` gives the taskbar back.
+    let mut early_hide = None;
     if !qa {
         winkey_thread = winkey::start(main.0 as isize);
-        hidden = taskbar::hide(&data);
+        if !taskbar::hide(&data) {
+            early_hide = Some(taskbar::EarlyHide::start(&data));
+        }
     }
     let launcher = create(c.launcher, glass_ex(true), w!("Glassbar launcher"));
     view::glass(launcher, false);
@@ -2578,9 +2592,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     }
     // The sign-in task can start Glassbar before Explorer has its taskbar. Glassbar's tray window
     // must come after it, and there is nothing to hide until then.
-    if !qa && !hidden {
-        log(&format!("waited for Explorer's taskbar: {}", taskbar::wait(std::time::Duration::from_secs(30))));
-        taskbar::hide(&data);
+    if let Some(early) = early_hide {
+        early.join();
     }
     // Take over from Windows' taskbar (never in a QA run).
     if !qa {
