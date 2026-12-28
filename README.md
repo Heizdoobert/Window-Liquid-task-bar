@@ -126,6 +126,16 @@ only made-up windows:
 Then follow the first-run steps in [HANDOVER.md](HANDOVER.md). Do not put "setup" in the program's
 file name: a copy named that way installs itself when it is started.
 
+### Start with Windows
+
+A first install turns **Start with Windows** on, so the taskbar is replaced from sign-in. An update
+keeps what you had. Running `glassbar.exe` without installing it registers nothing. **Not checked on
+Windows.**
+
+To turn it off, right-click the dock, choose **Dock settings** and switch **Start with Windows** off,
+or disable Glassbar in Task Manager's **Startup apps**. What you disable in Task Manager stays off
+through updates. Uninstalling removes the entry.
+
 ### Settings
 
 The settings are in `%APPDATA%\liquid-taskbar\config.toml`. Saved changes apply at once; a mistake
