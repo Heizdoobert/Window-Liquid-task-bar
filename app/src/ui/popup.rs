@@ -118,6 +118,8 @@ pub struct Popup {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+    /// The window on the screen: the panel (`x`, `y`, `w`, `h`) plus the room for its shadow.
+    pub win: (i32, i32, i32, i32),
     pub scale: f32,
     pub hits: Vec<(PopupSpot, Rect)>,
     pub hover: Option<PopupSpot>,
@@ -127,6 +129,13 @@ pub struct Popup {
     pub dirty: bool,
     /// The slider being dragged.
     pub slide: Option<u8>,
+}
+
+impl Popup {
+    /// Where the panel sits in the window.
+    pub fn inset(&self) -> (i32, i32) {
+        (self.x - self.win.0, self.y - self.win.1)
+    }
 }
 
 /// What a menu was opened on.
@@ -293,12 +302,7 @@ impl App {
         self.popup.scale = s;
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (px, py, w, h);
-        // Drawn before it shows: never a frame of the last pop-up's picture.
-        crate::draw_popup_now(self);
-        // SAFETY: moves and shows our own window without activating it.
-        unsafe {
-            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), px, py, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+        self.move_popup();
         crate::start_panel_timer(self.main);
     }
 
@@ -600,12 +604,7 @@ impl App {
             self.popup.y += self.popup.h - h;
         }
         (self.popup.w, self.popup.h) = (w, h);
-        // The new page drawn at its size first, then the window moved: no stretched frame.
-        crate::draw_popup_now(self);
-        // SAFETY: moves our own window without activating it.
-        unsafe {
-            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+        self.move_popup();
     }
 
     /// A slider moved to `frac` (0 to 1) of its width.
@@ -896,16 +895,35 @@ impl App {
             self.popup.w = w;
             self.popup.h = h;
             self.popup.hover = None;
-            // Drawn before it shows or moves: never a frame of the last pop-up's picture.
-            crate::draw_popup_now(self);
-            // SAFETY: moves and shows our own window without activating it.
-            unsafe {
-                let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            }
+            self.move_popup();
         } else {
             self.popup.dirty = true;
         }
         crate::start_leave_timer(self.main);
+    }
+
+    /// Puts the pop-up's window around its panel: `size::ROOM` more on each side for the shadow,
+    /// cut to its screen and at the dock. Drawn before it shows or moves: never a frame of the
+    /// last pop-up's picture, or of this one stretched.
+    fn move_popup(&mut self) {
+        let p = &self.popup;
+        let (cx, cy) = (p.x + p.w / 2, p.y + p.h / 2);
+        let bar = self.bars.iter().find(|b| {
+            let a = b.screen.area;
+            cx >= a.left && cx < a.right && cy >= a.top && cy < a.bottom
+        });
+        let screen = crate::view::area(&bar.map_or_else(|| work_area_at(cx, cy), |b| b.screen.area));
+        let edge = crate::view::edge(self);
+        let dock = bar.filter(|b| b.w > 0).map(|b| (edge, Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32)));
+        let panel = Rect::new(p.x as f32, p.y as f32, p.w as f32, p.h as f32);
+        let r = crate::layout::popup_window(panel, (size::ROOM * p.scale).round(), screen, dock);
+        let (x, y, w, h) = (r.x as i32, r.y as i32, r.w as i32, r.h as i32);
+        self.popup.win = (x, y, w, h);
+        crate::draw_popup_now(self);
+        // SAFETY: moves and shows our own window without activating it.
+        unsafe {
+            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
     }
 
     pub fn hide_popup(&mut self) {
@@ -1060,11 +1078,7 @@ impl App {
         self.popup.scale = s;
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (x - w, y - h - (8.0 * s) as i32, w, h);
-        crate::draw_popup_now(self);
-        // SAFETY: moves and shows our own window without activating it.
-        unsafe {
-            let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), self.popup.x, self.popup.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-        }
+        self.move_popup();
         crate::start_panel_timer(self.main);
     }
 }

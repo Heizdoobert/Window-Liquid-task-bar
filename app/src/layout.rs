@@ -742,7 +742,6 @@ impl Edge {
 
 /// The window around a pop-up: `margin` more on each side for its shadow, but never on another
 /// screen nor over the dock. `dock`: its edge and rectangle; None away from a dock.
-#[allow(dead_code)]
 pub fn popup_window(panel: Rect, margin: f32, screen: Rect, dock: Option<(Edge, Rect)>) -> Rect {
     let (left, mut top) = ((panel.x - margin).max(screen.x), (panel.y - margin).max(screen.y));
     let (right, mut bottom) = ((panel.right() + margin).min(screen.right()), (panel.bottom() + margin).min(screen.bottom()));

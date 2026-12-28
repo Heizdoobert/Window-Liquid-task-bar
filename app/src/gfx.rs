@@ -910,7 +910,6 @@ impl Gfx {
     /// strokes, text, pictures, icons and clips. It replaces the last origin and `begin` resets
     /// it. `clear` is not moved, and a clip already pushed stays where it was. Glass is given in
     /// window pixels: draw it before setting an origin.
-    #[allow(dead_code)]
     pub fn origin(&mut self, dx: f32, dy: f32) {
         // SAFETY: a plain setter on our device context.
         unsafe { self.dc.SetTransform(&Matrix3x2::translation(dx.round(), dy.round())) };

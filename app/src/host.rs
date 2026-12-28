@@ -374,7 +374,7 @@ fn restyle(app: &mut App) {
     show_in_captures(app);
     app.gfx.release_glass();
     view::glass(app.launcher.hwnd, false);
-    view::glass(app.popup.hwnd, false);
+    glass::plain(app.popup.hwnd);
     dirty_all(app);
 }
 
@@ -514,7 +514,7 @@ pub fn draw_popup_now(app: &mut App) {
     app.popup.dirty = false;
     let p = &app.popup;
     glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
-    let (w, h) = (app.popup.w as u32, app.popup.h as u32);
+    let (w, h) = (app.popup.win.2 as u32, app.popup.win.3 as u32);
     if app.popup.surface.is_none() {
         app.popup.surface = drawn(app.gfx.surface(app.popup.hwnd, w, h));
     }
@@ -1778,7 +1778,16 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
 }
 
 fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    let (x, y) = xy(l);
+    if msg == WM_NCHITTEST {
+        // The margin for the shadow takes no clicks (screen coordinates here). Passed on to our
+        // own windows under it only; a click there on another program closes the panel instead.
+        let ((x, y), p) = (xy(l), &app.popup);
+        let outside = x < p.x || x >= p.x + p.w || y < p.y || y >= p.y + p.h;
+        return outside.then_some(LRESULT(HTTRANSPARENT as isize));
+    }
+    // Window coordinates to the panel's, which `hits` are in.
+    let ((x, y), (dx, dy)) = (xy(l), app.popup.inset());
+    let (x, y) = (x - dx, y - dy);
     let spot_at = |app: &App| app.popup.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
     // Where a slider's pointer is, as a fraction of the slider's track.
     let slide_to = |app: &mut App, n: u8| {
@@ -2358,7 +2367,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let launcher = create(c.launcher, glass_ex(true), w!("Glassbar launcher"));
     view::glass(launcher, false);
     let popup = create(c.popup, glass_ex(false), w!(""));
-    view::glass(popup, false);
+    // It draws its own glass and shadow: no system blur, which would fill the shadow's margin.
+    glass::plain(popup);
     let gfx = make_gfx(main, qa)?;
     let mut store = store::Store::open(&data);
     winkey::set_own_launcher(store.config().own_launcher);
@@ -2387,7 +2397,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         main,
         bars: Vec::new(),
         launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0, before: 0, toggled_at: -1e9 },
-        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
+        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, win: (0, 0, 0, 0), scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
         tracker,
         entries,
         pins: Vec::new(),
