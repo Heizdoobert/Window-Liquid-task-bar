@@ -44,6 +44,53 @@ impl Curve {
         }
         axis(self.y1, self.y2, (lo + hi) / 2.0) as f32
     }
+
+    /// The motion from `from` to `to` over `ms` as straight pieces with strictly increasing
+    /// start times, cut at even steps of the Bezier parameter. The caller ends the animation
+    /// at `ms` with `to`. Empty when there is nothing to animate.
+    pub fn pieces(&self, from: f32, to: f32, ms: f32) -> Vec<Piece> {
+        const STEPS: u32 = 16;
+        let mut out = Vec::new();
+        if ms.is_nan() || ms <= 0.0 || from == to {
+            return out;
+        }
+        let axis = |a: f32, b: f32, s: f64| {
+            let r = 1.0 - s;
+            3.0 * r * r * s * f64::from(a) + 3.0 * r * s * s * f64::from(b) + s * s * s
+        };
+        let (from, delta) = (f64::from(from), f64::from(to) - f64::from(from));
+        let (mut at_s, mut value) = (0.0, from);
+        for i in 1..=STEPS {
+            let s = f64::from(i) / f64::from(STEPS);
+            let next_at = axis(self.x1, self.x2, s).clamp(0.0, 1.0) * f64::from(ms) / 1000.0;
+            // A step that takes no time, or goes back, is joined to the one after it.
+            if next_at <= at_s {
+                continue;
+            }
+            let next = from + delta * axis(self.y1, self.y2, s);
+            out.push(Piece {
+                at_s,
+                value: value as f32,
+                per_s: ((next - value) / (next_at - at_s)) as f32,
+            });
+            (at_s, value) = (next_at, next);
+        }
+        out
+    }
+}
+
+/// One straight piece of an animation: from `at_s` seconds the value starts at `value`
+/// and changes by `per_s` each second, until the next piece.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Piece {
+    pub at_s: f64,
+    pub value: f32,
+    pub per_s: f32,
+}
+
+/// Panels and docks move only with "Animation effects" on, on a local screen, with a GPU.
+pub fn allowed(animations_on: bool, remote: bool, software: bool) -> bool {
+    animations_on && !remote && !software
 }
 
 /// A value that eases to its target and can be redirected at any time.
@@ -174,5 +221,84 @@ mod tests {
         b.retarget(5.0, 1.0, 250.0, c);
         b.set_reduced_motion(true);
         assert!(b.settled(6.0) && b.value(6.0) == 1.0);
+    }
+
+    /// The value `pieces` give at `at_s`, ending at `to` as the caller does.
+    fn played(p: &[Piece], to: f32, ms: f32, at_s: f64) -> f32 {
+        if at_s >= f64::from(ms) / 1000.0 {
+            return to;
+        }
+        let piece = p.iter().rev().find(|p| p.at_s <= at_s).unwrap();
+        piece.value + piece.per_s * (at_s - piece.at_s) as f32
+    }
+
+    #[test]
+    fn pieces_follow_the_curve() {
+        let m = Theme::default().motion;
+        for c in [m.entrance, m.r#move] {
+            for (from, to) in [(0.0, 1.0), (1.0, 0.0), (8.0, 0.0), (-8.0, 0.0)] {
+                for ms in [m.flyout_in, m.flyout_out] {
+                    let p = c.pieces(from, to, ms);
+                    assert_eq!(p.len(), 16);
+                    assert_eq!((p[0].at_s, p[0].value), (0.0, from));
+                    assert!(p.windows(2).all(|w| w[0].at_s < w[1].at_s), "{p:?}");
+
+                    let end = f64::from(ms) / 1000.0;
+                    let last = p[p.len() - 1];
+                    assert!(last.at_s < end);
+                    let reached = last.value + last.per_s * (end - last.at_s) as f32;
+                    let tolerance = (to - from).abs() * 0.005;
+                    assert!((reached - to).abs() < 1e-4, "{reached} != {to}");
+
+                    for i in 0..=1000 {
+                        let t = i as f32 / 1000.0;
+                        let got = played(&p, to, ms, end * f64::from(i) / 1000.0);
+                        let want = from + (to - from) * c.ease(t);
+                        assert!((got - want).abs() <= tolerance, "{c:?} {t}: {got} {want}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pieces_are_empty_when_nothing_moves() {
+        let c = Theme::default().motion.entrance;
+        for ms in [0.0, -1.0, f32::NAN] {
+            assert!(c.pieces(0.0, 1.0, ms).is_empty(), "{ms}");
+        }
+        assert!(c.pieces(0.5, 0.5, 250.0).is_empty());
+    }
+
+    #[test]
+    fn pieces_skip_time_steps_that_do_not_increase() {
+        // Outside what a theme accepts: x stands at 0 or 1, or goes back.
+        for c in [
+            [-2.0, 0.0, -2.0, 1.0],
+            [3.0, 0.0, 3.0, 1.0],
+            [3.0, 0.0, -2.0, 1.0],
+        ] {
+            let p = Curve::from(c).pieces(0.0, 1.0, 250.0);
+            assert!(!p.is_empty() && p.len() < 16, "{c:?}: {}", p.len());
+            assert_eq!(p[0].at_s, 0.0);
+            assert!(p.windows(2).all(|w| w[0].at_s < w[1].at_s), "{c:?}");
+            assert!(p.iter().all(|p| p.at_s < 0.25 && p.per_s.is_finite()));
+        }
+    }
+
+    #[test]
+    fn motion_is_allowed_only_on_a_local_animated_gpu_screen() {
+        for (animations_on, remote, software, want) in [
+            (true, false, false, true),
+            (false, false, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (false, true, false, false),
+            (false, false, true, false),
+            (true, true, true, false),
+            (false, true, true, false),
+        ] {
+            assert_eq!(allowed(animations_on, remote, software), want);
+        }
     }
 }
