@@ -271,7 +271,7 @@ impl Shape {
     }
 
     fn pane(&self, ww: usize, wh: usize, s: f32) -> Pane {
-        Pane { window: (ww, wh), x: self.x, y: self.y, w: self.w, h: self.h, radius: self.radius, edge_below: self.edge_below, scale: s }
+        Pane { window: (ww, wh), x: self.x, y: self.y, w: self.w, h: self.h, radius: self.radius, edge_below: self.edge_below, panel: false, scale: s }
     }
 }
 

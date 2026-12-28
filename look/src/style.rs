@@ -7,6 +7,9 @@ use crate::theme::{Color, Paint, Palette, Theme};
 /// Core tint from which secondary text may use its own, weaker colour.
 const DIM_TINT: f32 = 0.78;
 
+/// Strength of the text colour for what is there but not current: days outside the month.
+pub const MUTED: f32 = 0.70;
+
 /// What is drawn under a text or mark, on top of the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fill {
@@ -212,6 +215,33 @@ mod tests {
         }
         let s = Style::new(Theme::default(), false, GlassMode::Live, 30, None);
         assert!(worst(&s, s.paused(Fill::None), Fill::None) > 3.3);
+    }
+
+    /// Under a pop-up's white sheen at its strongest, muted text stays readable and clearly
+    /// weaker than primary text, and primary text keeps its floors.
+    #[test]
+    fn muted_and_sheen_stay_readable() {
+        for dark in [false, true] {
+            let s = Style::new(Theme::default(), dark, GlassMode::Live, 30, None);
+            for sheen in [0.0, 0.10] {
+                for back in [[0.0; 3], [1.0; 3]] {
+                    let white = Color { r: 255, g: 255, b: 255 };
+                    let bar = over(s.palette().tint, back);
+                    let bar = over(Paint { color: white, opacity: sheen }, bar);
+                    let primary = ratio(channels(s.text(Fill::None)), bar);
+                    let color = s.text(Fill::None);
+                    let muted = ratio(over(Paint { color, opacity: MUTED }, bar), bar);
+                    assert!(muted >= 3.0, "dark {dark}, sheen {sheen}: {muted:.2}");
+                    assert!(primary >= muted * 1.3, "dark {dark}: {primary:.2}, {muted:.2}");
+                    assert!(primary >= 4.5, "dark {dark}, sheen {sheen}: {primary:.2}");
+                    for fill in [Fill::Hover, Fill::Active] {
+                        let under = over(s.fill(fill).unwrap(), bar);
+                        let r = ratio(channels(s.text(fill)), under);
+                        assert!(r >= 3.7, "dark {dark}, sheen {sheen}, {fill:?}: {r:.2}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]

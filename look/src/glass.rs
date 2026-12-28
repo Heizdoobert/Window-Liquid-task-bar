@@ -39,6 +39,8 @@ pub struct Pane {
     pub radius: f32,
     /// A docked bar at the top of the screen: its glass edge is the bottom one.
     pub edge_below: bool,
+    /// A panel: full tint comes at `panel_tint_ramp`, not `tint_ramp`.
+    pub panel: bool,
     /// Pixels per DIP.
     pub scale: f32,
 }
@@ -142,7 +144,12 @@ pub fn light(pane: &Pane, glass: &Glass, palette: &Palette, solid: bool) -> Vec<
     let s = pane.scale;
     let highlight_end = glass.highlight_width * s;
     let edge_end = highlight_end + glass.edge_width * s;
-    let ramp = (glass.tint_ramp * s).max(f32::MIN_POSITIVE);
+    let ramp = if pane.panel {
+        glass.panel_tint_ramp
+    } else {
+        glass.tint_ramp
+    };
+    let ramp = (ramp * s).max(f32::MIN_POSITIVE);
     let spread = glass.shadow_blur * s;
     let mut out = Vec::with_capacity(pane.window.0 * pane.window.1 * 4);
     for (x, y) in pane.pixels() {
@@ -208,6 +215,7 @@ mod tests {
             h: h as f32,
             radius: 16.0 * s,
             edge_below: false,
+            panel: false,
             scale: s,
         }
     }
@@ -333,7 +341,7 @@ mod tests {
             let at = |x: usize, y: usize| &px[(y * w + x) * 4..][..4];
             let mid = w / 2;
 
-            let full = (0.78f32 * 255.0).round() as u8;
+            let full = (0.68f32 * 255.0).round() as u8;
             assert_eq!(at(mid, m + h / 2)[3], full);
             assert_eq!(at(mid, m + (5.0 * s) as usize)[3], full, "full tint at 5 DIP");
             assert!(at(mid, m + (3.5 * s) as usize)[3] < full);
@@ -353,6 +361,36 @@ mod tests {
     }
 
     #[test]
+    fn panel_text_is_clear_of_the_rim() {
+        let t = Theme::default();
+        let full = (t.light.tint.opacity * 255.0).round() as u8;
+        for s in SCALES {
+            let side = (100.0 * s) as usize;
+            // Half a pixel down, so row `k` is exactly `k` pixels deep.
+            let panel = Pane {
+                window: (side, side),
+                y: 0.5,
+                w: side as f32,
+                h: side as f32,
+                panel: true,
+                ..pane(s)
+            };
+            let (map, lit) = (bend_map(&panel, &t.glass), light(&panel, &t.glass, &t.light, false));
+            // The rim's weight and the tint's alpha `dip` deep, in the middle column.
+            let at = |px: &[u8], dip: f32, c: usize| {
+                px[((dip * s).ceil() as usize * side + side / 2) * 4 + c]
+            };
+            assert_eq!((at(&map, 16.0, 0), at(&lit, 16.0, 3)), (0, full), "scale {s}");
+            assert_eq!(at(&lit, 14.0, 3), full, "scale {s}");
+            assert!(f32::from(at(&map, 14.0, 0)) <= 0.15 * 255.0, "scale {s}");
+            assert!(at(&lit, 5.0, 3) < full, "the panel ramp is the longer one");
+            // The dock keeps its short ramp.
+            let dock = Pane { panel: false, ..panel };
+            assert_eq!(at(&light(&dock, &t.glass, &t.light, false), 5.0, 3), full, "scale {s}");
+        }
+    }
+
+    #[test]
     fn degenerate_panes_do_not_panic() {
         let mut t = Theme::default();
         for (w, h) in [(0, 0), (0, 5), (1, 1), (3, 200)] {
@@ -365,6 +403,7 @@ mod tests {
                     h: h as f32,
                     radius,
                     edge_below: false,
+                    panel: false,
                     scale: 3.0,
                 };
                 assert_eq!(bend_map(&p, &t.glass).len(), w * h * 4);
