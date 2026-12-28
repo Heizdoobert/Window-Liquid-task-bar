@@ -248,9 +248,7 @@ impl EarlyHide {
 
     pub fn join(mut self) {
         match self.thread.take() {
-            Some(t) => {
-                let _ = t.join();
-            }
+            Some(t) => join_answering(t),
             // No thread could be had: here and now.
             None => hide_when_there(&self.data),
         }
@@ -261,9 +259,30 @@ impl Drop for EarlyHide {
     fn drop(&mut self) {
         if let Some(t) = self.thread.take() {
             GIVEN_BACK.store(true, Ordering::SeqCst);
-            let _ = t.join();
+            join_answering(t);
         }
     }
+}
+
+/// Joins the `EarlyHide` thread, answering meanwhile what is sent to this thread's windows:
+/// Explorer may wait for such an answer inside that thread's `SHAppBarMessage`. Posted messages
+/// stay queued.
+fn join_answering(t: std::thread::JoinHandle<()>) {
+    let thread = [HANDLE(t.as_raw_handle())];
+    let mut msg = MSG::default();
+    loop {
+        // SAFETY: a peek that takes no message (sent ones reach their window procedures in it),
+        // and a wait on a handle `t` keeps open.
+        let woke = unsafe {
+            let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
+            MsgWaitForMultipleObjects(Some(&thread), false, INFINITE, QS_SENDMESSAGE)
+        };
+        // Anything but "a message was sent": the thread ended, or no wait can be had.
+        if woke.0 != WAIT_OBJECT_0.0 + 1 {
+            break;
+        }
+    }
+    let _ = t.join();
 }
 
 /// The session is ending: gives the taskbar back before WM_ENDSESSION is answered, as Windows may
@@ -506,5 +525,36 @@ pub fn recover(data: &Path, main_class: PCWSTR) {
     let _turn = Turn::take();
     if rescue::pending(&file) {
         Explorer.recover_at_sign_in(true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn joining_answers_sent_messages_and_keeps_posted_ones() {
+        // SAFETY: a message-only window of this thread, destroyed below.
+        unsafe {
+            let h = CreateWindowExW(Default::default(), w!("STATIC"), None, Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap();
+            for n in [1, 2] {
+                PostMessageW(Some(h), WM_APP, WPARAM(n), LPARAM(0)).unwrap();
+            }
+            let to = h.0 as isize;
+            let answered = std::sync::Arc::new(AtomicBool::new(false));
+            let seen = answered.clone();
+            join_answering(std::thread::spawn(move || {
+                // Timed, so that a join that answers nothing fails instead of hanging.
+                let r = SendMessageTimeoutW(HWND(to as *mut _), WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, 5000, None);
+                seen.store(r.0 != 0, Ordering::SeqCst);
+            }));
+            assert!(answered.load(Ordering::SeqCst));
+            let mut msg = MSG::default();
+            for n in [1, 2] {
+                assert!(PeekMessageW(&mut msg, Some(h), WM_APP, WM_APP, PM_REMOVE).as_bool());
+                assert_eq!(msg.wParam.0, n);
+            }
+            DestroyWindow(h).unwrap();
+        }
     }
 }

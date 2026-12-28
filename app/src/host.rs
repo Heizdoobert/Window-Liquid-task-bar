@@ -2335,7 +2335,8 @@ fn set_window_app_id(hwnd: HWND, id: &str) {
 }
 
 fn message_box(title: &str, text: &str, question: bool) -> bool {
-    let flags = if question { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+    // A question is asked in front: a box with no owner and no dock button can open behind other windows.
+    let flags = if question { MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST } else { MB_OK | MB_ICONINFORMATION };
     // SAFETY: a plain modal box.
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), flags) == IDYES }
 }
