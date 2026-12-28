@@ -807,6 +807,14 @@ pub fn popup_region(old: Option<Rect>, need: Rect, fresh: Rect, scale: f32) -> O
     Some(if both.w * both.h <= UNION_MAX * scale * scale { both } else { fresh })
 }
 
+/// The wallpaper to read ahead for panels expected in `windows` (screen pixels): `popup_region`
+/// over them in turn, so past `UNION_MAX` the later ones win. Empty without windows.
+pub fn panels_region(windows: &[Rect], screen: Rect, scale: f32) -> Rect {
+    let r = windows.iter().fold(None, |old, &win| popup_region(old, popup_need(win, screen, scale), popup_read(win, screen, scale), scale).or(old));
+    let r = r.unwrap_or_default();
+    Rect::new(r.x, r.y, r.w.max(0.0), r.h.max(0.0))
+}
+
 /// Whether a pop-up under live glass shows the tint alone, for the first picture: the screen is
 /// watched; or it has not failed and the dock is up or on its way, which is when it gets watched.
 pub fn waits_for_glass(watched: bool, failures: u32, dock_coming: bool) -> bool {
@@ -1429,6 +1437,61 @@ mod tests {
             assert_eq!((read.right(), read.bottom()), (screen.right(), screen.bottom()), "x{scale}");
             assert_eq!((read.w, read.h), (px(520.0), px(720.0)), "x{scale}");
         }
+    }
+
+    /// The windows of panels `sizes` (DIP) opened from the right end of a dock at `edge`.
+    fn panel_windows(screen: Rect, scale: f32, edge: Edge, sizes: &[(f32, f32)]) -> Vec<Rect> {
+        let px = |dip: f32| (dip * scale).round();
+        let bar = frame(screen, scale, edge, &Metrics::STANDARD, px(20.0)).bar;
+        sizes
+            .iter()
+            .map(|&(w, h)| {
+                let (w, h) = (px(w), px(h));
+                let (x, y) = edge.popup_at(bar, (screen.right() - px(60.0)) as i32, (w as i32, h as i32), px(10.0) as i32, px(8.0) as i32, screen);
+                popup_window(Rect::new(x as f32, y as f32, w, h), px(SHADOW_ROOM), screen, Some((edge, bar)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn panels_region_holds_what_each_panel_needs() {
+        // Control center, calendar, network, sound (DIP).
+        let sizes = [(360.0, 380.0), (340.0, 472.0), (360.0, 300.0), (360.0, 520.0)];
+        for scale in [1.0f32, 1.5, 2.0] {
+            let (w, h) = ((1920.0 * scale).round(), (1080.0 * scale).round());
+            // The main screen, and a second one left of and above it.
+            for screen in [Rect::new(0.0, 0.0, w, h), Rect::new(-w, -h, w, h)] {
+                for edge in [Edge::Bottom, Edge::Top] {
+                    let windows = panel_windows(screen, scale, edge, &sizes);
+                    let region = panels_region(&windows, screen, scale);
+                    let case = format!("x{scale} {edge:?} {screen:?}: {region:?}");
+                    assert!(holds(screen, region), "{case}");
+                    assert!(region.w * region.h <= UNION_MAX * scale * scale, "{case}");
+                    for &win in &windows {
+                        assert!(holds(region, popup_need(win, screen, scale)), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panels_region_on_small_screens_and_without_panels() {
+        for scale in [1.0f32, 1.5, 2.0] {
+            // Smaller than a panel, both ways.
+            for screen in [Rect::new(0.0, 0.0, 800.0, 600.0), Rect::new(-320.0, -200.0, 320.0, 200.0)] {
+                for edge in [Edge::Bottom, Edge::Top] {
+                    let windows = panel_windows(screen, scale, edge, &[(360.0, 520.0), (340.0, 472.0)]);
+                    let region = panels_region(&windows, screen, scale);
+                    assert!(region.w > 0.0 && region.h > 0.0 && holds(screen, region), "x{scale} {edge:?} {region:?}");
+                }
+            }
+        }
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(panels_region(&[], screen, 1.0), Rect::default());
+        // A window wholly off the screen has no size there, never a negative one.
+        let off = panels_region(&[Rect::new(5000.0, 5000.0, 100.0, 100.0)], screen, 1.0);
+        assert!(off.w >= 0.0 && off.h >= 0.0, "{off:?}");
     }
 
     #[test]

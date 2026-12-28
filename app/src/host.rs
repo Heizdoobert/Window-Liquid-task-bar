@@ -890,7 +890,7 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
             layout::Edge::Top => (outer, inner),
         };
         let a = b.screen.area;
-        b.backdrop = Some(liquid::backdrop(&b.screen, RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below }));
+        b.backdrop = Some(liquid::backdrop(&b.screen, RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below }, &liquid::style()));
         if perf::on() {
             log(&format!("wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
         }
@@ -962,7 +962,7 @@ fn popup_wallpaper(b: &mut Bar, win: Rect, s: f32) -> Option<&liquid::Backdrop> 
     if let Some(r) = layout::popup_region(old, need, layout::popup_read(win, screen, s), s) {
         // ponytail: one wallpaper decode on the UI thread; read it on a thread if it janks.
         let t = now();
-        b.popup_backdrop = Some(liquid::backdrop(&b.screen, RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 }));
+        b.popup_backdrop = Some(liquid::backdrop(&b.screen, RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 }, &liquid::style()));
         if perf::on() {
             log(&format!("panel wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
         }

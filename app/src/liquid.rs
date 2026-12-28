@@ -156,8 +156,9 @@ fn wallpaper_of(screen: &Screen) -> Wallpaper {
 /// Reads the wallpaper behind `band` of `screen` (screen pixels, cut to the screen), and
 /// blurs it. One file decoded and up to a few million pixels: call it when the wallpaper or
 /// the band changes, not per frame. Solid glass shows none of it, so nothing is read then: call
-/// it again when the mode changes (`restyle`).
-pub fn backdrop(screen: &Screen, band: RECT) -> Backdrop {
+/// it again when the mode changes (`restyle`). Any thread with COM may call it: the look is
+/// `style`, as `style()` holds it on the UI thread only.
+pub fn backdrop(screen: &Screen, band: RECT, style: &Style) -> Backdrop {
     let a = screen.area;
     let (sw, sh) = ((a.right - a.left).max(1) as usize, (a.bottom - a.top).max(1) as usize);
     let x0 = (band.left - a.left).clamp(0, sw as i32 - 1) as usize;
@@ -165,7 +166,7 @@ pub fn backdrop(screen: &Screen, band: RECT) -> Backdrop {
     let y0 = (band.top - a.top).clamp(0, sh as i32 - 1) as usize;
     let y1 = ((band.bottom - a.top).clamp(y0 as i32 + 1, sh as i32)) as usize;
     let (x, y, w, h) = (a.left + x0 as i32, a.top + y0 as i32, x1 - x0, y1 - y0);
-    if style().mode == GlassMode::Solid {
+    if style.mode == GlassMode::Solid {
         return Backdrop::unread(x, y, w, h);
     }
     let (path, fit, bg) = wallpaper_of(screen);
@@ -179,7 +180,7 @@ pub fn backdrop(screen: &Screen, band: RECT) -> Backdrop {
     if w < sw {
         px = crate::layout::crop_columns(&px, sw, x0, x1);
     }
-    Backdrop::new(x, y, w, h, px, &style(), screen.scale)
+    Backdrop::new(x, y, w, h, px, style, screen.scale)
 }
 
 /// Draws the wallpaper, fitted as Windows does, into `out`: the screen's rows from `y0` on.
