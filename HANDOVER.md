@@ -4,14 +4,13 @@ Tài liệu này dành cho người (hoặc coding agent) tiếp tục dự án 
 
 **Điều quan trọng nhất: phiên bản này chưa từng chạy thường trên Windows 11 thật.** Code chủ yếu được viết trên Linux và cross-build sang Windows; trên Windows mới build, chạy unit test và chạy ở chế độ `--qa` (người dùng thử tay một lần; `qa\qa.ps1`, kết quả ở phần 7).
 
-**Mọi phần đã được gộp vào branch `integrate`.** `main` mới chỉ có `lt/taskband` (PR #1) và chưa có guard, phím khẩn cấp: đừng chạy thật bản `main`.
+**`main` đã có toàn bộ phần việc của branch `integrate`.** Làm tiếp trên một branch tạo từ `main`.
 
 Việc tiếp theo, theo thứ tự:
 
-1. Thử `integrate` trên Windows 11 theo phần 5, ghi kết quả vào phần 8.
+1. Thử `main` trên Windows 11 theo phần 5, ghi kết quả vào phần 8.
 2. Sửa những gì hỏng.
 3. Làm các mục còn mở ở phần 6.
-4. Merge `integrate` vào `main`.
 
 PR #2 (`lt/dock`) đã được `integrate` thay thế, không merge riêng.
 

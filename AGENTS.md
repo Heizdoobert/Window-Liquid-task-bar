@@ -1,9 +1,8 @@
 # liquid-taskbar: instructions for coding agents
 
 You are continuing an unfinished project: a Rust replacement for the Windows 11 taskbar, forked
-from Glassbar. **All the new work is merged on the `integrate` branch**; `main` has only part of it
-(PR #1). Your job is to test `integrate` on real Windows 11, fix what fails, finish the open items,
-then merge `integrate` into `main`.
+from Glassbar. **`main` has all the work of the `integrate` branch.** Your job is to test it on real
+Windows 11, fix what fails and finish the open items, on a branch from `main`.
 
 ## Before you change anything
 
@@ -19,7 +18,7 @@ then merge `integrate` into `main`.
 ```powershell
 git config user.email "147192155+Heizdoobert@users.noreply.github.com"
 git fetch --all
-git switch integrate
+git switch -c fix/windows-11 origin/main
 ```
 
 Then follow HANDOVER.md: the first run is section 5, the checks are section 8.
@@ -56,9 +55,9 @@ commit: what was checked, which items are done, and the real test output.
   code in THIRD-PARTY-NOTICES.md in the same commit.
 - Put new decisions in modules without Win32 types, with a test.
 - Fix the cause, keep changes small, and add no features outside the handover without asking.
-- Work on `integrate` or a branch from it. Do not push to `main`, force-push or delete an `lt/*`
-  branch unless the user asks. This repository is public: no secrets, logs, personal paths or
-  private email addresses in commits.
+- Work on a branch from `main`. Do not push to `main`, force-push or delete an `lt/*` branch unless
+  the user asks. This repository is public: no secrets, logs, personal paths or private email
+  addresses in commits.
 - Never open pull requests, issues or releases on the original Glassbar repository.
 
 ## When you stop
