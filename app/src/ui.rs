@@ -268,7 +268,7 @@ impl App {
             .collect();
         let tray: Vec<Value> = self.tray.iter().map(|t| json!({ "tip": t.tip, "shown": t.promoted })).collect();
         let rows: Vec<Value> = self.launcher.rows.iter().take(12).map(|r| json!({ "name": r.name, "kind": r.kind.label() })).collect();
-        let popup = match &self.popup.kind {
+        let mut popup = match &self.popup.kind {
             None => Value::Null,
             Some(PopupKind::Label(t)) => json!({ "label": t }),
             Some(PopupKind::Previews { windows, .. }) => json!({ "previews": windows.iter().map(|(_, t)| t.clone()).collect::<Vec<_>>() }),
@@ -297,6 +297,12 @@ impl App {
                 "apps": self.mixer.apps.iter().map(|a| json!({ "name": a.name, "volume": a.volume, "muted": a.muted })).collect::<Vec<_>>(),
             } }),
         };
+        // Where the panel and its window are, in screen pixels: x, y, width, height.
+        if let Value::Object(o) = &mut popup {
+            let p = &self.popup;
+            o.insert("panel".into(), json!([p.x, p.y, p.w, p.h]));
+            o.insert("window".into(), json!(p.win));
+        }
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
         json!({

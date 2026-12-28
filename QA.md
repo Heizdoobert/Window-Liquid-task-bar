@@ -6,7 +6,9 @@ A release passes all of these:
 2. `cargo test`: all pass.
 3. `qa\qa.ps1`: exit 0. It runs Glassbar in QA mode against made-up program windows and checks
    start-up (S), the dock (D), previews (P), menus and pins (M), the tray (T), the system
-   buttons (B), the Sofa button (D11), the control center, calendar
+   buttons (B), the Sofa button (D11), Win+A and Win+N by their message, the pop-up's window and
+   the margin around its panel (C25–C28, M7), the panels switched off (C29), the control center,
+   calendar
    and now playing (C4–C12), the sound page with outputs, the volume and each app's volume (C13–C17, C24), Win
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
    the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
@@ -17,12 +19,13 @@ A release passes all of these:
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
    on a locked, sleeping or unattended PC they are skipped. Run it from a window at the desk
    to cover them.
-4. `qa\desktop.ps1` on the installed build, at the desk (K1–K17): Windows' taskbar hidden
+4. `qa\desktop.ps1` on the installed build, at the desk (K1–K20): Windows' taskbar hidden
    while Glassbar runs, maximized windows use the whole screen with auto-hide (or stop above
    the dock without it), tray icons come to Glassbar,
    Win opens the launcher with the keyboard, Esc closes it, Win+E still opens File Explorer,
    the launcher replaces Windows' Start menu when that opens anyway, a second
-   start at sign-in, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
+   start at sign-in, Win+A and Win+N open Glassbar's panels (Windows' own with
+   `glass_panels = false`), the taskbar stays hidden after a display change message, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
    again at the end.
 
 `qa\desktop.ps1` reads `%APPDATA%\liquid-taskbar\config.toml` and checks the Run key for start with
@@ -30,6 +33,30 @@ Windows (K13, K14), not a sign-in task. Both scripts were updated but have only 
 run (see HANDOVER.md), so run `qa\desktop.ps1` before trusting it.
 
 ## Results
+
+### Liquid panels: not run
+
+Added for the panels and not yet run on Windows. The scripts were not parsed either (there was
+no PowerShell where they were written).
+
+| Check | What it looks at | Result |
+| --- | --- | --- |
+| C25 | Win+A's message opens the control center, again closes it | not run |
+| C26 | Win+N's message opens the calendar, again closes it | not run |
+| C27 | The panel stays on its screen; its window adds at most 20 DIP a side and stops at the dock | not run |
+| C28 | A click in the margin presses nothing | not run |
+| C29 | With `glass_panels = false` the clock presses Windows' keys and the messages do nothing | not run |
+| M7 | First and last preview card and menu row take their click | not run |
+| K18 | Win+A opens Glassbar's panel (Windows' own with the panels off) | not run |
+| K19 | The same for Win+N | not run |
+| K20 | The taskbar stays hidden after a display change message | not run |
+
+`qa\qa.ps1` also saves a label's picture (`shots\label.png`) beside the panels, menu and
+previews. For pictures of the glass over a known backdrop, set `GLASSBAR_WALLPAPER` to a PNG
+first; not run either.
+
+C25 and C26 do not press keys (a QA run has no hook): K18 and K19 do. K20 posts the message
+only, so a real change of screens, scale or resolution is still checked by hand.
 
 The results below are from the original Glassbar, not from liquid-taskbar.
 

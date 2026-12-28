@@ -27,7 +27,31 @@ public static class QaWin {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
   [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+  [DllImport("user32.dll")] static extern IntPtr MonitorFromWindow(IntPtr h, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO i);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int L, T, R, B; }
+  [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int Size; public RECT Monitor, Work; public uint Flags; }
+  // These three answer in physical pixels, as the app counts, at any display scale: the thread
+  // is DPI aware for the call only, so the rest of the script (the shots) stays as it was.
+  static IntPtr Aware() { return SetThreadDpiAwarenessContext((IntPtr)(-4)); }
+  public static RECT Window(IntPtr h) {
+    IntPtr was = Aware(); RECT r; GetWindowRect(h, out r); SetThreadDpiAwarenessContext(was); return r;
+  }
+  public static RECT Screen(IntPtr h) {
+    IntPtr was = Aware();
+    MONITORINFO i = new MONITORINFO(); i.Size = Marshal.SizeOf(typeof(MONITORINFO));
+    GetMonitorInfo(MonitorFromWindow(h, 2), ref i);
+    SetThreadDpiAwarenessContext(was); return i.Monitor;
+  }
+  // WM_NCHITTEST at a point of the screen: -1 is HTTRANSPARENT, 1 HTCLIENT.
+  public static long HitTest(IntPtr h, int x, int y) {
+    IntPtr was = Aware();
+    long hit = SendMessage(h, 0x84, IntPtr.Zero, (IntPtr)(long)(uint)((y << 16) | (x & 0xffff))).ToInt64();
+    SetThreadDpiAwarenessContext(was); return hit;
+  }
 }
 '@
 
@@ -153,10 +177,10 @@ function Fingerprint {
   $parts -join '|'
 }
 
-# Messages (WM_APP + n, as host.rs numbers them) and the dock's spot codes (ui::Spot).
+# Messages (WM_APP + n, as messages.rs numbers them) and the dock's spot codes (ui::Spot).
 $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x8000 + 63; Drag = 0x8000 + 64;
         Popup = 0x8000 + 65; State = 0x8000 + 66; Wheel = 0x8000 + 67; Row = 0x8000 + 68; WinNum = 0x8000 + 69;
-        Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81 }
+        Desktop = 0x8000 + 70; Point = 0x8000 + 71; Flash = 0x8000 + 81; Panels = 0x8000 + 46 }
 $Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Control = 1010; Search = 1011; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
 $Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
@@ -189,6 +213,15 @@ function Item-Index($s, [string]$name) {
   -1
 }
 function Item($s, [string]$name) { $s.items | Where-Object { $_.name -eq $name } | Select-Object -First 1 }
+# A left click in the pop-up at (x, y) of its panel, as the mouse would make it: in window pixels,
+# so the app has to take the shadow's margin off.
+function Panel-Click($s, [double]$x, [double]$y) {
+  $at = Lparam ($x + $s.popup.panel[0] - $s.popup.window[0]) ($y + $s.popup.panel[1] - $s.popup.window[1])
+  Post $script:popup 0x0201 1 $at
+  Post $script:popup 0x0202 0 $at
+  Start-Sleep -Milliseconds 700
+}
+function Lparam([int]$x, [int]$y) { [int64](($y -band 0xffff) * 65536 + ($x -band 0xffff)) }
 
 $VK = @{ Enter = 0x0D; Esc = 0x1B; Back = 0x08; Down = 0x28; Up = 0x26 }
 function Key([string]$k) {
@@ -258,9 +291,9 @@ $before = Fingerprint
 $script:interactive = [QaWin]::GetForegroundWindow() -ne [IntPtr]::Zero
 Remove-Item -Recurse -Force $qaDir -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $qaDir | Out-Null
-# The settings the checks start from, neither of them the default: auto-hide on (O2 and C2 turn
-# it off), and the app's own panels (with them off, the status buttons and the clock press
-# Windows' keys instead of opening the pages checked here).
+# The settings the checks start from: auto-hide on (not the default; O2 and C2 turn it off), and
+# the app's own panels (the default; with them off, the status buttons and the clock press
+# Windows' keys instead of opening the pages checked here. C29 turns them off for a moment).
 Set-Content $config -Encoding ascii -Value 'autohide = true', 'glass_panels = true'
 # A crash in a check must not leave the app running (the body is not indented, to keep it as it was).
 try {
@@ -332,6 +365,9 @@ Mark; Main-Post $M.Popup $at 1 900
 $s = State
 Check 'P-2 a preview''s close button closes that window' ((Standin-Log 'Notes 2') -contains 'close' -and (Item $s 'Notes').windows -eq 1)
 Main-Post $M.Hover 9999 0
+Main-Post $M.Hover $Spot.Launcher 0 600
+Shot $script:popup 'label'
+Main-Post $M.Hover 9999 0
 
 # Menu, pinning, reordering.
 $s = State; $ni = Item-Index $s 'Notes'
@@ -354,6 +390,38 @@ Main-Post $M.Drag 0 1
 $s = State
 $pins = @((Read-Config $config).pins)
 Check 'M4 dragging reorders pins, and the order is saved' ($s.items[0].name -eq 'Mail' -and $pins[0] -eq 'Mail') ($pins -join ', ')
+
+# The first and last row of a preview strip and of a menu, clicked near their far edges: a click
+# that forgot the window's margin would land on the next row, or on nothing. A button of its own
+# with two windows, closed by the menu's last row.
+$rowsA = Standin 'Rows A' @('--aumid', 'Glassbar.QA.Rows')
+$rowsB = Standin 'Rows B' @('--aumid', 'Glassbar.QA.Rows')
+Start-Sleep -Milliseconds 500
+$s = State
+$ri = $s.items.Count - 1
+$k = [QaWin]::GetDpiForWindow($script:popup) / 96.0
+$picked = @()
+# A card is 236 DIP wide, 4 DIP in from the panel's edge.
+foreach ($right in 237, 473) {
+  Main-Post $M.Hover 9999 0
+  Main-Post $M.Hover $ri 0 600
+  $s = State
+  Mark; Panel-Click $s ($right * $k) ($s.popup.panel[3] - 7 * $k)
+  $picked += (Since | Where-Object { $_ -match 'popup click Window\((\d+)\)' } | Select-Object -First 1) -replace '.*popup click Window\((\d+)\).*', '$1'
+}
+$want = @("$([int64]$rowsA)", "$([int64]$rowsB)")
+Check 'M7 a preview''s first and last card take their click' ($picked.Count -eq 2 -and $picked[0] -ne $picked[1] -and $picked[0] -in $want -and $picked[1] -in $want) "clicked $($picked -join ', '), windows $($want -join ', ')"
+Main-Post $M.Hover 9999 0
+# A menu's rows are 34 DIP high, 6 DIP in from the panel's top and bottom.
+Main-Post $M.Click $ri $Press.Right
+$s = State
+Mark; Panel-Click $s ($s.popup.panel[2] / 2) ((6 + 34 - 3) * $k)
+$firstRow = Logged 'popup click Menu\(0\)'
+Main-Post $M.Click $ri $Press.Right
+$s = State
+$last = @($s.menu).Count - 1
+Mark; Panel-Click $s ($s.popup.panel[2] / 2) ($s.popup.panel[3] - (6 + 3) * $k)
+Check 'M7 a menu''s first and last row take their click' ($firstRow -and (Logged "popup click Menu\($last\)") -and (Standin-Log 'Rows A') -contains 'close') "last row $last"
 
 # ---------------------------------------------------------------- tray
 $s = State
@@ -486,6 +554,47 @@ Main-Post $M.Click $Spot.Control $Press.Left 400
 Main-Post $M.Win 0 0 400
 $s = State
 Check 'C18 Start with the control center open closes it, without opening the search' ($null -eq $s.popup -and -not $s.launcher.open)
+# ---------------------------------------------------------------- Win+A, Win+N and the window
+# The hook is not set in a QA run: the message it would post is posted here.
+Main-Post $M.Panels 0 0 800
+$s = State
+$opened = $null -ne $s.popup.control
+if ($opened) {
+  $p = @($s.popup.panel); $w = @($s.popup.window)
+  $k = [QaWin]::GetDpiForWindow($script:popup) / 96.0
+  $room = [math]::Round(20 * $k)
+  $screen = [QaWin]::Screen($script:popup)
+  $real = [QaWin]::Window($script:popup)
+  # The dock's window is `room` taller than the dock, on its inner side (the dock is at the
+  # bottom here).
+  $dockTop = [QaWin]::Window($script:bar).T + $room
+  # Left, top, right, bottom.
+  $sides = @(($p[0] - $w[0]), ($p[1] - $w[1]), ($w[0] + $w[2] - $p[0] - $p[2]), ($w[1] + $w[3] - $p[1] - $p[3]))
+  $inside = $p[0] -ge $screen.L -and $p[1] -ge $screen.T -and ($p[0] + $p[2]) -le $screen.R -and ($p[1] + $p[3]) -le $screen.B
+  $margins = -not ($sides | Where-Object { $_ -lt 0 -or $_ -gt $room }) -and $w[2] -gt $p[2] -and $w[3] -gt $p[3]
+  $same = $real.L -eq $w[0] -and $real.T -eq $w[1] -and ($real.R - $real.L) -eq $w[2] -and ($real.B - $real.T) -eq $w[3]
+  Check 'C27 the panel stays on its screen; its window adds at most 20 DIP a side and stops at the dock' ($inside -and $margins -and $same -and ($w[1] + $w[3]) -le $dockTop) "panel $($p -join ','); window $($w -join ','); dock from $dockTop; scale $k"
+  # A click in the margin above the panel: not the panel's to take (the hit test), and a mouse
+  # message there all the same presses nothing.
+  $x = [int]($p[0] + $p[2] / 2)
+  $above = [QaWin]::HitTest($script:popup, $x, [int](($p[1] + $w[1]) / 2))
+  $within = [QaWin]::HitTest($script:popup, $x, [int]($p[1] + $p[3] / 2))
+  Mark; Panel-Click $s ($p[2] / 2) (-$sides[1] / 2)
+  $s = State
+  Check 'C28 a click in the margin presses nothing' ($sides[1] -gt 0 -and $above -eq -1 -and $within -eq 1 -and -not (Logged 'popup click') -and $null -ne $s.popup.control) "hit test $above in the margin, $within in the panel"
+} else {
+  Check 'C27 the panel stays on its screen; its window adds at most 20 DIP a side and stops at the dock' $false 'no panel'
+  Check 'C28 a click in the margin presses nothing' $false 'no panel'
+}
+Main-Post $M.Panels 0 0 600
+$s = State
+Check 'C25 Win+A''s message opens the control center, again closes it' ($opened -and $null -eq $s.popup)
+Main-Post $M.Panels 1 0 800
+$s = State
+$opened = $null -ne $s.popup.calendar
+Main-Post $M.Panels 1 0 600
+$s = State
+Check 'C26 Win+N''s message opens the calendar, again closes it' ($opened -and $null -eq $s.popup)
 # ---------------------------------------------------------------- controller (pad::WM_PAD)
 $Pad = @{ Msg = 0x8000 + 32; Guide = 1; A = 2; B = 4; Left = 8; Right = 16; Up = 32; Down = 64; Menu = 128 }
 Main-Post $Pad.Msg $Pad.Guide 0 300
@@ -618,6 +727,26 @@ Check 'C2 settings are saved' ($set.autoHide -eq $false -and $set.webSearch -mat
 Main-Post $M.Click $Spot.Clock $Press.Right
 Main-Post $M.Cmd $Cmd.AutoHide
 Check 'C3 a setting turns back on' ((Wait-Config { param($c) $c.autoHide -eq $true }).autoHide -eq $true)
+
+# The panels off, as a person turns them off: in the QA folder's config.toml, read again at once.
+function Set-Panels([string]$value) {
+  $text = [IO.File]::ReadAllText($config) -replace '(?m)^glass_panels\s*=\s*(true|false)', "glass_panels = $value"
+  [IO.File]::WriteAllText($config, $text)
+  for ($i = 0; $i -lt 20; $i++) {
+    if ("$((State).settings.glassPanels)" -eq $value) { return $true }
+    Start-Sleep -Milliseconds 250
+  }
+  $false
+}
+$off = Set-Panels 'false'
+Mark; Main-Post $M.Click $Spot.Clock $Press.Left 600
+$keys = Logged 'action keys \[91, 78\]'
+Main-Post $M.Panels 0 0 600
+$s = State
+Main-Post $M.Panels 1 0 600
+$s2 = State
+Check 'C29 with glass_panels = false the clock presses Windows'' keys and Win+A, Win+N messages do nothing' ($off -and $keys -and $null -eq $s.popup -and $null -eq $s2.popup)
+Set-Panels 'true' | Out-Null
 
 # ---------------------------------------------------------------- closing windows
 $s = State; $ni = Item-Index $s 'Notes'

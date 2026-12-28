@@ -5,9 +5,11 @@
   is killed, and Glassbar comes back by itself after a crash; maximized windows stop above the dock
   (or get the whole screen with auto-hide); the notification area is Glassbar's; the Windows key
   opens Windows' Start, or, with own_launcher = true in config.toml, the launcher, also when
-  Windows' Start opened; Win+E still opens File Explorer; start with Windows is the Run entry.
+  Windows' Start opened; Win+E still opens File Explorer; Win+A and Win+N open Glassbar's panels
+  (Windows' own with glass_panels = false); the taskbar stays hidden after a display change
+  message; start with Windows is the Run entry.
   Reads %APPDATA%\liquid-taskbar\config.toml and changes no setting: run it once with each value
-  of own_launcher to cover both. Glassbar is running again at the end. Writes shots\desktop.txt.
+  of own_launcher, and of glass_panels, to cover both. Glassbar is running again at the end. Writes shots\desktop.txt.
   Exit code 0 = all pass.
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1
@@ -56,14 +58,14 @@ public static class StartMenu { static IAppVis a = (IAppVis)new AppVis(); public
 # The parts of config.toml the checks read. A key that is not in the file is $null, so a check
 # never passes on a setting that was not written.
 function Read-Config([string]$path) {
-  $c = @{ autoHide = $null; overFullScreen = $null; ownLauncher = $null; webSearch = $null }
+  $c = @{ autoHide = $null; overFullScreen = $null; ownLauncher = $null; glassPanels = $null; webSearch = $null }
   $names = New-Object System.Collections.Generic.List[string]
-  $flags = @{ autohide = 'autoHide'; over_full_screen = 'overFullScreen'; own_launcher = 'ownLauncher' }
+  $flags = @{ autohide = 'autoHide'; over_full_screen = 'overFullScreen'; own_launcher = 'ownLauncher'; glass_panels = 'glassPanels' }
   # '' while in the top-level keys, which all come before the first table.
   $table = ''
   foreach ($line in @(Get-Content $path -Encoding UTF8 -ErrorAction SilentlyContinue)) {
     if ($line -match '^\s*(\[\[?[^\]]+\]\]?)\s*(#.*)?$') { $table = $Matches[1]; continue }
-    if ($table -eq '' -and $line -cmatch '^\s*(autohide|over_full_screen|own_launcher)\s*=\s*(true|false)\s*(#.*)?$') {
+    if ($table -eq '' -and $line -cmatch '^\s*(autohide|over_full_screen|own_launcher|glass_panels)\s*=\s*(true|false)\s*(#.*)?$') {
       $c[$flags[$Matches[1]]] = $Matches[2] -eq 'true'
       continue
     }
@@ -122,6 +124,8 @@ $screenH = [DeskWin]::GetSystemMetrics(1)
 $settings = Read-Config (Join-Path $env:APPDATA 'liquid-taskbar\config.toml')
 $auto = [bool]$settings.autoHide
 $own = [bool]$settings.ownLauncher
+# On unless the file says false (the default).
+$panels = $settings.glassPanels -ne $false
 if ($auto) {
   Check 'K2 auto-hide: maximized windows use the whole screen' ($screenH - $wa.B -le 2) "work area ends $($screenH - $wa.B) px above the bottom"
 } else {
@@ -186,6 +190,40 @@ if ($own) {
 }
 Press @(0x1B)
 Check 'K16 Esc then goes back to the program that was in front' (Wait-Until { [DeskWin]::GetForegroundWindow() -eq $app } 1500)
+
+# Win+A and Win+N. Our panel is the pop-up window, which takes no focus; Windows' own flyouts
+# come to the front.
+function Panel-Shown { [DeskWin]::IsWindowVisible((Win 'GlassbarPopup')) }
+function Flyout-Front { (Get-Process -Id (Owner ([DeskWin]::GetForegroundWindow())) -ErrorAction SilentlyContinue).ProcessName -match '^(ShellExperienceHost|ShellHost)$' }
+foreach ($k in @(@('K18', 'A', 0x41), @('K19', 'N', 0x4E))) {
+  $id, $letter, $vk = $k
+  # A name left by the pointer on the dock would pass for a panel.
+  Wait-Until { -not (Panel-Shown) } 1500 | Out-Null
+  try {
+    Press @(0x5B, $vk)
+    if ($panels) {
+      $open = Wait-Until { Panel-Shown } 2000
+      Start-Sleep -Milliseconds 700   # Windows' flyout would be up by now
+      $ok = $open -and (Panel-Shown) -and -not (Flyout-Front)
+      Press @(0x5B, $vk)
+      $closed = Wait-Until { -not (Panel-Shown) } 2000
+      Check "$id Win+$letter opens Glassbar's panel, again closes it" ($ok -and $closed)
+    } else {
+      $open = Wait-Until { Flyout-Front } 2500
+      Check "$id Win+$letter opens Windows' own flyout" ($open -and -not (Panel-Shown))
+    }
+  } finally {
+    # A failure leaves no panel or flyout open.
+    if (Panel-Shown) { Press @(0x5B, $vk) }
+    if (Flyout-Front) { Press @(0x1B) }
+    Start-Sleep -Milliseconds 400
+  }
+}
+
+# Only the message a display change sends (WM_DISPLAYCHANGE): the screens are left as they are.
+[DeskWin]::PostMessage((Win 'Glassbar'), 0x007E, [IntPtr]32, [IntPtr]::Zero) | Out-Null
+Start-Sleep -Milliseconds 4000   # it looks again after 0.3, 1 and 3 s
+Check 'K20 the taskbar is still hidden after a display change message' ((Glassbar) -and -not [DeskWin]::IsWindowVisible((Explorer-Taskbar)))
 
 # Start with Windows is the Run entry itself (no setting beside it), unless Windows' own startup
 # switch (StartupApproved, an odd first byte) turned it off. The sign-in task older versions made
