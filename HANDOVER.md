@@ -357,7 +357,7 @@ Một lượt trên một PC Windows 11, gộp cả ba phần của `perf/smooth
 
 ### (a) Chuẩn bị, làm trước mọi thứ
 
-- [ ] **1.** Lấy branch. `perf/smooth-panels` **chưa được push** tại thời điểm viết; nó phải lên remote (hoặc được chép sang máy Windows) trước. `git fetch origin`, `git switch perf/smooth-panels` (tên remote có thể khác). Phải thấy: `git log --oneline -1` là commit mới nhất của branch.
+- [ ] **1.** Lấy branch. Branch là `perf/smooth-panels` (PR #12). `git fetch origin`, `git switch perf/smooth-panels` (tên remote có thể khác). Phải thấy: `git log --oneline -1` là commit mới nhất của branch.
 - [ ] **2.** Build và test bản "sau" (PowerShell tại thư mục repo, toolchain ở phần 4):
   ```powershell
   $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
