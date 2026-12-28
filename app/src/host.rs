@@ -223,6 +223,7 @@ fn config_changed(app: &mut App) {
     // Read again too: with `windows_on`, a window's screen matters from now on.
     app.windows_changed();
     winkey::set_own_launcher(app.store.config().own_launcher);
+    winkey::set_panels(app.store.config().glass_panels);
     // `windows_on` alone makes no new docks.
     watch_moves(app);
     status::set_clock_format(&app.store.config().clock_format);
@@ -238,6 +239,36 @@ fn config_changed(app: &mut App) {
     app.dirty_bars();
     app.launcher.dirty = true;
     app.popup.dirty = true;
+}
+
+/// Win+A (the control center) or Win+N (the calendar): as a click on the first dock's button, so
+/// the same key again closes the panel.
+fn open_panels(app: &mut App, calendar: bool) {
+    if !app.store.flag("glassPanels") || app.bars.is_empty() {
+        return;
+    }
+    if app.launcher.open {
+        app.close_launcher();
+    }
+    // An auto-hide dock may never have been drawn: the panel is placed by its button.
+    view::layout_bar(app, 0);
+    let spot = if calendar { Spot::Clock } else { Spot::Control };
+    app.click(0, spot, tray::Press::Left, false, false, false);
+    if app.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
+        // The dock comes with its panel, and with auto-hide goes away after it.
+        let bar = app.popup.bar;
+        app.bars[bar].out |= app.hides();
+        app.place_bar(bar);
+    }
+}
+
+/// Asks once whether to use the panels, on a thread of its own: the docks go on meanwhile. No
+/// answer (the app quits first) asks again next time.
+fn ask_for_panels(main: isize) {
+    std::thread::spawn(move || {
+        let yes = message_box("Glassbar", "Glassbar can now open its own network, sound, quick settings and calendar panels in place of Windows'. Use them? You can change this with glass_panels in config.toml.", true);
+        post(main, WM_PANELS_ANSWER, usize::from(yes));
+    });
 }
 
 fn request_draw(app: &App) {
@@ -1237,6 +1268,12 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     if !app.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
                         kill_timer(app.main, T_PANEL);
                         PANEL_DOWN.set(true);
+                        // A dock brought up over a full-screen program for its panel leaves it.
+                        for i in 0..app.bars.len() {
+                            if app.bars[i].covered {
+                                app.place_bar(i);
+                            }
+                        }
                     } else if !app.qa {
                         // A press anywhere but the panel (or the dock, whose own click handles
                         // it) closes the panel.
@@ -1483,6 +1520,17 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 }
             }
             qa_state(app, msg);
+            Some(LRESULT(0))
+        }
+        WM_PANELS => {
+            open_panels(app, w.0 == 1);
+            Some(LRESULT(0))
+        }
+        WM_PANELS_ANSWER => {
+            app.store.answer_panels(w.0 != 0);
+            app.store.flush();
+            winkey::set_panels(app.store.config().glass_panels);
+            app.dirty_bars();
             Some(LRESULT(0))
         }
         WM_DOCKFOCUS => {
@@ -2437,6 +2485,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let gfx = make_gfx(main, qa)?;
     let mut store = store::Store::open(&data);
     winkey::set_own_launcher(store.config().own_launcher);
+    winkey::set_panels(store.config().glass_panels);
     if let Some(why) = store.take_problem() {
         show_problem(why);
     }
@@ -2541,6 +2590,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     }
     hook_events(qa);
     make_bars(&mut app);
+    if !qa && app.store.asks_for_panels() {
+        ask_for_panels(main.0 as isize);
+    }
     app.tray_changed();
     watch_status(main, true);
     if app.bars.iter().all(|b| b.shown <= 0.0) {

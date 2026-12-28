@@ -138,6 +138,7 @@ but none has been checked in a normal run.**
 | `docked` | `false`, `true` | Attached to the screen edge instead of floating |
 | `theme` | `"default"`, `"homestead"` or a file name | `homestead` adds farm pixel art at both ends of the dock. Another name is a theme file in `%APPDATA%\liquid-taskbar\themes\` |
 | `edge` | `"bottom"`, `"top"` | The screen edge of the dock |
+| `glass_panels` | `true`, `false` | The app's own network, sound, quick settings and calendar panels, and Win+A and Win+N for them |
 | `combine` | `"always"`, `"when-full"`, `"never"` | When an app's windows share one button |
 | `windows_on` | `"all"`, `"same-monitor"` | Which windows each screen's dock lists |
 | `preview.delay_ms` | `400`, from 0 to 2000 | Time over a button before its preview shows |
@@ -148,6 +149,27 @@ been seen at 96 dpi.
 
 `preview.delay_ms` is the key `delay_ms` under `[preview]`, and `tray.show_all` is `show_all` under
 `[tray]`.
+
+### Panels, Win+A and Win+N
+
+With `glass_panels = true`, the default, the network, sound, battery and clock buttons open this
+app's panels instead of Windows'. **Win+A** opens the control center and **Win+N** the calendar; the
+same key closes the panel. **Not checked on Windows.**
+
+If your `config.toml` still has the `glass_panels = false` line that earlier versions wrote on the
+first start, the app asks once whether to use the panels. A `false` you wrote yourself is kept and
+not asked about.
+
+**To give the keys and panels back to Windows,** set `glass_panels = false` in `config.toml`; it
+applies at once. Quitting Glassbar gives them back too.
+
+Limits:
+
+- **Keyboard and Narrator:** the panels have no arrow-key navigation, unlike Windows' own. A panel
+  opens and closes with its key, and screen readers can list its parts. If you need to work it from
+  the keyboard, use `glass_panels = false`.
+- While a program run as administrator is in front, the app does not see the keys, so Windows' own
+  panel opens.
 
 ### Wheel volume
 

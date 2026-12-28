@@ -142,6 +142,8 @@ impl Store {
                 s.problem = Some(format!("config.toml can't be read: {e}"));
             }
         }
+        // A file that can't be used may say the panels are off: the keys and flyouts stay Windows'.
+        s.config.glass_panels &= !s.broken;
         s.saver.lock().disk_pins = s.config.pins.clone();
         s.show();
         s
@@ -202,6 +204,16 @@ impl Store {
 
     pub fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Whether to ask the one-time question about the panels (`config::asks_for_panels`).
+    pub fn asks_for_panels(&self) -> bool {
+        config::asks_for_panels(&self.text)
+    }
+
+    /// Takes the answer; `flush` writes it.
+    pub fn answer_panels(&mut self, yes: bool) {
+        self.change(Edit::Panels(yes));
     }
 
     /// Something to tell the user, once: a mistake in the file, or a change that was not saved.
@@ -745,6 +757,48 @@ mod tests {
         let c = config::parse(&on_disk(&s)).unwrap();
         assert_eq!((c.glass_mode, c.glass_max_fps), (config::GlassMode::Solid, 30));
         assert!(c.glass_panels && c.taskbar_labels);
+    }
+
+    const OLD_PANELS: &str = "glass_panels = false        # network, sound and clock open this app's panels, not Windows' own\n";
+
+    #[test]
+    fn the_panels_question_is_answered_once() {
+        for yes in [true, false] {
+            let d = dir(if yes { "panels-yes" } else { "panels-no" });
+            std::fs::write(d.join("config.toml"), OLD_PANELS).unwrap();
+            let mut s = Store::open(&d);
+            assert!(s.asks_for_panels() && !s.flag("glassPanels"));
+            // Quit while the box is open: asked again.
+            drop(s);
+            s = Store::open(&d);
+            assert!(s.asks_for_panels());
+            s.answer_panels(yes);
+            assert_eq!(s.config().glass_panels, yes);
+            s.finish();
+            let s = Store::open(&d);
+            assert_eq!((s.asks_for_panels(), s.flag("glassPanels")), (false, yes));
+        }
+    }
+
+    #[test]
+    fn a_panels_line_edited_while_the_box_is_open_wins() {
+        let d = dir("panels-edited");
+        std::fs::write(d.join("config.toml"), OLD_PANELS).unwrap();
+        let mut s = Store::open(&d);
+        std::fs::write(&s.file, "glass_panels = false\n").unwrap();
+        s.answer_panels(true);
+        s.finish();
+        assert_eq!(on_disk(&s), "glass_panels = false\n");
+        assert_eq!(changed(&mut s), Reload::Changed);
+        assert!(!s.flag("glassPanels"));
+    }
+
+    #[test]
+    fn a_file_with_a_mistake_leaves_the_panels_to_windows() {
+        let d = dir("panels-broken");
+        std::fs::write(d.join("config.toml"), "edge = 1\nglass_panels = false\n").unwrap();
+        let s = Store::open(&d);
+        assert_eq!((s.config().glass_panels, s.flag("glassPanels"), s.asks_for_panels()), (false, false, false));
     }
 
     #[test]

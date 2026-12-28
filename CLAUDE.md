@@ -13,10 +13,21 @@ the checks a release must pass.
 Glassbar is one native Rust executable with no web engine, built the way Sofa is
 (github.com/AGregDev/sofa): Direct2D, DirectWrite and WIC drawn into DirectComposition swap
 chains. The dock draws its own glass from what is behind it (desktop duplication, `gfx::Behind`,
-with Direct2D effects) or, without that, from the wallpaper (`liquid.rs`); the launcher and pop-ups use
-the same live picture (the dock's band reaches them, `view::panel_glass`), over the system's
-acrylic blur, which shows until the picture is there. The dock's window is `size::ROOM` taller
-than the dock; that room above the dock only holds the glass's shadow.
+with Direct2D effects) or, without that, from the wallpaper (`liquid.rs`). The pop-ups draw the same
+glass, live (the dock's band reaches them, `view::panel_glass`) or from the wallpaper: their window
+never asks for acrylic (`glass::plain`). It is the panel plus `size::ROOM` on each side for the
+shadow (`layout::popup_window`, cut to its screen and at the dock); `Popup.x/y/w/h` stay the panel
+and `Popup.win` is the window, so content, thumbnails and the mouse are shifted by the inset. The
+large panels (`PopupKind::panel`) have the longer tint ramp, a sheen and a rim of light. The
+launcher still sits over the system's acrylic blur, which shows until its picture is there. The
+dock's window is `size::ROOM` taller than the dock; that room above the dock only holds the glass's
+shadow.
+
+`glass_panels` in `config.toml` (on by default) makes the network, sound, battery and clock buttons
+and Win+A and Win+N open our panels (`winkey::set_panels`, `WM_PANELS`). The one `false` that may
+not be the user's, the line the first start used to write (`config::asks_for_panels`), is asked
+about once with a message box on its own thread; either answer rewrites the line's comment. Never
+override any other `false`; a `config.toml` with a mistake at start-up leaves the panels off.
 
 ## Commands
 
@@ -67,7 +78,7 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
 | `app/src/search.rs` | the launcher's search: apps, Settings pages, tools, sums, run, files, web |
 | `app/src/tray.rs` | the notification area: a `Shell_TrayWnd` window receiving `Shell_NotifyIcon`, forwarded to Explorer |
 | `app/src/taskbar.rs` | hides Windows' taskbar and gives it back; the guard |
-| `app/src/winkey.rs` | the low-level keyboard hook: Win alone, Win+digit, Win+S, Ctrl+Esc |
+| `app/src/winkey.rs` | the low-level keyboard hook: Win alone, Win+digit, Win+S, Ctrl+Esc, Win+T, Win+B, Win+A, Win+N |
 | `app/src/startwatch.rs` | Windows' own Start menu opened anyway (`IAppVisibility` events): the launcher takes its place, the hook is set again |
 | `app/src/status.rs` | network, volume (set, mute), battery, clock; notifications |
 | `app/src/platform.rs` | focus, shell execute, shortcuts, synthetic keys, clipboard, power |
