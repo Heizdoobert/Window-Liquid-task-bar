@@ -6,7 +6,7 @@ use crate::draw::{Align, Color, Fit, Rect};
 use crate::glass;
 use crate::icons::icon;
 use crate::liquid::Shape;
-use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, Metrics, Progress, Target};
+use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, MENU_PAD, MENU_ROW, MENU_SEP, Metrics, Progress, Target};
 use crate::status::Net;
 use crate::taskgroup::ButtonId;
 use crate::traydata::TrayId;
@@ -824,8 +824,11 @@ fn popup_room(app: &App, s: f32) -> (f32, f32) {
 const LIST_W: f32 = 340.0;
 const LIST_ROW: f32 = 36.0;
 
+// The dock's wallpaper band (`layout::DOCK_REACH`) is worked out from these.
+const _: () = assert!(layout::PREVIEW_H == size::THUMB_H + 50.0 && layout::SHADOW_ROOM == size::ROOM);
+
 fn preview_card(s: f32) -> (f32, f32) {
-    (size::THUMB_W * s + 16.0 * s, size::THUMB_H * s + 50.0 * s)
+    (size::THUMB_W * s + 16.0 * s, layout::PREVIEW_H * s)
 }
 
 thread_local! {
@@ -1047,9 +1050,6 @@ pub fn popup_spot_by_id(app: &App, id: i32) -> Option<PopupSpot> {
 
 // ---------- Menus ----------
 
-const MENU_PAD: f32 = 6.0;
-const MENU_ROW: f32 = 34.0;
-const MENU_SEP: f32 = 9.0;
 const MENU_HEAD: f32 = 28.0;
 /// From a row's left edge to its text: the room for an icon or a check mark.
 const MENU_TEXT_X: f32 = 40.0;

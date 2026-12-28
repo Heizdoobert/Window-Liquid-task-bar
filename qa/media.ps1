@@ -68,11 +68,11 @@ function Round-Path([System.Drawing.Rectangle]$r, [float]$rad) {
   $p.AddArc($r.Right - $d, $r.Bottom - $d, $d, $d, 0, 90); $p.AddArc($r.X, $r.Bottom - $d, $d, $d, 90, 90)
   $p.CloseFigure(); $p
 }
-# Draws one shot where it was: the dock keyed out of black (its window is clear around the glass),
-# panels clipped to their 8 px corners, with a soft shadow under them.
-function Place($g, [string]$png, [bool]$dock) {
+# Draws one shot where it was: the dock and pop-ups keyed out of black (their windows are clear
+# around the glass), the launcher clipped to its 8 px corners, with a soft shadow under it.
+function Place($g, [string]$png, [bool]$clear) {
   $img = [System.Drawing.Bitmap]::FromFile($png); $r = Rect-Of $png
-  if ($dock) {
+  if ($clear) {
     $ia = New-Object System.Drawing.Imaging.ImageAttributes
     $ia.SetColorKey([System.Drawing.Color]::FromArgb(0, 0, 0), [System.Drawing.Color]::FromArgb(10, 10, 10))
     $g.DrawImage($img, $r, 0, 0, $img.Width, $img.Height, [System.Drawing.GraphicsUnit]::Pixel, $ia)
@@ -95,7 +95,7 @@ function Scene([string]$out, [string[]]$panels, [string]$dock = 'dock', [int]$ma
   $g.SmoothingMode = 'AntiAlias'; $g.InterpolationMode = 'HighQualityBicubic'
   $g.DrawImage($back, 0, 0, $back.Width, $back.Height)
   $u = Place $g (Join-Path $Shots "$dock.png") $true
-  foreach ($p in $panels) { $u = [System.Drawing.Rectangle]::Union($u, (Place $g (Join-Path $Shots "$p.png") $false)) }
+  foreach ($p in $panels) { $u = [System.Drawing.Rectangle]::Union($u, (Place $g (Join-Path $Shots "$p.png") ($p -notlike 'launcher*'))) }
   $g.Dispose()
   $u.Inflate($margin, $margin)
   if ($u.Width -lt $minWidth) { $u.Inflate([int](($minWidth - $u.Width) / 2), 0) }

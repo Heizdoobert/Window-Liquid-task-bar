@@ -753,10 +753,29 @@ pub fn popup_window(panel: Rect, margin: f32, screen: Rect, dock: Option<(Edge, 
     Rect::new(left, top, right - left, bottom - top)
 }
 
-/// The screen a pop-up's glass in `win` needs behind it: the rim bends, and the blur reaches,
-/// past the window.
+// The pop-up measures that say how far the ones along the dock reach (DIP).
+pub const MENU_PAD: f32 = 6.0;
+pub const MENU_ROW: f32 = 34.0;
+pub const MENU_SEP: f32 = 9.0;
+/// A preview card's height: its thumbnail, title and padding.
+pub const PREVIEW_H: f32 = 182.0;
+/// `ui::size::ROOM`, the margin for a shadow.
+pub const SHADOW_ROOM: f32 = 20.0;
+/// How far past a pop-up's window its glass reads: the rim bends, and the blur reaches.
+pub const BLUR_REACH: f32 = 36.0;
+
+/// How far past the dock, on its inner side, the dock's wallpaper is read: the taller of a running
+/// app's plain menu (five rows and a separator, 8 off the dock) and previews (10 off it), with the
+/// shadow's margin and the blur's reach, and a separator more for rounding.
+pub const DOCK_REACH: f32 = {
+    let menu = 2.0 * MENU_PAD + 5.0 * MENU_ROW + MENU_SEP + 8.0;
+    let previews = PREVIEW_H + 10.0;
+    (if menu > previews { menu } else { previews }) + SHADOW_ROOM + BLUR_REACH + MENU_SEP
+};
+
+/// The screen a pop-up's glass in `win` needs behind it.
 pub fn popup_need(win: Rect, screen: Rect, scale: f32) -> Rect {
-    let m = (36.0 * scale).round();
+    let m = (BLUR_REACH * scale).round();
     let (x, y) = ((win.x - m).max(screen.x), (win.y - m).max(screen.y));
     Rect::new(x, y, (win.right() + m).min(screen.right()) - x, (win.bottom() + m).min(screen.bottom()) - y)
 }
@@ -770,6 +789,28 @@ pub fn popup_read(win: Rect, screen: Rect, scale: f32) -> Rect {
     let y = if need.y + need.h / 2.0 < screen.y + screen.h / 2.0 { need.y } else { need.bottom() - h };
     let (left, top) = (x.max(screen.x), y.max(screen.y));
     Rect::new(left, top, (x + w).min(screen.right()) - left, (y + h).min(screen.bottom()) - top)
+}
+
+/// The most a grown pop-up backdrop may cover (DIP squared): two of `popup_read`'s 520 x 720.
+pub const UNION_MAX: f32 = 2.0 * 520.0 * 720.0;
+
+/// What to read of the wallpaper so that `need` is held: nothing when `old` holds it; else the box
+/// around `old` and `fresh` (`popup_read`) while that is within `UNION_MAX`, so that pop-ups at two
+/// places don't evict each other; else `fresh` alone.
+pub fn popup_region(old: Option<Rect>, need: Rect, fresh: Rect, scale: f32) -> Option<Rect> {
+    let Some(old) = old else { return Some(fresh) };
+    if holds(old, need) {
+        return None;
+    }
+    let (x, y) = (old.x.min(fresh.x), old.y.min(fresh.y));
+    let both = Rect::new(x, y, old.right().max(fresh.right()) - x, old.bottom().max(fresh.bottom()) - y);
+    Some(if both.w * both.h <= UNION_MAX * scale * scale { both } else { fresh })
+}
+
+/// Whether a pop-up under live glass shows the tint alone, for the first picture: the screen is
+/// watched; or it has not failed and the dock is up or on its way, which is when it gets watched.
+pub fn waits_for_glass(watched: bool, failures: u32, dock_coming: bool) -> bool {
+    watched || (failures == 0 && dock_coming)
 }
 
 /// Whether all of `inner` is in `outer`.
@@ -1388,6 +1429,60 @@ mod tests {
             assert_eq!((read.right(), read.bottom()), (screen.right(), screen.bottom()), "x{scale}");
             assert_eq!((read.w, read.h), (px(520.0), px(720.0)), "x{scale}");
         }
+    }
+
+    #[test]
+    fn popup_region_fits_grows_or_replaces() {
+        let need = Rect::new(1500.0, 300.0, 300.0, 400.0);
+        let fresh = Rect::new(1400.0, 280.0, 520.0, 720.0);
+        assert_eq!(popup_region(None, need, fresh, 1.0), Some(fresh));
+        assert_eq!(popup_region(Some(fresh), need, fresh, 1.0), None);
+        // A neighbour: both are kept.
+        let old = Rect::new(1000.0, 280.0, 520.0, 720.0);
+        assert_eq!(popup_region(Some(old), need, fresh, 1.0), Some(Rect::new(1000.0, 280.0, 920.0, 720.0)));
+        // Too far to hold both: the old one goes. At twice the scale the same pixels are small.
+        let far = Rect::new(0.0, 280.0, 520.0, 720.0);
+        assert_eq!(popup_region(Some(far), need, fresh, 1.0), Some(fresh));
+        assert_eq!(popup_region(Some(far), need, fresh, 2.0), Some(Rect::new(0.0, 280.0, 1920.0, 720.0)));
+        // Exactly the limit still grows.
+        let left = Rect::new(fresh.x - 520.0, fresh.y, 520.0, 720.0);
+        assert_eq!(popup_region(Some(left), need, fresh, 1.0), Some(Rect::new(left.x, 280.0, 1040.0, 720.0)));
+    }
+
+    #[test]
+    fn dock_reach_holds_an_app_menu_and_previews_at_each_scale() {
+        for percent in 100..=350 {
+            let s = percent as f32 / 100.0;
+            let screen = Rect::new(0.0, 0.0, 3840.0, 2160.0);
+            for edge in [Edge::Bottom, Edge::Top] {
+                let bar = Rect::new(1000.0, if edge == Edge::Bottom { 1900.0 } else { 100.0 }, 800.0, (48.0 * s).round());
+                // A running app's plain menu (five rows and a separator) 8 DIP off the dock, and
+                // previews 10 DIP off it, sized and placed as the app does.
+                let menu: f32 = [MENU_ROW, MENU_ROW, MENU_ROW, MENU_ROW, MENU_SEP, MENU_ROW].iter().map(|h| h * s).sum();
+                for (h, gap) in [(2.0 * MENU_PAD * s + menu, 8.0), (PREVIEW_H * s, 10.0)] {
+                    let (w, h) = ((300.0 * s).ceil() as i32, h.ceil() as i32);
+                    let (x, y) = edge.popup_at(bar, 1400, (w, h), (gap * s) as i32, (8.0 * s) as i32, screen);
+                    let win = popup_window(Rect::new(x as f32, y as f32, w as f32, h as f32), (SHADOW_ROOM * s).round(), screen, Some((edge, bar)));
+                    let need = popup_need(win, screen, s);
+                    let reach = (DOCK_REACH * s).ceil();
+                    match edge {
+                        Edge::Bottom => assert!(bar.y - need.y <= reach, "{percent}%: {} > {reach}", bar.y - need.y),
+                        Edge::Top => assert!(need.bottom() - bar.bottom() <= reach, "{percent}%: {} > {reach}", need.bottom() - bar.bottom()),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn popup_waits_for_live_glass_only_while_it_can_come() {
+        // Watched; or not yet, with the dock up or on its way (auto-hide switched on under a panel).
+        assert!(waits_for_glass(true, 0, false));
+        assert!(waits_for_glass(true, 3, true));
+        assert!(waits_for_glass(false, 0, true));
+        // It failed or was lost, or nothing will open it: the wallpaper.
+        assert!(!waits_for_glass(false, 1, true));
+        assert!(!waits_for_glass(false, 0, false));
     }
 
     #[test]

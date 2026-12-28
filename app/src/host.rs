@@ -63,6 +63,8 @@ static SAVER: OnceLock<std::sync::Arc<store::Saver>> = OnceLock::new();
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static DRAW_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// The pop-up's glass picture was made while waiting for live glass (`make_popup_glass`).
+    static GLASS_WAITING: Cell<bool> = const { Cell::new(false) };
     /// Something could not be drawn (`draw_failed` sees to it).
     static DRAW_FAILED: Cell<bool> = const { Cell::new(false) };
     /// When the graphics were last made again (ms).
@@ -650,6 +652,7 @@ fn open_behind(app: &mut App, i: usize) {
     app.bars[i].behind = app.gfx.behind_open(area, band);
     if app.bars[i].behind.is_some() {
         log("live glass on");
+        app.popup.dirty |= app.popup.kind.is_some();
         let b = &mut app.bars[i];
         if let Some(x) = b.behind.as_mut() {
             let _ = app.gfx.behind_poll(x);
@@ -660,6 +663,8 @@ fn open_behind(app: &mut App, i: usize) {
     } else {
         log("live glass unavailable: using the wallpaper");
         show_in_captures(app);
+        // A pop-up waiting for it takes the wallpaper.
+        app.popup.dirty |= app.popup.kind.is_some();
         let b = &mut app.bars[i];
         b.behind_failures = b.behind_failures.saturating_add(1);
         retry_behind_later(app);
@@ -722,6 +727,7 @@ fn poll_behind(app: &mut App) {
                 b.behind_tried = now();
                 // The draw this asks for sets the timer for the next try (`open_behind`).
                 b.dirty = true;
+                app.popup.dirty |= app.popup.kind.is_some();
                 lost = true;
             }
         }
@@ -765,10 +771,11 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     let key = format!("liquid:{i}");
     if b.backdrop.is_none() {
         // The band a little past the dock (the edges bend what lies just beyond them), and on its
-        // inner side as far as labels and previews reach: hovering along it reads nothing more.
+        // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
+        // nothing more.
         let t = now();
         let s = b.screen.scale;
-        let inner = ((size::THUMB_H + 50.0 + 10.0 + size::ROOM + 36.0) * s).ceil() as i32;
+        let inner = (layout::DOCK_REACH * s).ceil() as i32;
         let outer = (40.0 * s) as i32;
         let (above, below) = match edge {
             layout::Edge::Bottom => (inner, outer),
@@ -810,16 +817,17 @@ fn make_popup_glass(app: &mut App) {
         return app.gfx.drop_raw(view::POPUP_GLASS);
     }
     let Some(shape) = view::popup_shape(app) else { return };
-    let key = (shape, win, s);
-    if app.popup.glass_for == Some(key) && app.gfx.has_raw(view::POPUP_GLASS) {
-        return;
-    }
     let (x, y, w, h) = win;
     let (w, h) = (w.max(1), h.max(1));
     let mode = liquid::style().mode;
     let i = view::bar_at(app, x + w / 2, y + h / 2);
-    // Live glass with no picture yet: tint only for this frame, and no wallpaper read for it.
-    let waiting = mode == GlassMode::Live && i.is_some_and(|i| app.bars[i].behind.is_some());
+    // Live glass with no picture yet: tint only until it comes, and no wallpaper read for it.
+    let waiting = mode == GlassMode::Live && i.is_some_and(|i| layout::waits_for_glass(app.bars[i].behind.is_some(), app.bars[i].behind_failures, app.bars[i].shown > 0.0 || app.bar_wanted(i)));
+    // (`waiting` is part of the key, kept beside `glass_for`: hovering composes nothing.)
+    let key = (shape, win, s);
+    if app.popup.glass_for == Some(key) && GLASS_WAITING.get() == waiting && app.gfx.has_raw(view::POPUP_GLASS) {
+        return;
+    }
     let unread = liquid::Backdrop::unread(x, y, w as usize, h as usize);
     let backdrop = match i {
         Some(i) if !waiting && mode != GlassMode::Solid => popup_wallpaper(&mut app.bars[i], Rect::new(x as f32, y as f32, w as f32, h as f32), s),
@@ -827,7 +835,8 @@ fn make_popup_glass(app: &mut App) {
     };
     let px = liquid::picture(backdrop.unwrap_or(&unread), x, y, w as usize, h as usize, &shape, s);
     app.gfx.put_raw(view::POPUP_GLASS, w as u32, h as u32, &px);
-    app.popup.glass_for = (!waiting).then_some(key);
+    app.popup.glass_for = Some(key);
+    GLASS_WAITING.set(waiting);
 }
 
 /// The wallpaper behind a pop-up's window: the dock's own band where that reaches, else the
@@ -839,10 +848,10 @@ fn popup_wallpaper(b: &mut Bar, win: Rect, s: f32) -> Option<&liquid::Backdrop> 
     if holds(&b.backdrop) {
         return b.backdrop.as_ref();
     }
-    if !holds(&b.popup_backdrop) {
+    let old = b.popup_backdrop.as_ref().map(|d| Rect::new(d.x as f32, d.y as f32, d.w as f32, d.h as f32));
+    if let Some(r) = layout::popup_region(old, need, layout::popup_read(win, screen, s), s) {
         // ponytail: one wallpaper decode on the UI thread; read it on a thread if it janks.
         let t = now();
-        let r = layout::popup_read(win, screen, s);
         b.popup_backdrop = Some(liquid::backdrop(&b.screen, RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 }));
         log(&format!("panel wallpaper read in {:.0} ms", now() - t));
     }
@@ -957,7 +966,8 @@ fn make_bars(app: &mut App) {
     app.popup.dirty = true;
     // Each new dock's buttons, from the windows as they are now: they may be on other screens.
     app.read_windows();
-    // The old docks' live glass went with them.
+    // The old docks' live glass went with them, and their wallpaper with the pop-up's picture of it.
+    app.gfx.drop_raw(view::POPUP_GLASS);
     show_in_captures(app);
     watch_moves(app);
     app.check_covered();
@@ -990,6 +1000,7 @@ fn rescale_bar(app: &mut App, i: usize) {
     // No size: the next draw lays the dock out and places it.
     (b.w, b.h) = (0, 0);
     b.dirty = true;
+    app.gfx.drop_raw(view::POPUP_GLASS);
     show_in_captures(app);
     let b = &app.bars[i];
     if b.appbar {
