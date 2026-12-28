@@ -307,11 +307,11 @@ try {
       [void](Start-Mini ('--qa', '--quit'))
       [void]$script:app.WaitForExit(10000)
     }
-  } catch { Say 'FAIL  clean-up: --quit could not be sent' }
+  } catch { $script:fails++; Say 'FAIL  clean-up: --quit could not be sent' }
   foreach ($p in $started) {
     try {
       if (-not $p.HasExited) { Stop-Process -InputObject $p -Force }
-    } catch { Say 'FAIL  clean-up: a process this script started is still running' }
+    } catch { $script:fails++; Say 'FAIL  clean-up: a process this script started is still running' }
   }
   if ($script:app) {
     try {

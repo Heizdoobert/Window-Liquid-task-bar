@@ -14,6 +14,26 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
+      # Windows PowerShell 5.1, as users run the QA scripts. Parses each and compiles the C# given to
+      # Add-Type as a single-quoted here-string; no script is run.
+      - name: Check the QA scripts
+        shell: powershell
+        run: |
+          $bad = 0
+          foreach ($file in Get-ChildItem qa -Filter *.ps1) {
+            $tokens = $null; $errors = $null
+            $ast = [System.Management.Automation.Language.Parser]::ParseFile($file.FullName, [ref]$tokens, [ref]$errors)
+            foreach ($e in $errors) { Write-Host "qa/$($file.Name):$($e.Extent.StartLineNumber): $($e.Message)"; $bad++ }
+            if ($errors.Count) { continue }
+            $calls = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Add-Type' }, $true)
+            foreach ($call in $calls) {
+              $code = $call.CommandElements[1]
+              if ($call.CommandElements.Count -ne 2 -or $code.StringConstantType -ne 'SingleQuotedHereString') { continue }
+              try { Add-Type -TypeDefinition $code.Value }
+              catch { Write-Host "qa/$($file.Name):$($call.Extent.StartLineNumber): $($_.Exception.Message)"; $bad++ }
+            }
+          }
+          if ($bad) { exit 1 }
       - name: Install Rust (GNU host)
         run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component clippy
       - name: Set default toolchain

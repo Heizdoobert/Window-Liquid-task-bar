@@ -2,7 +2,7 @@
 .SYNOPSIS
   Times the panels and the dock from the app's own "perf" log lines. Starts each exe with --qa
   only (own data folder %TEMP%\glassbar-qa, own window classes; Windows' taskbar, keys and
-  settings are untouched), drives it with posted messages for about 25 s, and prints one table.
+  settings are untouched), drives it with posted messages for about 45 s each, and prints one table.
   Stops only the process it started. Exit code 0 = every limit that could be judged passes.
   A QA run does not cover the dock's slide, real audio calls, radios or live glass: for those,
   give -Log the log of a normal --log session.
@@ -205,7 +205,7 @@ function Run-Exe([string]$exe) {
   Set-Content (Join-Path $qaDir 'config.toml') -Encoding ascii -Value 'autohide = false', 'glass_panels = true'
   $app = $null
   try {
-    $app = Start-Process $exe -ArgumentList '--qa' -PassThru
+    $app = Start-Process $exe -ArgumentList '--qa', '--no-scan' -PassThru
     $script:main = [IntPtr]::Zero
     $bar = [IntPtr]::Zero
     for ($i = 0; $i -lt 50; $i++) {
@@ -216,7 +216,7 @@ function Run-Exe([string]$exe) {
     }
     $owner = [uint32]0
     [SmoothWin]::GetWindowThreadProcessId($script:main, [ref]$owner) | Out-Null
-    if ($bar -eq [IntPtr]::Zero -or $owner -ne $app.Id) { throw "$exe did not start in QA mode" }
+    if ($bar -eq [IntPtr]::Zero -or $owner -ne $app.Id) { throw "$(Split-Path $exe -Leaf) did not start in QA mode" }
     $popup = [SmoothWin]::FindWindow('GlassbarPopupQA', [NullString]::Value)
     Start-Sleep -Seconds 2
 
@@ -280,7 +280,7 @@ function Run-Exe([string]$exe) {
     Post $script:main 0x10
     $app.WaitForExit(3000) | Out-Null
     $result = Measure-Log (Log-Lines) @($from, $to, 6)
-    if ($result.firstN -eq 0) { throw "no 'perf open' lines: is $exe a build with the timing lines?" }
+    if ($result.firstN -eq 0) { throw "no 'perf open' lines: is $(Split-Path $exe -Leaf) a build with the timing lines?" }
     $result.mb = $mb
     $result.cpu = $idle
     $result.threads = $threads
@@ -292,8 +292,8 @@ function Run-Exe([string]$exe) {
 }
 
 $old = $null
-if ($Before) { Write-Host "running $Before"; $old = Run-Exe $Before }
-Write-Host "running $After"
+if ($Before) { Write-Host 'running -Before'; $old = Run-Exe $Before }
+Write-Host 'running -After'
 $new = Run-Exe $After
 Write-Host ''
 Show-Table $new $old

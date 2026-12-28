@@ -5,7 +5,8 @@
   key and the real tray are left alone, and nothing is launched), opens made-up program windows
   (--standin), drives the dock, launcher, menus, previews and tray with posted messages, checks
   what the app reports in its log, saves screenshots to shots\, and measures start-up, memory
-  and idle CPU. Writes shots\qa.txt. Exit code 0 = all pass.
+  and idle CPU. Writes shots\qa.txt. Exit code 0 = all pass, 2 = not started, because a copy of
+  the exe, or another QA run, is open already (nothing is touched).
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File qa\qa.ps1
 #>
@@ -70,6 +71,18 @@ public static class QaThread {
   }
 }
 '@
+
+# A running copy of the exe may be the user's own dock and its guard: stopping them would leave no
+# taskbar, and building over them fails. Nothing is touched then.
+$Exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Exe)
+if (@(Get-Process glassbar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe }).Count) {
+  Write-Host 'FAIL  the exe to test is running already: quit it first (nothing was touched)'
+  exit 2
+}
+if ([QaWin]::FindWindow('GlassbarQA', [NullString]::Value) -ne [IntPtr]::Zero) {
+  Write-Host 'FAIL  a QA run of Glassbar is open already: close it first (nothing was touched)'
+  exit 2
+}
 
 if (-not $NoBuild) {
   $env:Path = "$env:USERPROFILE\.cargo\bin;C:\tools\winlibs\mingw64\bin;$env:Path"
@@ -157,24 +170,24 @@ function Wait-Config([scriptblock]$done) {
 # shortcut, the Installed apps entry, and Windows' taskbar (shown or hidden, and whether
 # the app holds its earlier setting).
 function Fingerprint {
-  $parts = @()
+  $parts = [ordered]@{}
   foreach ($file in 'liquid-taskbar\config.toml', 'liquid-taskbar\state.json', 'glassbar\glassbar.json') {
     $real = Join-Path $env:APPDATA $file
-    $parts += if (Test-Path $real) { "$file=" + (Get-FileHash $real).Hash } else { "$file=none" }
+    $parts[$file] = if (Test-Path $real) { (Get-FileHash $real).Hash } else { 'none' }
   }
   foreach ($file in 'liquid-taskbar\taskbar.txt', 'glassbar\taskbar.txt') {
-    $parts += "$file=" + (Test-Path (Join-Path $env:APPDATA $file))
+    $parts[$file] = [string](Test-Path (Join-Path $env:APPDATA $file))
   }
   foreach ($key in 'Run', 'RunOnce') {
     $values = Get-ItemProperty "HKCU:\Software\Microsoft\Windows\CurrentVersion\$key" -ErrorAction SilentlyContinue
-    if ($values) { $parts += "$key=" + (($values.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';') }
+    if ($values) { $parts[$key] = (($values.PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ';') }
   }
-  $parts += 'task=' + [bool](Get-ScheduledTask -TaskName "Glassbar ($env:USERNAME)" -ErrorAction SilentlyContinue)
-  $parts += 'link=' + (Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Glassbar.lnk'))
-  $parts += 'uninstall=' + (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glassbar')
+  $parts['task'] = [string][bool](Get-ScheduledTask -TaskName "Glassbar ($env:USERNAME)" -ErrorAction SilentlyContinue)
+  $parts['link'] = [string](Test-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Glassbar.lnk'))
+  $parts['uninstall'] = [string](Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Glassbar')
   $tray = [QaWin]::FindWindow('Shell_TrayWnd', [NullString]::Value)
-  $parts += 'taskbar=' + ($tray -ne [IntPtr]::Zero -and [QaWin]::IsWindowVisible($tray))
-  $parts -join '|'
+  $parts['taskbar'] = [string]($tray -ne [IntPtr]::Zero -and [QaWin]::IsWindowVisible($tray))
+  $parts
 }
 
 # Messages (WM_APP + n, as messages.rs numbers them) and the dock's spot codes (ui::Spot).
@@ -252,6 +265,7 @@ function Shot([IntPtr]$win, [string]$name, [int]$settle = 400, [string]$dir = $O
 }
 
 $standins = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
+$launched = New-Object System.Collections.Generic.List[System.Diagnostics.Process]
 function Standin([string]$name, [string[]]$more = @()) {
   # Start-Process joins its arguments with spaces and quotes nothing.
   $p = Start-Process $Exe -ArgumentList (@('--standin', "`"$name`"") + $more) -PassThru
@@ -267,6 +281,7 @@ function Standin-Log([string]$name) { @(Get-Content (Join-Path $qaDir "standin-$
 
 function Start-Qa {
   $p = Start-Process $Exe -ArgumentList '--qa' -PassThru
+  $launched.Add($p)
   for ($i = 0; $i -lt 50; $i++) {
     $script:main = [QaWin]::FindWindow('GlassbarQA', [NullString]::Value)
     # The dock is the last window made, a moment after the main one.
@@ -279,14 +294,14 @@ function Start-Qa {
   $p
 }
 
+# Only what this run started.
 function Stop-All {
-  foreach ($s in $standins) { if (-not $s.HasExited) { $s.Kill() } }
+  foreach ($s in @($standins) + @($launched)) { if (-not $s.HasExited) { $s.Kill() } }
   $standins.Clear()
-  Get-Process glassbar -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Exe } | ForEach-Object { $_.Kill() }
+  $launched.Clear()
 }
 
 # ---------------------------------------------------------------- start
-Stop-All
 $before = Fingerprint
 $script:interactive = [QaWin]::GetForegroundWindow() -ne [IntPtr]::Zero
 Remove-Item -Recurse -Force $qaDir -ErrorAction SilentlyContinue
@@ -794,7 +809,9 @@ Check 'Q2 starts and quits cleanly ten times' ($clean -eq 10) "$clean of 10"
 Stop-All
 Start-Sleep -Milliseconds 500
 $after = Fingerprint
-Check 'X1 nothing outside the QA folder changed' ($before -eq $after) $(if ($before -ne $after) { "before $before, after $after" } else { '' })
+# Only the parts' names are printed: their values hold the user's own settings and paths.
+$changed = @(@($before.Keys) + @($after.Keys) | Sort-Object -Unique | Where-Object { $before[$_] -ne $after[$_] })
+Check 'X1 nothing outside the QA folder changed' ($changed.Count -eq 0) $(if ($changed.Count) { 'changed: ' + ($changed -join ', ') } else { '' })
 } finally { Stop-All }
 
 $checked = $results.Count - $script:skips

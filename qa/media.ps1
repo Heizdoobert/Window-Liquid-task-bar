@@ -4,7 +4,9 @@
   over the backdrop, and writes docs\screenshots\*.jpg.
 
   powershell -NoProfile -ExecutionPolicy Bypass -File qa\media.ps1
+  -NoBuild is passed on to qa.ps1.
 #>
+param([switch]$NoBuild)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
@@ -52,8 +54,12 @@ Write-Host "backdrop $W x $H"
 
 # ---------------------------------------------------------------- the QA run over it
 $env:GLASSBAR_WALLPAPER = $backdrop
-& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'qa.ps1') | Select-String 'passed|FAIL' | ForEach-Object { Write-Host $_ }
+$more = @(if ($NoBuild) { '-NoBuild' })
+& powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'qa.ps1') @more | Select-String 'passed|FAIL' | ForEach-Object { Write-Host $_ }
+$ran = $LASTEXITCODE
 Remove-Item Env:GLASSBAR_WALLPAPER
+# 2: qa.ps1 did not start, so the shots there are old ones.
+if ($ran -eq 2) { exit 1 }
 
 # ---------------------------------------------------------------- placing shots on it
 $back = [System.Drawing.Bitmap]::FromFile($backdrop)
