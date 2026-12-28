@@ -103,11 +103,18 @@ impl PopupKind {
     pub fn sticky(&self) -> bool {
         matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
     }
+    /// One of the large panels: the longer tint ramp, a sheen and a rim of light.
+    pub fn panel(&self) -> bool {
+        self.sticky() && *self != PopupKind::Menu
+    }
     /// A page of the control center (it keeps its edge by the dock when it changes size).
     pub fn page(&self) -> bool {
         matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
     }
 }
+
+/// A pop-up's pane, its window and the scale.
+pub type GlassKey = (crate::liquid::Shape, (i32, i32, i32, i32), f32);
 
 pub struct Popup {
     pub hwnd: HWND,
@@ -120,6 +127,8 @@ pub struct Popup {
     pub h: i32,
     /// The window on the screen: the panel (`x`, `y`, `w`, `h`) plus the room for its shadow.
     pub win: (i32, i32, i32, i32),
+    /// What the wallpaper or solid glass picture was last made for.
+    pub glass_for: Option<GlassKey>,
     pub scale: f32,
     pub hits: Vec<(PopupSpot, Rect)>,
     pub hover: Option<PopupSpot>,

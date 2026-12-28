@@ -753,6 +753,35 @@ pub fn popup_window(panel: Rect, margin: f32, screen: Rect, dock: Option<(Edge, 
     Rect::new(left, top, right - left, bottom - top)
 }
 
+/// The screen a pop-up's glass in `win` needs behind it: the rim bends, and the blur reaches,
+/// past the window.
+pub fn popup_need(win: Rect, screen: Rect, scale: f32) -> Rect {
+    let m = (36.0 * scale).round();
+    let (x, y) = ((win.x - m).max(screen.x), (win.y - m).max(screen.y));
+    Rect::new(x, y, (win.right() + m).min(screen.right()) - x, (win.bottom() + m).min(screen.bottom()) - y)
+}
+
+/// What to read of the wallpaper for `win`: `popup_need`, grown to at least 520 x 720 DIP towards
+/// the middle of the screen (the other panels then fit in it too), cut to the screen.
+pub fn popup_read(win: Rect, screen: Rect, scale: f32) -> Rect {
+    let need = popup_need(win, screen, scale);
+    let (w, h) = (need.w.max((520.0 * scale).round()), need.h.max((720.0 * scale).round()));
+    let x = if need.x + need.w / 2.0 < screen.x + screen.w / 2.0 { need.x } else { need.right() - w };
+    let y = if need.y + need.h / 2.0 < screen.y + screen.h / 2.0 { need.y } else { need.bottom() - h };
+    let (left, top) = (x.max(screen.x), y.max(screen.y));
+    Rect::new(left, top, (x + w).min(screen.right()) - left, (y + h).min(screen.bottom()) - top)
+}
+
+/// Whether all of `inner` is in `outer`.
+pub fn holds(outer: Rect, inner: Rect) -> bool {
+    inner.x >= outer.x && inner.y >= outer.y && inner.right() <= outer.right() && inner.bottom() <= outer.bottom()
+}
+
+/// Columns `from..to` of BGRA rows `width` pixels wide.
+pub fn crop_columns(px: &[u8], width: usize, from: usize, to: usize) -> Vec<u8> {
+    px.chunks_exact(width * 4).flat_map(|row| &row[from * 4..to * 4]).copied().collect()
+}
+
 impl Frame {
     /// The strip of screen an app bar keeps free of maximized windows.
     pub fn reserve_rect(&self) -> Rect {
@@ -1339,6 +1368,34 @@ mod tests {
         let (x, y) = edge.popup_at(bar, (screen.x + px(cx)) as i32, (w as i32, h as i32), px(10.0) as i32, px(8.0) as i32, screen);
         let panel = Rect::new(x as f32, y as f32, w, h);
         (panel, popup_window(panel, px(20.0), screen, Some((edge, bar))), bar)
+    }
+
+    #[test]
+    fn popup_backdrop_covers_the_window_and_its_reach() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let px = |dip: f32| (dip * scale).round();
+            // A second screen, left of the main one.
+            let screen = Rect::new(-px(1920.0), 0.0, px(1920.0), px(1080.0));
+            let at = |x: f32, y: f32| Rect::new(screen.x + px(x), px(y), px(400.0), px(430.0));
+            for win in [at(0.0, 0.0), at(760.0, 596.0), at(1520.0, 640.0)] {
+                let (need, read) = (popup_need(win, screen, scale), popup_read(win, screen, scale));
+                assert!(holds(screen, need) && holds(screen, read), "x{scale} {read:?}");
+                assert!(holds(read, need) && holds(need, win), "x{scale} {read:?}");
+                assert!(read.w >= px(400.0) && read.h >= px(466.0), "x{scale} {read:?}");
+            }
+            // Grown towards the middle: from the bottom right corner, up and to the left.
+            let read = popup_read(at(1520.0, 640.0), screen, scale);
+            assert_eq!((read.right(), read.bottom()), (screen.right(), screen.bottom()), "x{scale}");
+            assert_eq!((read.w, read.h), (px(520.0), px(720.0)), "x{scale}");
+        }
+    }
+
+    #[test]
+    fn popup_backdrop_crop_keeps_the_columns_asked_for() {
+        // Two rows of three pixels, each byte its pixel's number.
+        let px: Vec<u8> = (0..6u8).flat_map(|n| [n; 4]).collect();
+        assert_eq!(crop_columns(&px, 3, 1, 3), [1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 5, 5, 5, 5]);
+        assert!(!holds(Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(5.0, 5.0, 6.0, 5.0)));
     }
 
     #[test]

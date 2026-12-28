@@ -116,6 +116,8 @@ pub struct Bar {
     /// it was last made for (x, y, w, h).
     pub backdrop: Option<crate::liquid::Backdrop>,
     pub glass_at: (i32, i32, i32, i32),
+    /// The same for the part of the screen a pop-up needs that `backdrop` does not reach.
+    pub popup_backdrop: Option<crate::liquid::Backdrop>,
     /// Auto-hide's slide: 0 down out of sight, 1 up; how far down the window is now (pixels),
     /// and when the slide last stepped.
     pub shown: f32,

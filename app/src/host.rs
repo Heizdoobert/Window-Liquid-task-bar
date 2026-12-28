@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
 use crate::messages::*;
+use crate::draw::Rect;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn};
@@ -365,10 +366,11 @@ fn restyle(app: &mut App) {
         b.behind_tried = -1e9;
         b.behind_failures = 0;
         b.backdrop = None;
+        b.popup_backdrop = None;
         b.glass_at = (0, 0, 0, 0);
         b.maps_for = None;
     }
-    for key in ["bend:launcher", "light:launcher", "bend:popup", "light:popup"] {
+    for key in ["bend:launcher", "light:launcher", "bend:popup", "light:popup", view::POPUP_GLASS] {
         app.gfx.drop_raw(key);
     }
     show_in_captures(app);
@@ -514,6 +516,7 @@ pub fn draw_popup_now(app: &mut App) {
     app.popup.dirty = false;
     let p = &app.popup;
     glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
+    make_popup_glass(app);
     let (w, h) = (app.popup.win.2 as u32, app.popup.win.3 as u32);
     if app.popup.surface.is_none() {
         app.popup.surface = drawn(app.gfx.surface(app.popup.hwnd, w, h));
@@ -724,15 +727,24 @@ fn make_liquid(app: &mut App, i: usize) {
 /// (or the wallpaper changed: its backdrop was dropped).
 fn make_wallpaper_glass(app: &mut App, i: usize) {
     let shape = view::dock_shape(app, i);
-    let inset = view::edge(app).inset(app.bars[i].room as f32) as i32;
+    let edge = view::edge(app);
+    let inset = edge.inset(app.bars[i].room as f32) as i32;
     let b = &mut app.bars[i];
     let at = (b.x, b.y, b.w, b.h);
     let key = format!("liquid:{i}");
     if b.backdrop.is_none() {
-        // The band from a little above the dock (the edges bend what lies just beyond them).
+        // The band a little past the dock (the edges bend what lies just beyond them), and on its
+        // inner side as far as labels and previews reach: hovering along it reads nothing more.
         let t = now();
-        let reach = (40.0 * b.screen.scale) as i32;
-        b.backdrop = Some(liquid::backdrop(&b.screen, b.y - reach, b.y + b.h + reach));
+        let s = b.screen.scale;
+        let inner = ((size::THUMB_H + 50.0 + 10.0 + size::ROOM + 36.0) * s).ceil() as i32;
+        let outer = (40.0 * s) as i32;
+        let (above, below) = match edge {
+            layout::Edge::Bottom => (inner, outer),
+            layout::Edge::Top => (outer, inner),
+        };
+        let a = b.screen.area;
+        b.backdrop = Some(liquid::backdrop(&b.screen, RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below }));
         log(&format!("wallpaper read in {:.0} ms", now() - t));
         b.glass_at = (0, 0, 0, 0);
     } else if b.glass_at == at && app.gfx.has_raw(&key) {
@@ -741,7 +753,7 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     let b = &mut app.bars[i];
     let Some(bd) = &b.backdrop else { return };
     // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
-    let margin = (12.0 * b.screen.scale) as i32;
+    let margin = (36.0 * b.screen.scale) as i32;
     // (Clamped to the screen, which is as far as a band can reach.)
     let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
     if a < bd.y || z > bd.y + bd.h as i32 {
@@ -755,6 +767,55 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     let px = liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s);
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
+}
+
+/// The pop-up's glass picture for when there is no live one: from the wallpaper, or opaque. Made
+/// again only when its shape or place changes, or the picture was dropped (a new look or
+/// wallpaper, new graphics): moving the pointer over a row composes nothing.
+fn make_popup_glass(app: &mut App) {
+    use liquid_look::mode::GlassMode;
+    let (win, s) = (app.popup.win, app.popup.scale);
+    if view::live_band(app, win).is_some() {
+        return app.gfx.drop_raw(view::POPUP_GLASS);
+    }
+    let Some(shape) = view::popup_shape(app) else { return };
+    let key = (shape, win, s);
+    if app.popup.glass_for == Some(key) && app.gfx.has_raw(view::POPUP_GLASS) {
+        return;
+    }
+    let (x, y, w, h) = win;
+    let (w, h) = (w.max(1), h.max(1));
+    let mode = liquid::style().mode;
+    let i = view::bar_at(app, x + w / 2, y + h / 2);
+    // Live glass with no picture yet: tint only for this frame, and no wallpaper read for it.
+    let waiting = mode == GlassMode::Live && i.is_some_and(|i| app.bars[i].behind.is_some());
+    let unread = liquid::Backdrop::unread(x, y, w as usize, h as usize);
+    let backdrop = match i {
+        Some(i) if !waiting && mode != GlassMode::Solid => popup_wallpaper(&mut app.bars[i], Rect::new(x as f32, y as f32, w as f32, h as f32), s),
+        _ => None,
+    };
+    let px = liquid::picture(backdrop.unwrap_or(&unread), x, y, w as usize, h as usize, &shape, s);
+    app.gfx.put_raw(view::POPUP_GLASS, w as u32, h as u32, &px);
+    app.popup.glass_for = (!waiting).then_some(key);
+}
+
+/// The wallpaper behind a pop-up's window: the dock's own band where that reaches, else the
+/// screen's pop-up part, read again when too small.
+fn popup_wallpaper(b: &mut Bar, win: Rect, s: f32) -> Option<&liquid::Backdrop> {
+    let screen = view::area(&b.screen.area);
+    let need = layout::popup_need(win, screen, s);
+    let holds = |d: &Option<liquid::Backdrop>| d.as_ref().is_some_and(|d| layout::holds(Rect::new(d.x as f32, d.y as f32, d.w as f32, d.h as f32), need));
+    if holds(&b.backdrop) {
+        return b.backdrop.as_ref();
+    }
+    if !holds(&b.popup_backdrop) {
+        // ponytail: one wallpaper decode on the UI thread; read it on a thread if it janks.
+        let t = now();
+        let r = layout::popup_read(win, screen, s);
+        b.popup_backdrop = Some(liquid::backdrop(&b.screen, RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 }));
+        log(&format!("panel wallpaper read in {:.0} ms", now() - t));
+    }
+    b.popup_backdrop.as_ref()
 }
 
 // ---------- Windows ----------
@@ -855,7 +916,7 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), popup_backdrop: None, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1);
         }
@@ -890,6 +951,7 @@ fn rescale_bar(app: &mut App, i: usize) {
     b.screen = screen;
     b.room = (size::ROOM * screen.scale) as i32;
     b.backdrop = None;
+    b.popup_backdrop = None;
     b.behind = None;
     b.behind_tried = -1e9;
     b.behind_failures = 0;
@@ -1343,8 +1405,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             if w.0 == 0x14 {
                 for b in &mut app.bars {
                     b.backdrop = None;
+                    b.popup_backdrop = None;
                 }
+                app.gfx.drop_raw(view::POPUP_GLASS);
                 app.dirty_bars();
+                app.popup.dirty = true;
             }
             // The screens' layout or scale changed (not just the work area, which our own app
             // bars change).
@@ -2397,7 +2462,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         main,
         bars: Vec::new(),
         launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0, before: 0, toggled_at: -1e9 },
-        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, win: (0, 0, 0, 0), scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
+        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, win: (0, 0, 0, 0), glass_for: None, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
         tracker,
         entries,
         pins: Vec::new(),
