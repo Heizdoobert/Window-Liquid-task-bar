@@ -68,6 +68,8 @@ messages! {
     /// The `wallpaper` thread has an answer in `Reads`. Carries nothing: any program can post it,
     /// and then nothing is found.
     WM_WALLPAPER = 48;
+    /// The outputs or apps on the `status` thread changed. Carries nothing.
+    WM_MIXER = 49;
 
     // QA only (`WM_QA_WIN..=WM_QA_POINT` is ignored outside a QA run). qa.ps1 has these numbers.
     WM_QA_WIN = 60;

@@ -732,6 +732,16 @@ impl App {
         self.popup.dirty = true;
     }
 
+    /// Lets go of a held slider; false when none was. The volume `status_tick` held back under
+    /// it is looked at again.
+    pub fn end_slide(&mut self) -> bool {
+        let Some(n) = self.popup.slide.take() else { return false };
+        if n == slider::VOLUME {
+            crate::post(self.main.0 as isize, crate::messages::WM_STATUS, 0);
+        }
+        true
+    }
+
     fn panel_tile(&mut self, t: u8) {
         let main = self.main.0 as isize;
         match t {
@@ -892,13 +902,23 @@ impl App {
         }
     }
 
-    /// While the sound page is open: outputs and apps that came, went or changed elsewhere
-    /// (read every half second, drawn only when something changed).
+    /// While the sound page is open: asks every half second for outputs and apps that came,
+    /// went or changed elsewhere.
     pub fn sound_tick(&mut self) {
-        if self.qa || self.popup.kind != Some(PopupKind::Sound) || self.popup.slide.is_some() || self.mixer_at.elapsed() < std::time::Duration::from_millis(500) {
+        if self.mixer_at.elapsed() < std::time::Duration::from_millis(500) {
             return;
         }
         self.mixer_at = std::time::Instant::now();
+        self.take_mixer();
+    }
+
+    /// The outputs and apps as last read, on the open sound page, drawn only when they differ;
+    /// also asks for a new read (`WM_MIXER` follows if it changed). Not under a held slider, as
+    /// the apps could move. A QA run keeps its made-up mixer.
+    pub fn take_mixer(&mut self) {
+        if self.qa || self.popup.kind != Some(PopupKind::Sound) || self.popup.slide.is_some() {
+            return;
+        }
         let now = crate::part("mixer", crate::mixer::Mixer::read);
         if now != self.mixer {
             self.mixer = now;
@@ -1128,8 +1148,14 @@ impl App {
         }
         let was = self.popup.kind.take();
         self.popup.hover = None;
-        // A slider still held goes with its panel.
+        // A slider still held goes with its panel, and lets go of the pointer now.
         crate::perf_motion_end(crate::Motion::Drag);
+        if self.end_slide() {
+            // SAFETY: lets go of a capture of this thread's.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+        }
         crate::view::drop_thumbnails(&mut self.popup);
         if self.hides() {
             crate::autohide_soon(self.main);
@@ -1144,13 +1170,6 @@ impl App {
             && crate::start_popup_gone_timer(self.main, ms as u32 + 20)
         {
             self.popup.state = PopupWindow::Closing { kind: kind.clone(), win: self.popup.win, until: now + f64::from(ms) };
-            // A slider still held lets go of the pointer now, not when the window goes.
-            if self.popup.slide.take().is_some() {
-                // SAFETY: lets go of a capture of this thread's.
-                unsafe {
-                    let _ = ReleaseCapture();
-                }
-            }
         } else {
             self.hide_window();
         }
@@ -1210,9 +1229,8 @@ impl App {
                         self.mixer.default = Some(o.id);
                     } else {
                         crate::mixer::set_output(&o.id);
-                        self.mixer_at = std::time::Instant::now() - std::time::Duration::from_secs(1);
-                        self.sound_tick();
-                        self.status_tick();
+                        // The new output's apps come with `WM_MIXER`, its volume with `WM_STATUS`.
+                        self.take_mixer();
                     }
                 }
             }

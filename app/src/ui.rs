@@ -226,8 +226,14 @@ impl App {
 
     pub fn status_tick(&mut self) {
         // QA: the made-up status keeps the volume and mute the run set (C5, C7).
-        let s = if self.qa { Status { volume: self.status.volume, ..Status::qa() } } else { Status::read() };
+        let mut s = if self.qa { Status { volume: self.status.volume, ..Status::qa() } } else { Status::read() };
+        // Under a held volume slider the knob stays with the pointer (`end_slide` looks again).
+        if self.popup.slide == Some(slider::VOLUME) {
+            s.volume = self.status.volume;
+        }
         if s != self.status {
+            // The open panel shows the volume, which another program may have changed.
+            self.popup.dirty = true;
             // The battery's and the input language's buttons come and go with it.
             self.keep_focus(|app| app.status = s);
             self.dirty_bars();

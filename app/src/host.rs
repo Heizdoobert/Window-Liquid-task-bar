@@ -1877,6 +1877,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             }
             Some(LRESULT(0))
         }
+        WM_MIXER => {
+            app.take_mixer();
+            Some(LRESULT(0))
+        }
         WM_STATUS => {
             app.status_tick();
             Some(LRESULT(0))
@@ -2279,7 +2283,7 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
-            if app.popup.slide.take().is_some() {
+            if app.end_slide() {
                 perf_motion_end(Motion::Drag);
                 // SAFETY: lets go of the capture taken on the press.
                 unsafe {
@@ -2290,6 +2294,14 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             }
             if let Some(s) = spot_at(app) {
                 app.popup_click(s, tray::Press::Left);
+            }
+            Some(LRESULT(0))
+        }
+        // The pointer was taken from a held slider: no button-up follows.
+        WM_CAPTURECHANGED => {
+            if app.end_slide() {
+                perf_motion_end(Motion::Drag);
+                app.popup.dirty = true;
             }
             Some(LRESULT(0))
         }
@@ -2852,6 +2864,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let icons = apps::Icons::start(cache.clone(), main.0 as isize, WM_ICONS);
     let cache_for_media = cache.clone();
     status::set_clock_format(&store.config().clock_format);
+    status::post_mixer_as(WM_MIXER);
     status::watch(main);
     let mut tracker = tasks::Tracker::default();
     if qa {
@@ -2962,6 +2975,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     trim_soon(main);
     refresh_scan(&app);
     request_draw(&app);
+    // So the first control center has its final height.
+    crate::controls::refresh(main.0 as isize);
     APP.with(|a| *a.borrow_mut() = Some(app));
     // SAFETY: the message loop of the UI thread.
     unsafe {
@@ -2991,6 +3006,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         app.badges.stop();
     }
     START_WATCH.set(None);
+    status::stop();
     winkey::stop();
     if let Some(t) = winkey_thread {
         let _ = t.join();
