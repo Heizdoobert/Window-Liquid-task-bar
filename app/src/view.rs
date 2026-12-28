@@ -1,5 +1,5 @@
-//! Drawing: the dock, the launcher and the pop-ups, over the glass each window gets from
-//! `glass.rs`. One accent (amber) marks state only: a window asking for attention. Lucide line
+//! Drawing: the dock, the launcher and the pop-ups, over their glass (`liquid.rs`; the launcher
+//! also has the acrylic of `glass.rs`). One accent (amber) marks state only: a window asking for attention. Lucide line
 //! icons at 1.5 px, Figtree for text.
 
 use crate::draw::{Align, Color, Fit, Rect};

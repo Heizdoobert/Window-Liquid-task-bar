@@ -34,6 +34,7 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - **Gộp `wip/fix-glass`, `wip/monitor-trigger`, `wip/fix-overflow`, `wip/docs` vào `integrate`**, rồi dựng lại dock thì bỏ lần nhấn, lần kéo và pop-up đang mở (menu overflow cũng đóng khi dock của nó chưa được vẽ): sau mỗi lần gộp và sau sửa, `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0. Cuối cùng: 132 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy trong lượt này. Chưa kiểm trên Windows.
 
 - **Gộp `feat/media-wheel`, `feat/pixel-theme`, `feat/mini-player` và thêm mục menu "Mini player"** (chi tiết ở phần 6a): kết quả gate và QA ở phần 7.
+- **Panel liquid glass** (branch `feat/liquid-panels`, từ `35bfb2d` đến `2a08e88`): kính mặc định là biến thể B (dock dùng cùng vật liệu), pop-up tự vẽ kính, góc và bóng; `glass_panels` mặc định bật, Win+A và Win+N mở panel của app; ẩn taskbar sớm hơn lúc đăng nhập và ẩn lại sau khi đổi màn hình; lần cài đầu bật khởi động cùng Windows (phần 6). Kết quả gate Linux ở cuối phần 6. **Chưa chạy gì của đợt này trên Windows thật.**
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -193,12 +194,14 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 - **C4 (còn phần nhìn).** Theme sáng và high contrast chưa từng được nhìn thấy.
 - **C15 (giảm, chưa hết).** Màn hình đứng yên vẫn đánh thức watcher mỗi giây một lần (`watch::FRAME_WAIT`), trước đây 4 lần.
+- **Panel liquid glass**: chưa kiểm trên Windows thật (mục 19 và 30 đến 41 phần 8): kính live, auto-hide, xoay màn hình, thời gian đọc wallpaper, bộ nhớ, `qa/media.ps1`, khởi động cùng Windows (cài đầu, cập nhật, gỡ, trạng thái tắt trong Task Manager).
+- **Giới hạn của panel**: chưa điều hướng được bằng phím mũi tên (chỉ menu có). Khi cửa sổ quyền admin ở phía trước, Win+A và Win+N vẫn mở flyout của Windows. Hai pop-up ở quá xa nhau thì vùng wallpaper đã đọc thay thế nhau, không gộp. Menu có file gần đây, cao hơn dải của dock, phải đọc vùng wallpaper của pop-up. Taskbar vẫn thấy được từ lúc đăng nhập đến khi Windows chạy mục Run.
 
 ### Đã xong
 
 - **B12** (`size`, `docked`, `theme`, `edge` đã nối): xong code, chưa kiểm trên Windows (mục 24 đến 27 phần 8).
 - **A1, A2** (một guard; trả taskbar khi sign-out): `84c87a5`; từ `d171b27` sign-out luôn trả taskbar rồi thoát, kể cả khi autostart bật.
-- **A3, A4** (một thư mục dữ liệu `store::data_dir()`, mang theo `taskbar.txt`; autostart chỉ là Run key, mặc định tắt): `59b3acf`, `07463d6`.
+- **A3, A4** (một thư mục dữ liệu `store::data_dir()`, mang theo `taskbar.txt`; autostart chỉ là Run key; lần cài đầu **bật**, trừ khi đã tắt trong Task Manager; cập nhật giữ lựa chọn; bản debug không tự đăng ký. Việc này đảo lại quyết định cũ "mặc định tắt", commit `2a08e88`): `59b3acf`, `07463d6`.
 - **A5, A6** (message ID ở `messages.rs`, không dùng +60 đến +71 là message QA; lỗi khi gỡ): `777ba41`.
 - **A7** (RunOnce `--recover` sau mất điện hoặc khi app và guard cùng bị giết): `1cab159`.
 - **B1 đến B8, B10, B11** (nút Search, More, ngôn ngữ nhập, thông báo, show desktop; layout; UI Automation; phím tới dock; thumbnail): `1536054`.
@@ -230,6 +233,19 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Timer thử lại live glass có giới hạn** (review): `BEHIND_RETRIES` = 6. Xong code, chưa kiểm trên Windows. `cargo build --locked --release`, clippy (0 warning) và test đều exit 0: 112 passed, 1 ignored (app) + 27 + 6 passed. Commit `81656c3`.
 - **C4 (dọn code).** Đã xóa `view::TINT` và tham số thừa của `glass::make_glass`, `gfx::Look`, `gfx::Warp` và hai tham số của `draw_glass`, `view::step_weight`, `SWELL`, `Shape::swell`/`at`, `liquid::swell_maps`, `rest_maps`, các trường con trỏ/sức nặng của `Bar` và mục `weight` trong QA state. Di chuột trên dock không còn vẽ lại mỗi lần chuột nhúc nhích hay mỗi 15 ms (nghi là nguyên nhân lag khi bấm, chưa xác nhận vì chưa chạy app). `view::glass_surface` giữ lại có chủ ý: là phần dự phòng của launcher và pop-up. Các check D12 đến D16 trong `qa\qa.ps1` và phần quay hiệu ứng phồng (`docs/demo.webp`) trong `qa\media.ps1` đã bỏ; lúc đó hai script mới chỉ được parse. `CLAUDE.md` và `PRODUCT.md` còn nhắc tới hiệu ứng cũ.
 - **Render bước 5.** Kính wallpaper/solid vẽ bằng `liquid::picture` cho cả cửa sổ (cao `h + room`), nên có bóng ở phần trên dock như live mode. Window region (`limit_clicks`) không đổi, vẫn cắt đuôi bóng phía trên lề 6 DIP ở cả hai chế độ. Chưa kiểm trên Windows (mục 23 phần 8).
+
+### Panel liquid glass (xong code, chưa chạy trên Windows)
+
+- **Kính** (`35bfb2d`, `76d33ba`): biến thể B (phần 9); accent, paused và error đậm hơn để đạt 3,0:1. Panel dùng `glass.panel_tint_ramp` (14, tối đa 16), `tint_ramp` vẫn tối đa 5. Ở tint 0,68 chữ phụ dùng màu chữ chính; ngày ngoài tháng dùng `MUTED` (0,70). Sheen và viền sáng chỉ có ở panel, high contrast không vẽ.
+- **Cửa sổ pop-up** (`549c212`, `fb32935`, `140f0d2`): panel cộng 20 DIP mỗi phía cho bóng, cắt theo màn hình và mép dock; không còn acrylic hay bo góc DWM. Bấm vào viền này trên chương trình khác chỉ đóng panel, không xuyên xuống. `Gfx::origin` dời gốc vẽ theo pixel nguyên cho nội dung.
+- **Nguồn kính pop-up** (`76d33ba`, `109ace4`): live khi có khung hình; nếu không thì từ wallpaper (dải của dock, `DOCK_REACH` 264 DIP phía trong, hoặc `popup_backdrop`) hay nền đặc. `popup_backdrop` chỉ gộp vùng khi không quá 2 x 520 x 720 DIP². Bộ nhớ thêm, **tính chứ chưa đo**: dải wallpaper của dock sâu hơn spec 16 DIP (264 thay vì 248), thêm khoảng 0,25 MB ở 1920 px, 100 %; `popup_backdrop` tối đa 6 MB ở 100 %, 24 MB ở 200 % (kiểm lại F1).
+- **`glass_panels` mặc định bật** (`a217084`, `de056ce`): dòng `false` do lần chạy đầu cũ ghi được hỏi một lần; `false` do người dùng viết thì giữ nguyên; `config.toml` lỗi lúc khởi động thì panel tắt. Win+A mở control center, Win+N mở lịch, bấm lại để đóng.
+- **Taskbar gốc** (`5a8a4a9`): lần ẩn đầu thất bại thì một luồng riêng chờ taskbar của Explorer rồi ẩn ngay; khởi động lỗi thì luồng dừng hẳn trước khi trả taskbar. Sau khi đổi màn hình, độ phân giải, tỉ lệ, sleep/unlock hoặc `TaskbarCreated` cùng handle, app ẩn lại (0,3 / 1 / 3 s). Đã trả taskbar thì tiến trình không ẩn lại; lần ẩn đang chạy dở tự hoàn tác.
+- **Khởi động cùng Windows** (`2a08e88`): xem A4 ở trên. Cập nhật đè lên mục đã tắt trong Task Manager thì xóa value Run (hành vi sẵn có). Test luật (`install.rs`) là `cfg(windows)`, `cargo test` trên Linux không chạy nó.
+- **`qa/media.ps1`** tách nền pop-up như dock; chưa chạy.
+- **Harness Wine** (`run.sh app`) tại `5a8a4a9`: 0 lỗi, 4 SKIP (Wine không vẽ được và bỏ qua `ABM_SETSTATE`); không đi qua luồng ẩn sớm.
+- **Gate Linux** (sau khi sửa tài liệu và comment): `cargo test --locked` 198 passed, 0 failed (138 app + 37 `liquid-look` + 17 `liquid-mini` + 6 `liquid-taskband`); clippy `-D warnings` (host và `x86_64-pc-windows-gnu`) và release `cargo zigbuild` đều exit 0.
+
 
 ### E. Sau khi chạy ổn
 
@@ -332,7 +348,7 @@ Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI.
 16. [ ] Badge và progress từ app thật.
 17. [ ] Sửa `config.toml` khi app đang chạy, kể cả nội dung sai.
 18. [ ] Nút More khi quá nhiều app, Search, ngôn ngữ nhập (từ 2 layout), thông báo, show desktop; click sát mép dưới màn hình.
-19. [ ] `glass_panels` tắt và bật; `taskbar_labels`; `own_launcher`.
+19. [ ] `glass_panels` tắt và bật (tắt: mạng, âm lượng, pin, đồng hồ, Win+A, Win+N về Windows; bật: panel của app); `taskbar_labels`; `own_launcher`.
 20. [ ] Jump list (file gần đây) trong menu chuột phải; kéo đổi chỗ nút.
 21. [ ] `glass.mode = "live"`: đổi theme sáng, high contrast, kiểm chữ còn đọc được.
 22. [ ] Cửa sổ snap: mép dưới có bị vùng bóng của dock chiếm click không.
@@ -344,6 +360,21 @@ Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI.
 28. [ ] `windows_on = "same-monitor"` với hai màn hình: mỗi dock chỉ hiện cửa sổ trên màn hình của nó, pin hiện ở cả hai. Chuyển cửa sổ bằng cách kéo và bằng Win+Shift+mũi tên: nút sang dock kia ngay, thử cả khi auto-hide bật và tắt. Hover, menu, preview, kéo nút trên dock thứ hai đúng nút; Win+số và phím mũi tên theo dock của màn hình chính. Rút một màn hình: cửa sổ của nó về dock còn lại.
 29. [ ] `combine` (`always`, `when-full`, `never`) đổi khi app đang chạy: tiêu đề cửa sổ trên từng nút (với `taskbar_labels`), badge, nháy, thu nhỏ và "Close window" chỉ của cửa sổ đó; `when-full` gộp lại khi hết chỗ và tách ra khi có chỗ, kể cả khi số icon tray đổi; kéo một app có nhiều nút không nhảy qua lại.
 
+Panel liquid glass, rủi ro cao làm trước:
+
+30. [ ] **Đường lui, làm trước mọi mục dưới đây.** Ghi lại thiết lập auto-hide của Windows. Mở app, bấm **Ctrl+Alt+Shift+R**: taskbar trở lại đúng thiết lập đó. Nếu không: `glassbar.exe --restore`; rồi sign-out, sign-in; rồi Settings (Win+I) > Personalization > Taskbar. Chưa đạt thì dừng.
+31. [ ] End task trong Task Manager: taskbar trở lại hoặc dock chạy lại. Quit: taskbar trở lại.
+32. [ ] Restart Explorer; cắm và rút màn hình thứ hai; đổi tỉ lệ và độ phân giải; xoay màn hình; sleep và wake; khóa và mở khóa. Taskbar gốc không ở lại trên màn hình nào.
+33. [ ] Cài lần đầu: Start with Windows bật. Sign-out, sign-in: đo thời gian còn thấy taskbar cũ. Tắt trong Task Manager rồi sign-in lại; cập nhật đè (cả khi đang bật và đang tắt); gỡ cài đặt.
+34. [ ] `config.toml` cũ có dòng `glass_panels = false` của lần chạy đầu: được hỏi một lần. Chọn No thì giữ `false` và không hỏi lại.
+35. [ ] Win+A và Win+N: mở, đóng, chuyển qua lại; auto-hide bật khi dock chưa hiện lần nào; Start không bật theo. Thử khi Task Manager quyền admin ở phía trước, khi xem video full screen, khi chơi game.
+36. [ ] Link Notifications trong lịch và nút chuông mở được danh sách thông báo của Windows.
+37. [ ] Từng panel, theme sáng và tối, trên cửa sổ hoặc wallpaper trắng và đen: góc, bóng, không có viền đôi hay ô xám; đọc được icon pin, mũi tên Notifications và ngày ngoài tháng. Lặp lại với high contrast và khi tắt transparency.
+38. [ ] Ở 100, 150 và 200 %: click trúng đúng hàng, slider, preview. Click ngay ngoài panel: panel đóng.
+39. [ ] `glass.mode = "live"`: panel không hiện chính nó trong lớp kính.
+40. [ ] Panel đầu tiên sau khi mở app: đọc "panel wallpaper read in N ms" trong log. Đo bộ nhớ khi panel mở, có wallpaper 4K nếu được.
+41. [ ] Chạy `qa\media.ps1`: ảnh pop-up tách nền đúng.
+
 ## 9. Quyết định thiết kế
 
 **Meniscus**: kính trong ở viền, đục dần ở lõi để chữ dễ đọc. Giá trị gốc ở `look/src/default.toml`:
@@ -353,8 +384,9 @@ Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI.
 | Dock (cao / nút / icon) | standard 48/40/24, compact 36/32/16, touch 56/48/28 DIP |
 | Lề, khoảng cách | lề nổi 6, giữa nút 4, giữa vùng 12 |
 | Bo góc | dock 16 (docked: 0), nút 12, flyout 16, thumbnail 8 |
-| Kính | blur lõi 20, blur viền 1, dải khúc xạ 12, chiết suất 1.4, lệch tối đa 14 |
-| Tint | mép 0.08, lõi 0.78, đạt đủ sau 5 DIP; theme không được dưới 0.68 |
+| Kính (biến thể B) | blur lõi 7, blur viền 0,5, dải khúc xạ 16, chiết suất 1,9, lệch tối đa 32 |
+| Viền sáng | rộng 1,5; cạnh đối 0,75 |
+| Tint | mép 0,03, lõi 0,68, đạt đủ sau 5 DIP (panel: 14, tối đa 16); theme không được dưới 0,68 |
 | Bóng | lệch 4, blur 16 |
 | Motion | hover 83 ms, nhấn 83/167, lens 250, flyout 250/167, sắp xếp 167, auto-hide 250/167 |
 
@@ -365,7 +397,7 @@ Bản mẫu ở `docs/prototype/` có bộ giá trị khởi đầu khác; khi k
 - `live` → `solid`: high contrast, không có GPU, tắt transparency, battery saver.
 - `live` → `wallpaper`: Remote Desktop, mất capture. Khi dùng pin: theo `glass.on_battery`, mặc định `wallpaper`.
 
-**Giao cho Windows**: Start và Search (trừ khi bật `own_launcher`), Quick Settings (Win+A), thông báo và lịch (Win+N) (hai mục này trừ khi bật `glass_panels`), đổi ngôn ngữ nhập (Win+Space). Lý do: giữ đúng hành vi gốc và ít code hơn. Glassbar ghi nhận các flyout này trông sai khi taskbar bị giấu, nên cần xem lại trên máy thật.
+**Giao cho Windows**: Start và Search (trừ khi bật `own_launcher`), đổi ngôn ngữ nhập (Win+Space); Quick Settings (Win+A) và lịch (Win+N) chỉ khi `glass_panels = false`. Mặc định (`true`) app nhận Win+A và Win+N để mở control center và lịch của mình, trừ khi cửa sổ quyền admin ở phía trước; danh sách thông báo vẫn là của Windows (link trong lịch, nút chuông). Overlay âm lượng và độ sáng, toast, Win+K, Win+P, Win+V cũng của Windows. Lý do: giữ đúng hành vi gốc và ít code hơn. Glassbar ghi nhận các flyout này trông sai khi taskbar bị giấu, nên cần xem lại trên máy thật.
 
 **Không thể khớp hoàn toàn với bản gốc**:
 

@@ -3,8 +3,8 @@
 //! The blur comes from the accent policy (`SetWindowCompositionAttribute`, what Windows' own
 //! taskbar and Start use). It is not documented, but unlike the documented system backdrops it
 //! keeps blurring while the window is inactive, which a taskbar always is. The corners come
-//! from DWM's rounded-corner preference. The dock is the exception: it draws its own glass
-//! (`liquid.rs`).
+//! from DWM's rounded-corner preference. Only the launcher uses these: the dock and the pop-ups
+//! draw their own glass, corners and shadow (`liquid.rs`, on `plain` windows).
 
 use liquid_look::mode::{Environment, GlassMode};
 use liquid_look::style::Contrast;

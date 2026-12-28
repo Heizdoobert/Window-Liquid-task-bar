@@ -66,8 +66,8 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
 | `app/src/ui.rs` | `App`, settings, status, `state()` for QA; `ui/dock.rs` buttons, clicks, hiding; `ui/popup.rs` previews, panels, menus; `ui/launcher.rs` |
 | `app/src/view.rs` | all drawing: dock, launcher, pop-ups, DWM thumbnails |
 | `app/src/gfx.rs` | Direct2D on DirectComposition swap chains, DirectWrite (Figtree), WIC decode thread, icons |
-| `app/src/glass.rs` | acrylic blur (`SetWindowCompositionAttribute`), DWM corners, screens |
-| `app/src/liquid.rs` | the dock's liquid glass: its shape, bend map and light; the wallpaper version |
+| `app/src/glass.rs` | the launcher's acrylic blur (`SetWindowCompositionAttribute`), DWM corners, capture exclusion, screens |
+| `app/src/liquid.rs` | the liquid glass of the dock and pop-ups: shape, bend map and light; the wallpaper version |
 | `app/src/panels.rs` | the control center and the calendar (layout and drawing) |
 | `app/src/controls.rs` | radios, network name, brightness (DDC/CI), on short threads |
 | `app/src/mixer.rs` | sound outputs (policy config interface) and each app's volume and mute (audio sessions) |
@@ -117,7 +117,8 @@ Windows' built-in apps (`apps::only_built_in`), and its sound devices, apps and 
   from the guard, and at the end of the session. A RunOnce entry (`--recover`) covers power loss.
   Never hide Explorer's windows any other way.
 - **Start-up order.** Keyboard hook, guard, then hiding the taskbar, then everything slow. A start
-  with Windows can run Glassbar before Explorer has a taskbar: `taskbar::wait`. Anything tied
+  with Windows can run Glassbar before Explorer has a taskbar: `taskbar::EarlyHide` waits for it
+  on its own thread. Anything tied
   to Explorer's process is set again when `TaskbarCreated` says it restarted.
 - **The tray is borrowed, not taken.** Every `Shell_NotifyIcon` message is also forwarded to
   Explorer's tray, so quitting loses nothing.
