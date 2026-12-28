@@ -3,7 +3,9 @@
 //! pressed while the Windows key was down.
 
 const ESC: u16 = 0x1B;
+const A: u16 = 0x41;
 const B: u16 = 0x42;
+const N: u16 = 0x4E;
 const R: u16 = 0x52;
 const S: u16 = 0x53;
 const T: u16 = 0x54;
@@ -75,6 +77,8 @@ pub enum Action {
     FocusButtons { back: bool },
     /// Win+B: keyboard focus to the tray.
     FocusTray,
+    /// Win+A: the control center; Win+N: the calendar.
+    Panel { calendar: bool },
     /// Ctrl+Alt+Shift+R: give Windows' taskbar back and quit.
     Panic,
 }
@@ -99,8 +103,9 @@ impl Keys {
     pub const NEW: Keys = Keys { win: false, passed: false, used: false, taken: 0, taken_at: 0 };
 
     /// The decision for a key going down or up at `time` (ms). `mods` is asked only for the few keys that
-    /// need it. `launcher`: Glassbar's launcher stands in for Start and search.
-    pub fn decide(&mut self, vk: u16, down: bool, time: u32, launcher: bool, mods: impl FnOnce() -> Mods) -> Action {
+    /// need it. `launcher`: Glassbar's launcher stands in for Start and search. `panels`: Glassbar's
+    /// panels stand in for Windows' on Win+A and Win+N.
+    pub fn decide(&mut self, vk: u16, down: bool, time: u32, launcher: bool, panels: bool, mods: impl FnOnce() -> Mods) -> Action {
         if matches!(vk, 0x5B | 0x5C) {
             if down {
                 // Windows counts it as held only from its second event on. Ours may be left over
@@ -122,7 +127,7 @@ impl Keys {
         if matches!(vk, 0x10..=0x12 | 0xA0..=0xA5) {
             return Action::Pass;
         }
-        if !matches!(vk, 0x30..=0x39 | ESC | B | R | S | T) {
+        if !(matches!(vk, 0x30..=0x39 | ESC | B | R | S | T) || panels && matches!(vk, A | N)) {
             self.passed |= self.win && down;
             return Action::Pass;
         }
@@ -150,6 +155,7 @@ impl Keys {
             }
             T if self.win && !m.ctrl && !m.alt => Action::FocusButtons { back: m.shift },
             B if self.win && plain => Action::FocusTray,
+            A | N if self.win && plain => Action::Panel { calendar: vk == N },
             S if self.win && plain && launcher => Action::Launcher,
             R if m.ctrl && m.alt && m.shift && !m.right_alt && !m.win => Action::Panic,
             // Not with Shift: that is Task Manager.
@@ -180,20 +186,20 @@ mod tests {
     /// Win down, a key down and up, Win up: what each of the last three gave.
     fn chord(launcher: bool, vk: u16, m: Mods) -> [Action; 3] {
         let mut k = Keys::NEW;
-        assert_eq!(k.decide(WIN, true, 0, launcher, || NONE), Action::Pass);
-        [k.decide(vk, true, 0, launcher, || m), k.decide(vk, false, 0, launcher, || m), k.decide(WIN, false, 0, launcher, || NONE)]
+        assert_eq!(k.decide(WIN, true, 0, launcher, false, || NONE), Action::Pass);
+        [k.decide(vk, true, 0, launcher, false, || m), k.decide(vk, false, 0, launcher, false, || m), k.decide(WIN, false, 0, launcher, false, || NONE)]
     }
     fn alone(launcher: bool, vk: u16, m: Mods) -> Action {
         let mut k = Keys::NEW;
-        k.decide(vk, true, 0, launcher, || m)
+        k.decide(vk, true, 0, launcher, false, || m)
     }
     const PASSED: [Action; 3] = [Action::Pass; 3];
 
     #[test]
     fn start_and_search_are_windows_own_by_default() {
         let mut k = Keys::NEW;
-        assert_eq!(k.decide(WIN, true, 0, false, || NONE), Action::Pass);
-        assert_eq!(k.decide(WIN, false, 0, false, || NONE), Action::Pass);
+        assert_eq!(k.decide(WIN, true, 0, false, false, || NONE), Action::Pass);
+        assert_eq!(k.decide(WIN, false, 0, false, false, || NONE), Action::Pass);
         assert_eq!(chord(false, S, W), PASSED);
         assert_eq!(alone(false, ESC, Mods { ctrl: true, ..NONE }), Action::Pass);
     }
@@ -201,11 +207,11 @@ mod tests {
     #[test]
     fn the_launcher_takes_them_when_it_is_on() {
         let mut k = Keys::NEW;
-        k.decide(WIN, true, 0, true, || NONE);
-        k.decide(WIN, true, 0, true, || W); // repeating
-        k.decide(0xA0, true, 0, true, || NONE); // a modifier alone changes nothing
-        assert_eq!(k.decide(WIN, false, 0, true, || NONE), Action::Mask { launcher: true });
-        assert_eq!(k.decide(WIN, false, 0, true, || NONE), Action::Pass, "a stray key-up");
+        k.decide(WIN, true, 0, true, false, || NONE);
+        k.decide(WIN, true, 0, true, false, || W); // repeating
+        k.decide(0xA0, true, 0, true, false, || NONE); // a modifier alone changes nothing
+        assert_eq!(k.decide(WIN, false, 0, true, false, || NONE), Action::Mask { launcher: true });
+        assert_eq!(k.decide(WIN, false, 0, true, false, || NONE), Action::Pass, "a stray key-up");
         assert_eq!(chord(true, S, W), [Action::Launcher, Action::Drop, Action::Mask { launcher: false }]);
         assert_eq!(chord(true, S, Mods { shift: true, ..W }), PASSED, "the screenshot");
         assert_eq!(alone(true, ESC, Mods { ctrl: true, ..NONE }), Action::Launcher);
@@ -234,13 +240,13 @@ mod tests {
     #[test]
     fn a_held_number_acts_once() {
         let mut k = Keys::NEW;
-        k.decide(WIN, true, 0, false, || NONE);
-        k.decide(THREE, true, 0, false, || W);
-        assert_eq!(k.decide(THREE, true, 0, false, || W), Action::Drop);
+        k.decide(WIN, true, 0, false, false, || NONE);
+        k.decide(THREE, true, 0, false, false, || W);
+        assert_eq!(k.decide(THREE, true, 0, false, false, || W), Action::Drop);
         // Win let go first: the number's key-up is still ours.
-        k.decide(WIN, false, 0, false, || NONE);
-        assert_eq!(k.decide(THREE, false, 0, false, || NONE), Action::Drop);
-        assert_eq!(k.decide(THREE, true, 0, false, || NONE), Action::Pass);
+        k.decide(WIN, false, 0, false, false, || NONE);
+        assert_eq!(k.decide(THREE, false, 0, false, false, || NONE), Action::Drop);
+        assert_eq!(k.decide(THREE, true, 0, false, false, || NONE), Action::Pass);
     }
 
     #[test]
@@ -265,30 +271,91 @@ mod tests {
     #[test]
     fn typing_after_the_lock_screen_is_not_taken() {
         let mut k = Keys::NEW;
-        k.decide(WIN, true, 0, false, || NONE);
-        k.decide(0x4C, true, 0, false, || W); // Win+L; its key-ups never come
-        assert_eq!(k.decide(THREE, true, 0, false, || NONE), Action::Pass);
+        k.decide(WIN, true, 0, false, false, || NONE);
+        k.decide(0x4C, true, 0, false, false, || W); // Win+L; its key-ups never come
+        assert_eq!(k.decide(THREE, true, 0, false, false, || NONE), Action::Pass);
     }
 
     #[test]
     fn a_key_up_that_never_came_does_not_cost_a_keystroke() {
         let mut k = Keys::NEW;
         let start = u32::MAX - 100; // the clock wraps
-        k.decide(WIN, true, start, false, || NONE);
-        k.decide(THREE, true, start, false, || W); // an administrator's window opens: no key-ups
+        k.decide(WIN, true, start, false, false, || NONE);
+        k.decide(THREE, true, start, false, false, || W); // an administrator's window opens: no key-ups
         let mut later = k;
-        assert_eq!(k.decide(THREE, true, start.wrapping_add(1000), false, || W), Action::Drop, "the slowest repeat");
-        assert_eq!(k.decide(THREE, true, start.wrapping_add(2900), false, || W), Action::Drop, "and the next");
-        assert_eq!(later.decide(THREE, true, start.wrapping_add(2001), false, || NONE), Action::Pass);
-        assert_eq!(later.decide(THREE, false, start.wrapping_add(2050), false, || NONE), Action::Pass);
+        assert_eq!(k.decide(THREE, true, start.wrapping_add(1000), false, false, || W), Action::Drop, "the slowest repeat");
+        assert_eq!(k.decide(THREE, true, start.wrapping_add(2900), false, false, || W), Action::Drop, "and the next");
+        assert_eq!(later.decide(THREE, true, start.wrapping_add(2001), false, false, || NONE), Action::Pass);
+        assert_eq!(later.decide(THREE, false, start.wrapping_add(2050), false, false, || NONE), Action::Pass);
     }
 
     #[test]
     fn win_alone_works_after_the_lock_screen() {
         let mut k = Keys::NEW;
-        k.decide(WIN, true, 0, true, || NONE);
-        k.decide(0x4C, true, 0, true, || W); // Win+L; its key-ups never come
-        k.decide(WIN, true, 0, true, || NONE);
-        assert_eq!(k.decide(WIN, false, 0, true, || W), Action::Mask { launcher: true });
+        k.decide(WIN, true, 0, true, false, || NONE);
+        k.decide(0x4C, true, 0, true, false, || W); // Win+L; its key-ups never come
+        k.decide(WIN, true, 0, true, false, || NONE);
+        assert_eq!(k.decide(WIN, false, 0, true, false, || W), Action::Mask { launcher: true });
+    }
+
+    const A: u16 = 0x41;
+    const N: u16 = 0x4E;
+
+    /// `chord`, with the panel keys taken.
+    fn panel_chord(launcher: bool, vk: u16, m: Mods) -> [Action; 3] {
+        let mut k = Keys::NEW;
+        k.decide(WIN, true, 0, launcher, true, || NONE);
+        [k.decide(vk, true, 0, launcher, true, || m), k.decide(vk, false, 0, launcher, true, || m), k.decide(WIN, false, 0, launcher, true, || NONE)]
+    }
+
+    #[test]
+    fn win_a_and_win_n_open_the_panels_and_start_stays_shut() {
+        for launcher in [false, true] {
+            for (vk, calendar) in [(A, false), (N, true)] {
+                assert_eq!(panel_chord(launcher, vk, W), [Action::Panel { calendar }, Action::Drop, Action::Mask { launcher: false }]);
+            }
+        }
+    }
+
+    #[test]
+    fn with_panels_off_win_a_and_win_n_are_windows_own() {
+        for vk in [A, N] {
+            assert_eq!(chord(false, vk, W), PASSED);
+            assert_eq!(chord(true, vk, W), PASSED);
+            // Not even the modifiers are read, as before the panel keys existed.
+            let mut k = Keys::NEW;
+            k.decide(WIN, true, 0, false, false, || NONE);
+            assert_eq!(k.decide(vk, true, 0, false, false, || unreachable!()), Action::Pass);
+        }
+    }
+
+    #[test]
+    fn panel_keys_need_win_and_nothing_else() {
+        for vk in [A, N] {
+            for m in [Mods { shift: true, ..W }, Mods { ctrl: true, ..W }, Mods { alt: true, ..W }] {
+                assert_eq!(panel_chord(false, vk, m), PASSED);
+            }
+            let mut k = Keys::NEW;
+            assert_eq!(k.decide(vk, true, 0, false, true, || NONE), Action::Pass, "typing");
+        }
+    }
+
+    #[test]
+    fn a_held_panel_key_acts_once() {
+        let mut k = Keys::NEW;
+        k.decide(WIN, true, 0, false, true, || NONE);
+        k.decide(A, true, 0, false, true, || W);
+        assert_eq!(k.decide(A, true, 30, false, true, || W), Action::Drop);
+        k.decide(WIN, false, 40, false, true, || NONE);
+        assert_eq!(k.decide(A, false, 50, false, true, || NONE), Action::Drop);
+    }
+
+    #[test]
+    fn panel_keys_after_the_lock_screen_are_typing() {
+        let mut k = Keys::NEW;
+        k.decide(WIN, true, 0, false, true, || NONE);
+        k.decide(0x4C, true, 0, false, true, || W); // Win+L; its key-ups never come
+        assert_eq!(k.decide(A, true, 0, false, true, || NONE), Action::Pass);
+        assert_eq!(k.decide(N, true, 0, false, true, || NONE), Action::Pass);
     }
 }

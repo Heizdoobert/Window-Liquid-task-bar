@@ -61,6 +61,10 @@ messages! {
     WM_UIA = 44;
     /// To the keyboard hook's thread: set the hook again.
     WM_REARM = 45;
+    /// Win+A (wparam 0, the control center) or Win+N (1, the calendar).
+    WM_PANELS = 46;
+    /// The answer to the one-time question about Glassbar's panels.
+    WM_PANELS_ANSWER = 47;
 
     // QA only (`WM_QA_WIN..=WM_QA_POINT` is ignored outside a QA run). qa.ps1 has these numbers.
     WM_QA_WIN = 60;
