@@ -5,9 +5,11 @@
 //! but unchanged since Windows 7, as in Sofa's `audio.rs`). Apps are the default output's audio
 //! sessions (IAudioSessionManager2), grouped by program, each set with ISimpleAudioVolume.
 //!
-//! Every call runs on the UI thread (COM is initialised there) and takes a few milliseconds. A QA
-//! run reads made-up devices and apps (`Mixer::qa`) and never calls the setters.
+//! Every call to Windows runs on the `status` thread: the UI gets the last read (`Mixer::read`) and
+//! the setters only send a `status::Cmd`. A QA run reads made-up devices and apps (`Mixer::qa`)
+//! and never calls the setters.
 
+use crate::status::{Cmd, ask, mixer_snapshot};
 use std::ffi::c_void;
 use windows::Win32::Foundation::{PROPERTYKEY, S_OK};
 use windows::Win32::Media::Audio::*;
@@ -68,7 +70,13 @@ pub struct Mixer {
 }
 
 impl Mixer {
+    /// The outputs and apps as last read, and a request to read them again. Never waits.
     pub fn read() -> Mixer {
+        mixer_snapshot()
+    }
+
+    /// Asks Windows. Only for a thread that may wait.
+    pub(crate) fn load() -> Mixer {
         let (outputs, default) = outputs();
         Mixer { outputs, default, apps: apps() }
     }
@@ -170,7 +178,11 @@ fn outputs() -> (Vec<Output>, Option<String>) {
 }
 
 /// Makes `id` the default output for games, media and calls.
-pub fn set_output(id: &str) -> bool {
+pub fn set_output(id: &str) {
+    ask(Cmd::Output(id.to_owned()));
+}
+
+pub(crate) fn apply_output(id: &str) {
     const CLSID_POLICY_CONFIG: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
     const IID_POLICY_CONFIG: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
     // IPolicyConfig: IUnknown's three methods, ten more, then SetDefaultEndpoint(id, role).
@@ -178,21 +190,21 @@ pub fn set_output(id: &str) -> bool {
     // SAFETY: the object is queried for IPolicyConfig and the 14th vtable entry is its
     // SetDefaultEndpoint (stable layout since Windows 7); the queried reference is released.
     unsafe {
-        let Ok(unknown) = CoCreateInstance::<_, IUnknown>(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL) else { return false };
+        let Ok(unknown) = CoCreateInstance::<_, IUnknown>(&CLSID_POLICY_CONFIG, None, CLSCTX_ALL) else { return };
         let mut raw: *mut c_void = std::ptr::null_mut();
         if unknown.query(&IID_POLICY_CONFIG, &mut raw).is_err() || raw.is_null() {
-            return false;
+            return;
         }
         let config = IUnknown::from_raw(raw);
         let vtable = *(raw as *const *const usize);
         let set: SetDefaultEndpoint = std::mem::transmute(*vtable.add(13));
         let wide = HSTRING::from(id);
-        let mut ok = true;
         for role in [eConsole, eMultimedia, eCommunications] {
-            ok &= set(raw, PCWSTR(wide.as_ptr()), role).is_ok();
+            if let Err(e) = set(raw, PCWSTR(wide.as_ptr()), role).ok() {
+                crate::log(&format!("sound output not changed: {e}"));
+            }
         }
         drop(config);
-        ok
     }
 }
 
@@ -265,6 +277,10 @@ fn each_volume(key: &str, set: impl Fn(&ISimpleAudioVolume)) {
 }
 
 pub fn set_app_volume(key: &str, pct: u32) {
+    ask(Cmd::AppVolume(key.to_owned(), pct.min(100)));
+}
+
+pub(crate) fn apply_app_volume(key: &str, pct: u32) {
     let level = pct.min(100) as f32 / 100.0;
     // SAFETY: plain setters; null event context.
     each_volume(key, |v| unsafe {
@@ -298,6 +314,10 @@ pub fn nudge_app_volume(app: &str, step: i32) {
         crate::log(&format!("action app-volume {app} {step:+}"));
         return;
     }
+    ask(Cmd::AppStep(app.to_owned(), step));
+}
+
+pub(crate) fn apply_app_step(app: &str, step: i32) {
     let sessions = sessions();
     let found = playing_key(app, sessions.iter().map(|s| s.0.as_str())).and_then(|key| {
         let (_, _, c) = sessions.iter().find(|s| s.0 == key)?;
@@ -306,12 +326,16 @@ pub fn nudge_app_volume(app: &str, step: i32) {
         Some((key, (level * 100.0).round() as i32))
     });
     match found {
-        Some((key, now)) => set_app_volume(key, (now + step).clamp(0, 100) as u32),
+        Some((key, now)) => apply_app_volume(key, (now + step).clamp(0, 100) as u32),
         None => crate::log(&format!("no sound session for {app}: volume unchanged")),
     }
 }
 
 pub fn set_app_mute(key: &str, muted: bool) {
+    ask(Cmd::AppMute(key.to_owned(), muted));
+}
+
+pub(crate) fn apply_app_mute(key: &str, muted: bool) {
     // SAFETY: a plain setter; null event context.
     each_volume(key, |v| unsafe {
         let _ = v.SetMute(muted, std::ptr::null());
@@ -335,7 +359,7 @@ mod tests {
     fn reads_this_pc() {
         // SAFETY: COM for this test thread.
         let _ = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-        let m = Mixer::read();
+        let m = Mixer::load();
         for o in &m.outputs {
             println!("output {:?} {}{}", o.kind, o.name, if m.default.as_deref() == Some(&o.id) { " (default)" } else { "" });
         }
