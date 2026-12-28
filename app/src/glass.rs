@@ -182,6 +182,18 @@ pub fn system() -> System {
     }
 }
 
+/// Whether panels may move now (`motion::allowed`): Windows' "Animation effects" on (taken as
+/// on when it cannot be asked), a local session, and a GPU (not `software`).
+pub fn motion_allowed(software: bool) -> bool {
+    let mut on = TRUE;
+    // SAFETY: the setting is a BOOL, read into a local.
+    let remote = unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&mut on as *mut BOOL).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        GetSystemMetrics(SM_REMOTESESSION) != 0
+    };
+    liquid_look::motion::allowed(on.as_bool(), remote, software)
+}
+
 /// A screen: its whole area, the part not reserved by app bars, and its scale (1.0 at 96 dpi).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Screen {

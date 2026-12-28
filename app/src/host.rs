@@ -48,6 +48,8 @@ const T_HARDWARE: usize = 14;
 const T_BEHIND: usize = 15;
 /// Once: tries again to take the taskband.
 const T_BAND: usize = 16;
+/// Hides the pop-up once its closing motion is over.
+const T_POPUP_GONE: usize = 17;
 
 /// Tries after the first to take the taskband.
 const BAND_RETRIES: u32 = 6;
@@ -256,6 +258,16 @@ pub fn start_panel_timer(main: HWND) {
     set_timer(main, T_PANEL, 40);
 }
 
+/// False when there is no timer: the caller hides the pop-up itself.
+pub fn start_popup_gone_timer(main: HWND, ms: u32) -> bool {
+    // SAFETY: a timer on our own window.
+    unsafe { SetTimer(Some(main), T_POPUP_GONE, ms, None) != 0 }
+}
+
+pub fn stop_popup_gone_timer(main: HWND) {
+    kill_timer(main, T_POPUP_GONE);
+}
+
 pub fn start_leave_timer(main: HWND) {
     set_timer(main, T_LEAVE, 120);
 }
@@ -423,6 +435,8 @@ fn recover(app: &mut App) {
         return set_timer(app.main, T_REDRAW, 1000);
     }
     RECOVERED_AT.set(now());
+    // A fading pop-up would lose its picture.
+    app.finish_close();
     // A window takes only one composition target: the old ones go first.
     for b in &mut app.bars {
         b.surface = None;
@@ -496,6 +510,8 @@ fn restyle(app: &mut App) {
         return;
     }
     log(&format!("glass: {:?}", liquid::style().mode));
+    // A fading pop-up shows the old look.
+    app.finish_close();
     for b in &mut app.bars {
         b.behind = None;
         b.behind_tried = -1e9;
@@ -543,6 +559,7 @@ fn session_changed(app: &mut App, event: usize) {
         }
         show_in_captures(app);
         if away {
+            app.finish_close();
             app.gfx.release_glass();
         } else {
             CAPTURE_LOST.set(false);
@@ -1072,11 +1089,11 @@ fn panel_windows(app: &mut App, i: usize) -> Vec<Rect> {
         let s = app.bars[i].screen.scale;
         let (w, h) = view::popup_size(app, &kind, s);
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
-        let (cx, _) = app.spot_screen(i, spot);
+        let (cx, top) = app.spot_screen(i, spot);
         let b = &app.bars[i];
         let screen = view::area(&b.screen.area);
         let dock = Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32);
-        let (x, y) = edge.popup_at(dock, cx, (w, h), (10.0 * s) as i32, 8, screen);
+        let (x, y) = edge.panel_at(dock, cx, Some(top), (w, h), (10.0 * s) as i32, screen);
         windows.push(layout::popup_window(Rect::new(x as f32, y as f32, w as f32, h as f32), (size::ROOM * s).round(), screen, Some((edge, dock))));
     }
     windows
@@ -1167,7 +1184,7 @@ fn remake_bars(app: &mut App) {
     app.press = None;
     app.drag = None;
     if !app.popup.kind.as_ref().is_some_and(PopupKind::page) {
-        app.hide_popup();
+        app.hide_popup_now();
     }
     // Their wallpaper goes on to the new docks of the same screens (an auto-hide toggle reads
     // nothing), unless the docks change edges: the panels are then elsewhere.
@@ -1244,7 +1261,7 @@ fn rescale_bar(app: &mut App, i: usize) {
     }
     log(&format!("dock {i} scale {} -> {}", old.scale, screen.scale));
     // Sized for the old scale; they open again at the new one.
-    app.hide_popup();
+    app.hide_popup_now();
     app.close_launcher();
     let b = &mut app.bars[i];
     b.screen = screen;
@@ -1477,6 +1494,7 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         if let Some(why) = app.store.take_problem() {
             show_problem(why);
         }
+        app.drop_covered_close();
         draw_failed(app);
         request_draw(app);
         // A click that opened no panel times nothing.
@@ -1570,6 +1588,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         app.hover_popup(bar, spot);
                     }
                 }
+                T_POPUP_GONE => app.popup_gone(),
                 T_PANEL => {
                     app.sound_tick();
                     if !app.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
@@ -1744,6 +1763,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_DISPLAYCHANGE => {
+            app.finish_close();
             post(app.main.0 as isize, WM_SCREENS, 0);
             CAPTURE_LOST.set(false);
             if app.gfx.hardware_back() {
@@ -2208,6 +2228,15 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
 }
 
 fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
+    // A fading pop-up is closed: the pointer goes to our windows under it, and it does nothing.
+    if matches!(app.popup.state, ui::PopupWindow::Closing { .. }) {
+        if msg == WM_NCHITTEST {
+            return Some(LRESULT(HTTRANSPARENT as isize));
+        }
+        if (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg) || msg == WM_UIA {
+            return Some(LRESULT(0));
+        }
+    }
     if msg == WM_NCHITTEST {
         // The margin for the shadow takes no clicks (screen coordinates here). Passed on to our
         // own windows under it only; a click there on another program closes the panel instead.
@@ -2837,7 +2866,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         main,
         bars: Vec::new(),
         launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0, before: 0, toggled_at: -1e9 },
-        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, win: (0, 0, 0, 0), glass_for: None, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
+        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, win: (0, 0, 0, 0), glass_for: None, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None, state: ui::PopupWindow::Hidden, shown: liquid_look::motion::Animated::new(0.0, false), from_dock: 0.0 },
         tracker,
         entries,
         pins: Vec::new(),
@@ -2950,6 +2979,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let mut app = APP.with(|a| a.borrow_mut().take());
     if let Some(app) = app.as_mut() {
         app.store.finish();
+        // Nothing waits for a motion to quit.
+        app.finish_close();
         for b in &app.bars {
             if b.appbar {
                 appbar(b.hwnd, None);

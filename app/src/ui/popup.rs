@@ -3,6 +3,71 @@
 
 use super::*;
 use crate::layout::Edge;
+use crate::gfx::Play;
+use liquid_look::motion::Animated;
+use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+
+/// How far from its place a pop-up starts, towards its dock (DIP): no more than the gap to the
+/// dock, so the pane is never cut by its window.
+const RISE: f32 = 8.0;
+
+/// What the pop-up's window is doing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PopupWindow {
+    Hidden,
+    Open,
+    /// Fading away after `hide_popup`: still shown, but it takes no clicks. It was `kind` in the
+    /// window `win`, and may be hidden from `until` (ms) on.
+    Closing { kind: PopupKind, win: (i32, i32, i32, i32), until: f64 },
+}
+
+/// How a pop-up that is about to be shown comes in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Entrance {
+    /// It is open already: whatever motion runs goes on.
+    Keep,
+    /// Fully visible and in its place at once.
+    Rest,
+    /// The motion, from this far open (0 to 1).
+    Play(f32),
+}
+
+/// Names follow the pointer, and previews' thumbnails are drawn by Windows outside our picture:
+/// neither moves.
+fn moves(kind: &PopupKind) -> bool {
+    !matches!(kind, PopupKind::Label(_) | PopupKind::Previews { .. })
+}
+
+/// How `kind` comes into the window `win`, which `was` in this state and `shown` this far open.
+/// True: the window goes at once first, as it still shows another pop-up fading.
+fn entrance(was: &PopupWindow, kind: &PopupKind, win: (i32, i32, i32, i32), shown: f32, allowed: bool) -> (bool, Entrance) {
+    let motion = allowed && moves(kind);
+    let from_start = if motion { Entrance::Play(0.0) } else { Entrance::Rest };
+    match was {
+        PopupWindow::Hidden => (false, from_start),
+        PopupWindow::Open if moves(kind) => (false, Entrance::Keep),
+        PopupWindow::Open => (false, Entrance::Rest),
+        PopupWindow::Closing { kind: old, win: at, .. } if motion && old == kind && *at == win => (false, Entrance::Play(shown)),
+        PopupWindow::Closing { .. } => (true, from_start),
+    }
+}
+
+/// Whether closing `kind` moves. Not `at_once` (screens or graphics change, a screen capture), nor
+/// under a program that covers the dock's screen.
+fn leaves(was: &PopupWindow, kind: &PopupKind, allowed: bool, at_once: bool, covered: bool) -> bool {
+    *was == PopupWindow::Open && moves(kind) && allowed && !at_once && !covered
+}
+
+/// Whether the timer that hides a closed pop-up is due. A tick left from an earlier closing comes
+/// before this one's `until`.
+fn gone(was: &PopupWindow, now: f64) -> bool {
+    matches!(was, PopupWindow::Closing { until, .. } if now >= *until)
+}
+
+/// (opacity, pixels down) of a pop-up `shown` this far open that starts `rise` pixels down.
+fn pose(shown: f32, rise: f32) -> (f32, f32) {
+    (shown, (1.0 - shown) * rise)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PopupSpot {
@@ -153,6 +218,11 @@ pub struct Popup {
     pub dirty: bool,
     /// The slider being dragged.
     pub slide: Option<u8>,
+    pub state: PopupWindow,
+    /// Our copy of how far open Windows shows it (0 to 1), to go on from the middle of a motion.
+    pub shown: Animated,
+    /// 1: it comes up from a dock below, -1: down from one above, 0: it only fades.
+    pub from_dock: f32,
 }
 
 impl Popup {
@@ -326,6 +396,7 @@ impl App {
         self.popup.scale = s;
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (px, py, w, h);
+        self.popup.from_dock = dock.map_or(0.0, from_dock);
         self.move_popup();
         crate::start_panel_timer(self.main);
     }
@@ -702,7 +773,8 @@ impl App {
                 self.dirty_bars();
             }
             tile::CAPTURE => {
-                self.hide_popup();
+                // At once: a panel still fading would be in the picture.
+                self.hide_popup_now();
                 // Win+Shift+S: Windows' own screen capture.
                 self.press_keys(&[VK_LWIN, VK_SHIFT, VIRTUAL_KEY(0x53)]);
             }
@@ -895,25 +967,16 @@ impl App {
         };
         let (w, h) = crate::view::popup_size(self, &kind, s);
         let edge = crate::view::edge(self);
-        let (cx, top) = match spot {
-            Some(sp) => {
-                let (x, y) = self.spot_screen(bar, sp);
-                (x, y)
-            }
-            None => (0, 0),
-        };
+        let at = spot.map(|sp| self.spot_screen(bar, sp));
         let Some(b) = self.bars.get(bar) else { return };
         let area = b.screen.area;
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
-        let x = logic::fit(cx - w / 2, area.left + 8, area.right - 8 - w);
-        let gap = (10.0 * s) as i32;
-        let y = match edge {
-            Edge::Bottom => (if top == 0 { b.y } else { b.y.min(top) }) - h - gap,
-            Edge::Top => edge.popup_at(Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32), cx, (w, h), gap, 8, crate::view::area(&area)).1,
-        };
+        let dock = Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32);
+        let (x, y) = edge.panel_at(dock, at.map_or(0, |a| a.0), at.map(|a| a.1), (w, h), (10.0 * s) as i32, crate::view::area(&area));
         let same = self.popup.kind.as_ref() == Some(&kind) && (self.popup.x, self.popup.y, self.popup.w, self.popup.h) == (x, y, w, h);
         self.popup.kind = Some(kind);
         self.popup.scale = s;
+        self.popup.from_dock = from_dock(edge);
         if !same {
             self.popup.x = x;
             self.popup.y = y;
@@ -944,7 +1007,33 @@ impl App {
         let r = crate::layout::popup_window(panel, (size::ROOM * p.scale).round(), screen, dock);
         let (x, y, w, h) = (r.x as i32, r.y as i32, r.w as i32, r.h as i32);
         self.popup.win = (x, y, w, h);
+        let Some(kind) = self.popup.kind.clone() else { return };
+        let allowed = crate::glass::motion_allowed(self.gfx.software());
+        let (hide_first, entrance) = entrance(&self.popup.state, &kind, self.popup.win, self.popup.shown.value(crate::now()), allowed);
+        if hide_first {
+            self.hide_window();
+        } else if matches!(self.popup.state, PopupWindow::Closing { .. }) {
+            crate::stop_popup_gone_timer(self.main);
+        }
+        self.popup.state = PopupWindow::Open;
+        // Drawn, then set in motion (or at rest), then shown: never a frame at full strength
+        // before the motion, nor an empty one.
         crate::draw_popup_now(self);
+        match entrance {
+            Entrance::Keep => {}
+            Entrance::Rest => {
+                if let Some(s) = &self.popup.surface
+                    && let Err(e) = self.gfx.rest(s, 1.0, 0.0)
+                {
+                    crate::log(&format!("popup motion: {e}"));
+                }
+                self.popup.shown = Animated::new(1.0, false);
+            }
+            Entrance::Play(from) => {
+                let ms = crate::liquid::style().theme.motion.flyout_in;
+                self.play_popup(from, 1.0, ms);
+            }
+        }
         // SAFETY: moves and shows our own window without activating it.
         unsafe {
             let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
@@ -952,8 +1041,79 @@ impl App {
         crate::perf_opened(self);
     }
 
+    /// Hands Windows the pop-up's way from `from` to `to` (0 hidden, 1 open) in place of any motion
+    /// that runs. False when it was not taken: the picture then rests fully visible.
+    fn play_popup(&mut self, from: f32, to: f32, ms: f32) -> bool {
+        let curve = crate::liquid::style().theme.motion.entrance;
+        let rise = self.popup.from_dock * (RISE * self.popup.scale).round();
+        let Some(s) = &self.popup.surface else {
+            self.popup.shown = Animated::new(1.0, false);
+            return false;
+        };
+        if let Err(e) = self.gfx.play(s, Play { from: pose(from, rise), to: pose(to, rise), ms }, &curve) {
+            crate::log(&format!("popup motion: {e}"));
+            self.popup.shown = Animated::new(1.0, false);
+            return false;
+        }
+        if crate::perf::on() {
+            crate::log(&format!("perf motion popup {} {ms:.0} dwm", if to > from { "in" } else { "out" }));
+        }
+        self.popup.shown = Animated::new(from, false);
+        self.popup.shown.retarget(crate::now(), to, ms, curve);
+        true
+    }
+
+    /// Takes the pop-up's window off the screen now.
+    fn hide_window(&mut self) {
+        if matches!(self.popup.state, PopupWindow::Closing { .. }) {
+            crate::stop_popup_gone_timer(self.main);
+        }
+        self.popup.state = PopupWindow::Hidden;
+        self.popup.shown = Animated::new(0.0, false);
+        // SAFETY: hides our own window.
+        unsafe {
+            let _ = ShowWindow(self.popup.hwnd, SW_HIDE);
+        }
+    }
+
+    /// Ends a closing motion at once: what it shows on, or with, is about to change.
+    pub fn finish_close(&mut self) {
+        if matches!(self.popup.state, PopupWindow::Closing { .. }) {
+            self.hide_window();
+        }
+    }
+
+    /// The closing motion's timer ticked.
+    pub fn popup_gone(&mut self) {
+        if gone(&self.popup.state, crate::now()) {
+            self.hide_window();
+        } else if !matches!(self.popup.state, PopupWindow::Closing { .. }) {
+            crate::stop_popup_gone_timer(self.main);
+        }
+    }
+
+    /// A program went full screen over a pop-up that is fading: it goes now.
+    pub fn drop_covered_close(&mut self) {
+        if self.bars.get(self.popup.bar).is_some_and(|b| b.covered) {
+            self.finish_close();
+        }
+    }
+
+    /// Closes the pop-up: in state at once, on screen after its closing motion.
     pub fn hide_popup(&mut self) {
+        self.close_popup(false);
+    }
+
+    /// Closes the pop-up with no motion, one that is fading too.
+    pub fn hide_popup_now(&mut self) {
+        self.close_popup(true);
+    }
+
+    fn close_popup(&mut self, at_once: bool) {
         if self.popup.kind.is_none() {
+            if at_once {
+                self.finish_close();
+            }
             return;
         }
         if let (Some((bar, spot @ Spot::Tray(id))), false) = (self.hover, self.qa)
@@ -974,13 +1134,27 @@ impl App {
         if self.hides() {
             crate::autohide_soon(self.main);
         }
-        // SAFETY: hides our own window.
-        unsafe {
-            let _ = ShowWindow(self.popup.hwnd, SW_HIDE);
+        let Some(kind) = was else { return };
+        let covered = self.bars.get(self.popup.bar).is_some_and(|b| b.covered);
+        let ms = crate::liquid::style().theme.motion.flyout_out;
+        let now = crate::now();
+        // With no timer to hide it afterwards there is no motion either.
+        if leaves(&self.popup.state, &kind, crate::glass::motion_allowed(self.gfx.software()), at_once, covered)
+            && self.play_popup(self.popup.shown.value(now), 0.0, ms)
+            && crate::start_popup_gone_timer(self.main, ms as u32 + 20)
+        {
+            self.popup.state = PopupWindow::Closing { kind: kind.clone(), win: self.popup.win, until: now + f64::from(ms) };
+            // A slider still held lets go of the pointer now, not when the window goes.
+            if self.popup.slide.take().is_some() {
+                // SAFETY: lets go of a capture of this thread's.
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+            }
+        } else {
+            self.hide_window();
         }
-        if let Some(kind) = was {
-            crate::perf_closed(&kind);
-        }
+        crate::perf_closed(&kind);
     }
 
     /// A click in the pop-up.
@@ -1109,6 +1283,7 @@ impl App {
         self.popup.scale = s;
         self.popup.hover = None;
         (self.popup.x, self.popup.y, self.popup.w, self.popup.h) = (x - w, y - h - (8.0 * s) as i32, w, h);
+        self.popup.from_dock = 0.0;
         self.move_popup();
         crate::start_panel_timer(self.main);
     }
@@ -1128,6 +1303,14 @@ fn toggle(cmd: u32, text: &str, icon: &'static str, on: bool) -> MenuLine {
 
 fn sep() -> MenuLine {
     line(0, "")
+}
+
+/// Which way a pop-up of a dock on this edge comes in (`Popup::from_dock`).
+fn from_dock(edge: Edge) -> f32 {
+    match edge {
+        Edge::Bottom => 1.0,
+        Edge::Top => -1.0,
+    }
 }
 
 /// The mini player's program, if it is in the folder of the running one.
@@ -1163,4 +1346,82 @@ fn work_area_at(x: i32, y: i32) -> RECT {
         let _ = GetMonitorInfoW(m, &mut info);
     }
     info.rcWork
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIN: (i32, i32, i32, i32) = (10, 20, 300, 400);
+    const ELSEWHERE: (i32, i32, i32, i32) = (500, 20, 300, 400);
+
+    fn closing(kind: PopupKind, until: f64) -> PopupWindow {
+        PopupWindow::Closing { kind, win: WIN, until }
+    }
+
+    fn still() -> [PopupKind; 2] {
+        [PopupKind::Label("x".into()), PopupKind::Previews { item: ButtonId::Window(1), windows: Vec::new() }]
+    }
+
+    #[test]
+    fn a_hidden_pop_up_comes_in_from_the_start() {
+        assert_eq!(entrance(&PopupWindow::Hidden, &PopupKind::Control, WIN, 0.0, true), (false, Entrance::Play(0.0)));
+        assert_eq!(entrance(&PopupWindow::Hidden, &PopupKind::Menu, WIN, 0.0, true), (false, Entrance::Play(0.0)));
+    }
+
+    #[test]
+    fn an_open_pop_up_keeps_its_motion_and_names_and_previews_rest() {
+        assert_eq!(entrance(&PopupWindow::Open, &PopupKind::Sound, ELSEWHERE, 0.5, true), (false, Entrance::Keep));
+        for kind in still() {
+            assert_eq!(entrance(&PopupWindow::Open, &kind, WIN, 0.5, true), (false, Entrance::Rest), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn reopening_while_closing_goes_on_only_for_the_same_pop_up_in_the_same_place() {
+        let was = closing(PopupKind::Control, 100.0);
+        assert_eq!(entrance(&was, &PopupKind::Control, WIN, 0.4, true), (false, Entrance::Play(0.4)));
+        assert_eq!(entrance(&was, &PopupKind::Control, ELSEWHERE, 0.4, true), (true, Entrance::Play(0.0)));
+        assert_eq!(entrance(&was, &PopupKind::Network, WIN, 0.4, true), (true, Entrance::Play(0.0)));
+        for kind in still() {
+            assert_eq!(entrance(&was, &kind, WIN, 0.4, true), (true, Entrance::Rest), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn without_motion_every_pop_up_is_shown_and_hidden_at_once() {
+        assert_eq!(entrance(&PopupWindow::Hidden, &PopupKind::Control, WIN, 0.0, false), (false, Entrance::Rest));
+        assert_eq!(entrance(&closing(PopupKind::Control, 100.0), &PopupKind::Control, WIN, 0.4, false), (true, Entrance::Rest));
+        assert!(!leaves(&PopupWindow::Open, &PopupKind::Control, false, false, false));
+    }
+
+    #[test]
+    fn closing_moves_only_an_open_pop_up_on_an_uncovered_screen() {
+        assert!(leaves(&PopupWindow::Open, &PopupKind::Calendar { month: 0 }, true, false, false));
+        assert!(!leaves(&PopupWindow::Open, &PopupKind::Control, true, true, false), "at once");
+        assert!(!leaves(&PopupWindow::Open, &PopupKind::Control, true, false, true), "covered");
+        assert!(!leaves(&PopupWindow::Hidden, &PopupKind::Control, true, false, false));
+        assert!(!leaves(&closing(PopupKind::Control, 1.0), &PopupKind::Control, true, false, false));
+        for kind in still() {
+            assert!(!leaves(&PopupWindow::Open, &kind, true, false, false), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_timer_left_over_never_hides_a_later_pop_up() {
+        assert!(!gone(&PopupWindow::Open, 1e9));
+        assert!(!gone(&PopupWindow::Hidden, 1e9));
+        // A later closing: the earlier one's tick comes before its time.
+        assert!(!gone(&closing(PopupKind::Menu, 500.0), 400.0));
+        assert!(gone(&closing(PopupKind::Menu, 500.0), 500.0));
+    }
+
+    #[test]
+    fn the_pose_ends_in_place_and_starts_towards_the_dock() {
+        assert_eq!(pose(1.0, 8.0), (1.0, 0.0));
+        assert_eq!(pose(0.0, 8.0), (0.0, 8.0));
+        assert_eq!(pose(0.0, -8.0), (0.0, -8.0));
+        assert_eq!(pose(0.5, 8.0), (0.5, 4.0));
+        assert_eq!((from_dock(Edge::Bottom), from_dock(Edge::Top)), (1.0, -1.0));
+    }
 }

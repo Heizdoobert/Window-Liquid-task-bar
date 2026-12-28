@@ -738,6 +738,17 @@ impl Edge {
         let x = logic::fit(cx - w / 2, area.x as i32 + keep, area.right() as i32 - keep - w);
         (x, logic::fit(y, area.y as i32 + keep, area.bottom() as i32 - keep - h))
     }
+
+    /// Where a panel over a dock button goes (top left), 8 inside the screen's sides: `popup_at`,
+    /// but over a dock at the bottom it stands `gap` above the button's `top` where that is
+    /// higher than the dock.
+    pub fn panel_at(self, bar: Rect, cx: i32, top: Option<i32>, (w, h): (i32, i32), gap: i32, area: Rect) -> (i32, i32) {
+        let (x, y) = self.popup_at(bar, cx, (w, h), gap, 8, area);
+        match self {
+            Edge::Bottom => (x, top.map_or(bar.y as i32, |t| t.min(bar.y as i32)) - h - gap),
+            Edge::Top => (x, y),
+        }
+    }
 }
 
 /// The window around a pop-up: `margin` more on each side for its shadow, but never on another
@@ -1407,6 +1418,19 @@ mod tests {
     }
 
     // ---------- The window around a pop-up ----------
+
+    #[test]
+    fn panel_at_stands_over_the_dock_or_a_higher_button() {
+        let area = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let low = Rect::new(100.0, 700.0, 800.0, 100.0);
+        assert_eq!(Edge::Bottom.panel_at(low, 500, None, (300, 200), 10, area), (350, 490));
+        assert_eq!(Edge::Bottom.panel_at(low, 500, Some(680), (300, 200), 10, area), (350, 470));
+        assert_eq!(Edge::Bottom.panel_at(low, 990, Some(720), (300, 200), 10, area), (692, 490));
+        // Never pushed down over the dock, however tall.
+        assert_eq!(Edge::Bottom.panel_at(low, 500, None, (300, 900), 10, area), (350, -210));
+        let high = Rect::new(100.0, 0.0, 800.0, 54.0);
+        assert_eq!(Edge::Top.panel_at(high, 0, Some(20), (300, 200), 10, area), (8, 64));
+    }
 
     /// A pop-up placed by `popup_at` (10 DIP from the dock, 8 DIP inside the screen) with its
     /// button at `cx` DIP, and its window, at `scale`; all given and returned in screen pixels.
