@@ -906,6 +906,16 @@ impl Gfx {
         Ok(())
     }
 
+    /// Puts (0, 0) of what is drawn next at (`dx`, `dy`) in the window, in whole pixels: fills,
+    /// strokes, text, pictures, icons and clips. It replaces the last origin and `begin` resets
+    /// it. `clear` is not moved, and a clip already pushed stays where it was. Glass is given in
+    /// window pixels: draw it before setting an origin.
+    #[allow(dead_code)]
+    pub fn origin(&mut self, dx: f32, dy: f32) {
+        // SAFETY: a plain setter on our device context.
+        unsafe { self.dc.SetTransform(&Matrix3x2::translation(dx.round(), dy.round())) };
+    }
+
     pub fn end(&mut self, s: &mut Surface) -> Result<()> {
         // SAFETY: matched with `begin`; the target is let go before Present.
         unsafe {
@@ -1393,9 +1403,11 @@ impl Gfx {
         let Some(g) = self.icon_geometry(name, svg, filled) else { return };
         let s = r.w.min(r.h) / 24.0;
         let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: r.x + (r.w - 24.0 * s) / 2.0, M32: r.y + (r.h - 24.0 * s) / 2.0 };
-        // SAFETY: inside BeginDraw/EndDraw; the transform is restored after.
+        // SAFETY: inside BeginDraw/EndDraw; the transform (`origin`'s) is restored after.
         unsafe {
-            self.dc.SetTransform(&m);
+            let mut base = Matrix3x2::identity();
+            self.dc.GetTransform(&mut base);
+            self.dc.SetTransform(&(m * base));
             if filled {
                 self.dc.FillGeometry(&g, self.color(c), None);
                 // An outline too (in the icon's 24-unit grid), for the shape's open lines.
@@ -1405,7 +1417,7 @@ impl Gfx {
             } else {
                 self.dc.DrawGeometry(&g, self.color(c), stroke, &self.round);
             }
-            self.dc.SetTransform(&Matrix3x2::identity());
+            self.dc.SetTransform(&base);
         }
     }
 
