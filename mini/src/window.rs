@@ -7,6 +7,8 @@ use std::sync::Arc;
 #[cfg(target_os = "linux")]
 use std::sync::mpsc::SyncSender;
 
+#[cfg(windows)]
+use liquid_mini::memory::{Level, Memory};
 use liquid_mini::policy::{self, Decision};
 use liquid_mini::place;
 #[cfg(target_os = "linux")]
@@ -197,6 +199,8 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
     // Held in options so Quit can drop them: `run` never returns, so nothing else would.
     let mut webview = Some(webview);
     let mut tray = None;
+    #[cfg(windows)]
+    let mut memory = Memory::default();
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
@@ -240,6 +244,22 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
                 tray.take();
                 webview.take();
                 *flow = ControlFlow::Exit;
+            }
+            // Every way to hide, minimize or show the window ends here, also from outside.
+            #[cfg(windows)]
+            Event::MainEventsCleared => {
+                if let Some(view) = &webview
+                    && let Some(level) = memory.change(window.is_visible(), window.is_minimized())
+                {
+                    match platform::set_memory_level(view, level) {
+                        Ok(()) => log.line(match level {
+                            Level::Low => "memory low",
+                            Level::Normal => "memory normal",
+                        }),
+                        Err(e) if memory.failed() => log.line(&format!("memory level not set: {e}")),
+                        Err(_) => {}
+                    }
+                }
             }
             _ => {}
         }
