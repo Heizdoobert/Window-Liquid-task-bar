@@ -476,8 +476,8 @@ fn recover(app: &mut App) {
         return set_timer(app.main, T_REDRAW, 1000);
     }
     RECOVERED_AT.set(now());
-    // A fading pop-up would lose its picture.
-    app.finish_close();
+    // A pop-up would lose its picture.
+    app.hide_popup_now();
     // A window takes only one composition target: the old ones go first.
     for b in &mut app.bars {
         b.surface = None;
@@ -600,8 +600,8 @@ fn session_changed(app: &mut App, event: usize) {
         }
         show_in_captures(app);
         if away {
+            app.hide_popup_now();
             app.finish_slide();
-            app.finish_close();
             app.gfx.release_glass();
         } else {
             CAPTURE_LOST.set(false);
@@ -616,7 +616,6 @@ fn session_changed(app: &mut App, event: usize) {
 }
 
 fn draw_all(app: &mut App) {
-    let t = now();
     poll_behind(app);
     app.animating = false;
     for i in 0..app.bars.len() {
@@ -643,7 +642,7 @@ fn draw_all(app: &mut App) {
             app.bars[i].surface = drawn(app.gfx.surface(app.bars[i].hwnd, w, h));
         }
         let Some(mut s) = app.bars[i].surface.take() else { continue };
-        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
+        if drawn(app.gfx.begin(&mut s, w, h)).is_some() {
             view::draw_bar(app, i);
             drawn(app.gfx.end(&mut s));
         }
@@ -691,7 +690,6 @@ pub fn draw_launcher_now(app: &mut App) {
     if !app.launcher.open {
         return;
     }
-    let t = now();
     app.launcher.dirty = false;
     let l = &app.launcher;
     glass_behind(app, l.x + l.w / 2, l.y + l.h / 2);
@@ -700,7 +698,7 @@ pub fn draw_launcher_now(app: &mut App) {
         app.launcher.surface = drawn(app.gfx.surface(app.launcher.hwnd, w, h));
     }
     if let Some(mut s) = app.launcher.surface.take() {
-        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
+        if drawn(app.gfx.begin(&mut s, w, h)).is_some() {
             view::draw_launcher(app);
             drawn(app.gfx.end(&mut s));
         }
@@ -714,7 +712,6 @@ pub fn draw_popup_now(app: &mut App) {
     if app.popup.kind.is_none() {
         return;
     }
-    let t = now();
     app.popup.dirty = false;
     let p = &app.popup;
     glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
@@ -724,7 +721,7 @@ pub fn draw_popup_now(app: &mut App) {
         app.popup.surface = drawn(app.gfx.surface(app.popup.hwnd, w, h));
     }
     if let Some(mut s) = app.popup.surface.take() {
-        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
+        if drawn(app.gfx.begin(&mut s, w, h)).is_some() {
             view::draw_popup(app);
             drawn(app.gfx.end(&mut s));
             if app.popup.slide.is_some() {
@@ -1812,7 +1809,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_DISPLAYCHANGE => {
-            app.finish_close();
+            app.hide_popup_now();
             post(app.main.0 as isize, WM_SCREENS, 0);
             CAPTURE_LOST.set(false);
             if app.gfx.hardware_back() {

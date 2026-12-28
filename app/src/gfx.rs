@@ -227,7 +227,6 @@ pub struct Gfx {
     /// The `images` thread, joined when Glassbar quits.
     decoder: Option<std::thread::JoinHandle<()>>,
     frame: u64,
-    pub now: f64,
     /// Each pane's glass effects, by its map's key, made on first use.
     fx: HashMap<String, Effects>,
     /// The window told about decoded pictures and changes behind the docks.
@@ -809,7 +808,6 @@ impl Gfx {
                 decoded,
                 decoder,
                 frame: 0,
-                now: 0.0,
                 fx: HashMap::new(),
                 notify: h,
                 software,
@@ -970,7 +968,7 @@ impl Gfx {
 
     /// Starts a frame on `s`, resized to `width` x `height` first when it changed. Cleared to
     /// transparent.
-    pub fn begin(&mut self, s: &mut Surface, width: u32, height: u32, now: f64) -> Result<()> {
+    pub fn begin(&mut self, s: &mut Surface, width: u32, height: u32) -> Result<()> {
         let (width, height) = (width.max(1), height.max(1));
         // SAFETY: the target is released before the buffers are resized; the bitmap wraps our
         // own back buffer; BeginDraw is matched by `end`.
@@ -994,7 +992,6 @@ impl Gfx {
             let target = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
             self.dc.SetTarget(&target);
             s.bitmap = Some(target);
-            self.now = now;
             self.frame += 1;
             self.dc.BeginDraw();
             self.dc.SetTransform(&Matrix3x2::identity());

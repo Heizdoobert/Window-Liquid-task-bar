@@ -223,6 +223,13 @@ pub fn slid(shown: f32, target: f32, dt_ms: f32) -> f32 {
     if (next - target).abs() <= 0.001 { target } else { next }
 }
 
+/// The time a dock's next step counts from, as its slide is about to run at `now`. A dock at
+/// rest (exactly in or out) has an old one, which would be taken as a long pause; one half way
+/// keeps its own.
+pub fn slide_clock(shown: f32, slid_at: f64, now: f64) -> f64 {
+    if shown == 0.0 || shown == 1.0 { now } else { slid_at }
+}
+
 /// Keeps the `frames` thread from spinning: counts the waits for the compositor in a row that
 /// failed or did not wait.
 #[derive(Default)]
@@ -312,6 +319,13 @@ mod tests {
         assert_eq!(slid(0.5, 1.0, -3.0), 0.5);
         assert_eq!(slid(0.9995, 1.0, 0.0), 1.0);
         assert_eq!(slid(1.0, 1.0, 16.0), 1.0);
+    }
+
+    #[test]
+    fn a_slide_from_rest_starts_the_clock_and_a_reversal_keeps_it() {
+        assert_eq!(slide_clock(0.0, 5.0, 900.0), 900.0);
+        assert_eq!(slide_clock(1.0, 5.0, 900.0), 900.0);
+        assert_eq!(slide_clock(0.5, 890.0, 900.0), 890.0);
     }
 
     #[test]

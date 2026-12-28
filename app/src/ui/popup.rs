@@ -10,6 +10,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 /// How far from its place a pop-up starts, towards its dock (DIP): no more than the gap to the
 /// dock, so the pane is never cut by its window.
 const RISE: f32 = 8.0;
+/// The gaps between a pop-up and its dock (DIP).
+const MENU_GAP: f32 = 8.0;
+const PANEL_GAP: f32 = 10.0;
+
+/// `RISE` in pixels, rounded down as the gaps are.
+fn rise_px(scale: f32) -> f32 {
+    (RISE * scale).floor()
+}
 
 /// What the pop-up's window is doing.
 #[derive(Clone, Debug, PartialEq)]
@@ -382,7 +390,7 @@ impl App {
         let (w, h) = crate::view::popup_size(self, &kind, s);
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let area = work_area_at(x, y);
-        let gap = (8.0 * s) as i32;
+        let gap = (MENU_GAP * s) as i32;
         let (mut px, mut py) = match dock {
             Some(edge) => edge.popup_at(Rect::new(x as f32, y as f32, 0.0, 0.0), x, (w, h), gap, gap, crate::view::area(&area)),
             None => (x + 2, y + 2),
@@ -992,7 +1000,7 @@ impl App {
         let area = b.screen.area;
         let (w, h) = (w.ceil() as i32, h.ceil() as i32);
         let dock = Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32);
-        let (x, y) = edge.panel_at(dock, at.map_or(0, |a| a.0), at.map(|a| a.1), (w, h), (10.0 * s) as i32, crate::view::area(&area));
+        let (x, y) = edge.panel_at(dock, at.map_or(0, |a| a.0), at.map(|a| a.1), (w, h), (PANEL_GAP * s) as i32, crate::view::area(&area));
         let same = self.popup.kind.as_ref() == Some(&kind) && (self.popup.x, self.popup.y, self.popup.w, self.popup.h) == (x, y, w, h);
         self.popup.kind = Some(kind);
         self.popup.scale = s;
@@ -1036,6 +1044,7 @@ impl App {
             crate::stop_popup_gone_timer(self.main);
         }
         self.popup.state = PopupWindow::Open;
+        crate::platform::set_fading(0);
         // Drawn, then set in motion (or at rest), then shown: never a frame at full strength
         // before the motion, nor an empty one.
         crate::draw_popup_now(self);
@@ -1046,12 +1055,15 @@ impl App {
                     && let Err(e) = self.gfx.rest(s, 1.0, 0.0)
                 {
                     crate::log(&format!("popup motion: {e}"));
+                    self.remake_popup_surface();
                 }
                 self.popup.shown = Animated::new(1.0, false);
             }
             Entrance::Play(from) => {
                 let ms = crate::liquid::style().theme.motion.flyout_in;
-                self.play_popup(from, 1.0, ms);
+                if !self.play_popup(from, 1.0, ms) {
+                    self.remake_popup_surface();
+                }
             }
         }
         // SAFETY: moves and shows our own window without activating it.
@@ -1061,11 +1073,18 @@ impl App {
         crate::perf_opened(self);
     }
 
+    /// The visual may have been left see-through, with live hits: the next draw makes a new,
+    /// opaque one. A draw starts no motion, so this cannot come round again.
+    fn remake_popup_surface(&mut self) {
+        self.popup.surface = None;
+        self.popup.dirty = true;
+    }
+
     /// Hands Windows the pop-up's way from `from` to `to` (0 hidden, 1 open) in place of any motion
     /// that runs. False when it was not taken: the picture then rests fully visible.
     fn play_popup(&mut self, from: f32, to: f32, ms: f32) -> bool {
         let curve = crate::liquid::style().theme.motion.entrance;
-        let rise = self.popup.from_dock * (RISE * self.popup.scale).round();
+        let rise = self.popup.from_dock * rise_px(self.popup.scale);
         let Some(s) = &self.popup.surface else {
             self.popup.shown = Animated::new(1.0, false);
             return false;
@@ -1089,6 +1108,7 @@ impl App {
             crate::stop_popup_gone_timer(self.main);
         }
         self.popup.state = PopupWindow::Hidden;
+        crate::platform::set_fading(0);
         self.popup.shown = Animated::new(0.0, false);
         // SAFETY: hides our own window.
         unsafe {
@@ -1170,6 +1190,7 @@ impl App {
             && crate::start_popup_gone_timer(self.main, ms as u32 + 20)
         {
             self.popup.state = PopupWindow::Closing { kind: kind.clone(), win: self.popup.win, until: now + f64::from(ms) };
+            crate::platform::set_fading(self.popup.hwnd.0 as isize);
         } else {
             self.hide_window();
         }
@@ -1432,6 +1453,15 @@ mod tests {
         // A later closing: the earlier one's tick comes before its time.
         assert!(!gone(&closing(PopupKind::Menu, 500.0), 400.0));
         assert!(gone(&closing(PopupKind::Menu, 500.0), 500.0));
+    }
+
+    #[test]
+    fn the_rise_never_exceeds_the_gap_to_the_dock() {
+        for n in 100..=350 {
+            let s = n as f32 / 100.0;
+            assert!(rise_px(s) <= ((MENU_GAP * s) as i32) as f32, "menu at {s}");
+            assert!(rise_px(s) <= ((PANEL_GAP * s) as i32) as f32, "panel at {s}");
+        }
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use super::*;
 use crate::config;
 use crate::layout::{self, Edge};
-use crate::messages::slid;
+use crate::messages::{slid, slide_clock};
 use crate::taskgroup::{self, Button};
 use crate::tasks::Task;
 use std::ops::Range;
@@ -496,6 +496,7 @@ impl App {
         if show && crate::watch_status(self.main, true) {
             self.status_tick();
         }
+        self.bars[i].slid_at = slide_clock(self.bars[i].shown, self.bars[i].slid_at, crate::now());
         // No slide without motion or unseen (locked), nor without a thread to pace it.
         if moving && (self.gfx.away || !crate::glass::motion_allowed(self.gfx.software()) || !crate::start_slide(self.main)) {
             self.bars[i].shown = target;
