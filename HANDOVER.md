@@ -243,6 +243,9 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Taskbar gốc** (`5a8a4a9`): lần ẩn đầu thất bại thì một luồng riêng chờ taskbar của Explorer rồi ẩn ngay; khởi động lỗi thì luồng dừng hẳn trước khi trả taskbar. Sau khi đổi màn hình, độ phân giải, tỉ lệ, sleep/unlock hoặc `TaskbarCreated` cùng handle, app ẩn lại (0,3 / 1 / 3 s). Đã trả taskbar thì tiến trình không ẩn lại; lần ẩn đang chạy dở tự hoàn tác.
 - **Khởi động cùng Windows** (`2a08e88`): xem A4 ở trên. Cập nhật đè lên mục đã tắt trong Task Manager thì xóa value Run (hành vi sẵn có). Test luật (`install.rs`) là `cfg(windows)`, `cargo test` trên Linux không chạy nó.
 - **`qa/media.ps1`** tách nền pop-up như dock; chưa chạy.
+- **Bài test mới, chưa chạy và chưa parse** (không có PowerShell trên Linux): `qa\qa.ps1` thêm C25 đến C29, M7 và ảnh `label`; `qa\desktop.ps1` thêm K18 đến K20. Trạng thái QA có `popup.panel` và `popup.window`. K20 chỉ gửi `WM_DISPLAYCHANGE`: đổi màn hình, tỉ lệ hay độ phân giải thật vẫn kiểm bằng tay.
+- **Chờ luồng ẩn taskbar sớm**: luồng UI vẫn trả lời message gửi đồng bộ (`taskbar::join_answering`); chưa kiểm trên Windows. Câu hỏi bật panel và câu hỏi gỡ cài đặt mở ở trên cùng.
+- **Còn mở**: lần cài đầu bị ngắt trước `set_autostart` thì lần sau tính là cập nhật, autostart vẫn tắt.
 - **Harness Wine** (`run.sh app`) tại `5a8a4a9`: 0 lỗi, 4 SKIP (Wine không vẽ được và bỏ qua `ABM_SETSTATE`); không đi qua luồng ẩn sớm.
 - **Gate Linux** (sau khi sửa tài liệu và comment): `cargo test --locked` 198 passed, 0 failed (138 app + 37 `liquid-look` + 17 `liquid-mini` + 6 `liquid-taskband`); clippy `-D warnings` (host và `x86_64-pc-windows-gnu`) và release `cargo zigbuild` đều exit 0.
 
