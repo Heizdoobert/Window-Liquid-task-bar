@@ -500,9 +500,11 @@ fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on
         Progress::Busy => {
             bar(track.x, track.w, paint::tone(on, 0.2), app);
             // A third of the track, going back and forth.
-            let t = ((crate::now() / 900.0) % 2.0) as f32;
+            // Without motion it stands still, in the middle.
+            let moves = crate::glass::motion_allowed(app.gfx.software());
+            let t = if moves { ((crate::now() / 900.0) % 2.0) as f32 } else { 0.5 };
             bar(track.x + track.w * 2.0 / 3.0 * (1.0 - (t - 1.0).abs()), track.w / 3.0, paint::text(on), app);
-            app.animating = true;
+            app.animating |= moves;
             return;
         }
         Progress::None => {}

@@ -12,6 +12,7 @@ use crate::draw::Rect;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
 use liquid_look::style::Style;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -37,6 +38,7 @@ const T_TRIM: usize = 6;
 const T_RAISE: usize = 7;
 const T_ANIM: usize = 8;
 const T_PANEL: usize = 9;
+/// A slide has run for `SLIDE_LIMIT_MS`: it ends where it was going (`finish_slide`).
 const T_SLIDE: usize = 10;
 /// Once: draws again what could not be drawn.
 const T_REDRAW: usize = 11;
@@ -66,6 +68,8 @@ static SAVER: OnceLock<std::sync::Arc<store::Saver>> = OnceLock::new();
 /// The panel wallpaper asked of the `wallpaper` thread. Locked only to hand things over, never
 /// while reading, and nothing waits for the thread: quitting leaves it behind.
 static READS: Mutex<Reads<Read, liquid::Backdrop>> = Mutex::new(Reads::new());
+/// The `frames` thread of the docks' slide.
+static FRAMES: SlideRun = SlideRun::new();
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -248,9 +252,46 @@ pub fn autohide_soon(main: HWND) {
     set_timer(main, T_AUTOHIDE, 250);
 }
 
-/// Auto-hide: steps the docks' slide up or down.
-pub fn start_slide_timer(main: HWND) {
-    set_timer(main, T_SLIDE, 10);
+/// Auto-hide: a dock moves. The `frames` thread posts `WM_FRAME` once a frame until
+/// `stop_slide`; `T_SLIDE` ends a slide that takes too long. False when there is no thread:
+/// the caller puts the dock at its end.
+pub fn start_slide(main: HWND) -> bool {
+    if let Some(n) = FRAMES.start() {
+        let main = main.0 as isize;
+        if let Err(e) = std::thread::Builder::new().name("frames".into()).spawn(move || frames(main, n)) {
+            log(&format!("frames thread: {e}"));
+            FRAMES.stop();
+            return false;
+        }
+    }
+    set_timer(main, T_SLIDE, SLIDE_LIMIT_MS);
+    true
+}
+
+/// The docks are still (or gone): the `frames` thread ends, nobody waits for it.
+pub fn stop_slide(main: HWND) {
+    FRAMES.stop();
+    kill_timer(main, T_SLIDE);
+    perf_motion_end(Motion::Slide);
+}
+
+/// The `frames` thread number `n`: waits for the compositor's next frame, then asks the UI thread
+/// for a step unless it still has the last one.
+fn frames(main: isize, n: u64) {
+    let mut pace = Pace::default();
+    loop {
+        let t = now();
+        // SAFETY: waits for the compositor; no arguments.
+        let ok = unsafe { DwmFlush() }.is_ok();
+        if let Some(ms) = pace.after(ok, now() - t) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let Some(post_one) = FRAMES.due(n) else { break };
+        // SAFETY: posting to a window; a closed one just refuses.
+        if post_one && unsafe { PostMessageW(Some(HWND(main as *mut _)), WM_FRAME, WPARAM(0), LPARAM(0)) }.is_err() {
+            FRAMES.none_waiting();
+        }
+    }
 }
 
 /// While a panel is open: watches for a click anywhere else, which closes it.
@@ -559,6 +600,7 @@ fn session_changed(app: &mut App, event: usize) {
         }
         show_in_captures(app);
         if away {
+            app.finish_slide();
             app.finish_close();
             app.gfx.release_glass();
         } else {
@@ -623,7 +665,7 @@ fn draw_all(app: &mut App) {
     }
     // Not for hidden docks: one that comes up is drawn again, which starts this again.
     if app.animating && app.bars.iter().any(|b| b.shown > 0.0) {
-        set_timer(app.main, T_ANIM, 15);
+        set_timer(app.main, T_ANIM, 33);
     }
 }
 
@@ -1191,6 +1233,7 @@ fn remake_bars(app: &mut App) {
     let edge_now = view::edge(app);
     let same_edge = DOCK_EDGE.replace(Some(edge_now)) == Some(edge_now);
     let mut kept = Vec::new();
+    stop_slide(app.main);
     for b in app.bars.drain(..) {
         if same_edge {
             kept.push((screen_key(&b.screen), (b.backdrop, b.popup_backdrop)));
@@ -1645,9 +1688,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 }
                 T_RAISE => tray::raise(),
                 T_SLIDE => {
-                    if !app.slide_step() {
-                        kill_timer(app.main, T_SLIDE);
-                    }
+                    log("slide ended by its timer");
+                    FRAMES.none_waiting();
+                    app.finish_slide();
                 }
                 T_EDGE => edge_poll(app),
                 T_START => {
@@ -1699,6 +1742,12 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         WM_DRAW => {
             DRAW_PENDING.set(false);
             draw_all(app);
+            Some(LRESULT(0))
+        }
+        WM_FRAME => {
+            if FRAMES.taken() && !app.slide_step() {
+                stop_slide(app.main);
+            }
             Some(LRESULT(0))
         }
         WM_WALLPAPER => {
@@ -1897,6 +1946,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             None
         }
         WM_POWERBROADCAST => {
+            // Going to sleep (PBT_APMSUSPEND): no dock is left half way.
+            if w.0 == 0x4 {
+                app.finish_slide();
+            }
             clock_tick(app);
             restyle(app);
             // Back from sleep (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC): screens may have
@@ -2995,6 +3048,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     if let Some(app) = app.as_mut() {
         app.store.finish();
         // Nothing waits for a motion to quit.
+        app.finish_slide();
         app.finish_close();
         for b in &app.bars {
             if b.appbar {

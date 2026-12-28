@@ -4,6 +4,7 @@
 use super::*;
 use crate::config;
 use crate::layout::{self, Edge};
+use crate::messages::slid;
 use crate::taskgroup::{self, Button};
 use crate::tasks::Task;
 use std::ops::Range;
@@ -495,8 +496,9 @@ impl App {
         if show && crate::watch_status(self.main, true) {
             self.status_tick();
         }
-        if moving {
-            crate::start_slide_timer(self.main);
+        // No slide without motion or unseen (locked), nor without a thread to pace it.
+        if moving && (self.gfx.away || !crate::glass::motion_allowed(self.gfx.software()) || !crate::start_slide(self.main)) {
+            self.bars[i].shown = target;
         }
         self.move_bar(i);
     }
@@ -559,18 +561,14 @@ impl App {
         for i in 0..self.bars.len() {
             let target = if self.bar_wanted(i) { 1.0 } else { 0.0 };
             let b = &mut self.bars[i];
-            let dt = ((t - b.slid_at) as f32).clamp(0.0, 40.0);
+            let dt = (t - b.slid_at) as f32;
             b.slid_at = t;
             if b.shown == target {
                 continue;
             }
             stepped = true;
-            let step = dt / 150.0;
-            b.shown = if target > b.shown { (b.shown + step).min(target) } else { (b.shown - step).max(target) };
-            // Ends exactly at its end: a dock left a hair above hidden stays a shown window just
-            // off the screen, over the strip at the screen's edge, and the pointer can't bring it out.
-            if (b.shown - target).abs() <= 0.001 {
-                b.shown = target;
+            b.shown = slid(b.shown, target, dt);
+            if b.shown == target {
                 // Drawn once more where it came to rest: assistive programs are told where it is.
                 b.dirty |= target > 0.0;
             }
@@ -580,10 +578,22 @@ impl App {
         if stepped {
             crate::perf_frame(crate::Motion::Slide);
         }
-        if !moving {
-            crate::perf_motion_end(crate::Motion::Slide);
-        }
         moving
+    }
+
+    /// Ends the docks' slides where they were going, each exactly shown or hidden: the session
+    /// is locked, the PC goes to sleep, Glassbar quits, or a slide took too long.
+    pub fn finish_slide(&mut self) {
+        for i in 0..self.bars.len() {
+            let target = if self.bar_wanted(i) { 1.0 } else { 0.0 };
+            let b = &mut self.bars[i];
+            if b.shown != target {
+                b.shown = target;
+                b.dirty |= target > 0.0;
+                self.move_bar(i);
+            }
+        }
+        crate::stop_slide(self.main);
     }
 
     /// The pointer reached the dock's edge of an auto-hidden dock's screen.
