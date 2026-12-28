@@ -163,6 +163,11 @@ pub fn switched_off() -> bool {
 }
 
 fn set_run_key(on: bool) {
+    // A development build never registers itself; it may still remove the entry.
+    // ponytail: known by debug assertions only, a release build run from `target` is not told apart.
+    if on && cfg!(debug_assertions) {
+        return;
+    }
     let Some(key) = open_key(RUN, true) else { return };
     if on {
         let exe = if installed_exe().exists() { installed_exe() } else { this_exe() };
@@ -229,11 +234,19 @@ fn start_menu_link() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join(r"Microsoft\Windows\Start Menu\Programs\Glassbar.lnk")
 }
 
-/// Installs this executable and returns the installed copy's path. `autostart` is the
-/// person's "Start Glassbar with Windows" (for an update, what `autostart()` says now).
+/// Whether an install leaves "Start with Windows" on: a first install does, unless it was switched
+/// off in Task Manager; an update keeps what the person had.
+fn starts_with_windows(fresh: bool, was_on: bool, switched_off: bool) -> bool {
+    was_on || (fresh && !switched_off)
+}
+
+/// Installs this executable and returns the installed copy's path. `autostart` is what
+/// `autostart()` says now: an update keeps it, a first install does not need it.
 pub fn install(version: &str, autostart: bool) -> std::result::Result<PathBuf, Failure> {
     let dir = install_dir();
     let target = installed_exe();
+    // Asked before the copy below makes the file.
+    let autostart = starts_with_windows(!target.exists(), autostart, switched_off());
     // A running Glassbar holds its file: stop it first. One started as administrator cannot be
     // stopped from here; the person quits it and tries again.
     if !stop_others(|| !held(&target)) {
@@ -328,6 +341,23 @@ pub fn uninstall() -> std::result::Result<(), Failure> {
 mod tests {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
+
+    #[test]
+    fn starts_with_windows_rule() {
+        // (fresh, was_on, switched_off) -> on
+        for (fresh, was_on, off, on) in [
+            (true, false, false, true),
+            (true, false, true, false),
+            (true, true, false, true),
+            (true, true, true, true),
+            (false, false, false, false),
+            (false, false, true, false),
+            (false, true, false, true),
+            (false, true, true, true),
+        ] {
+            assert_eq!(starts_with_windows(fresh, was_on, off), on, "{fresh} {was_on} {off}");
+        }
+    }
 
     #[test]
     fn a_running_program_holds_its_file() {

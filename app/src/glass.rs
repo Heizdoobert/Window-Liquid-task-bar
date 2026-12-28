@@ -3,8 +3,8 @@
 //! The blur comes from the accent policy (`SetWindowCompositionAttribute`, what Windows' own
 //! taskbar and Start use). It is not documented, but unlike the documented system backdrops it
 //! keeps blurring while the window is inactive, which a taskbar always is. The corners come
-//! from DWM's rounded-corner preference. The dock is the exception: it draws its own glass
-//! (`liquid.rs`).
+//! from DWM's rounded-corner preference. Only the launcher uses these: the dock and the pop-ups
+//! draw their own glass, corners and shadow (`liquid.rs`, on `plain` windows).
 
 use liquid_look::mode::{Environment, GlassMode};
 use liquid_look::style::Contrast;
@@ -180,6 +180,18 @@ pub fn system() -> System {
         dark: personalize(w!("SystemUsesLightTheme")) == Some(0),
         contrast: high_contrast.then(|| Contrast { window: color(COLOR_WINDOW), text: color(COLOR_WINDOWTEXT), highlight: color(COLOR_HIGHLIGHT), highlight_text: color(COLOR_HIGHLIGHTTEXT) }),
     }
+}
+
+/// Whether panels may move now (`motion::allowed`): Windows' "Animation effects" on (taken as
+/// on when it cannot be asked), a local session, and a GPU (not `software`).
+pub fn motion_allowed(software: bool) -> bool {
+    let mut on = TRUE;
+    // SAFETY: the setting is a BOOL, read into a local.
+    let remote = unsafe {
+        let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some((&mut on as *mut BOOL).cast()), SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0));
+        GetSystemMetrics(SM_REMOTESESSION) != 0
+    };
+    liquid_look::motion::allowed(on.as_bool(), remote, software)
 }
 
 /// A screen: its whole area, the part not reserved by app bars, and its scale (1.0 at 96 dpi).

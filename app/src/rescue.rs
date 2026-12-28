@@ -110,6 +110,24 @@ pub fn hide(bar: &impl Stock, file: &Path) -> bool {
     true
 }
 
+/// `hide`, unless the taskbar was given back: looked at before, and again after, as the panic
+/// hotkey and the end of the session wait for no hide under way. One that came meanwhile is undone.
+pub fn hide_unless_given_back(bar: &impl Stock, file: &Path, given_back: impl Fn() -> bool) -> bool {
+    if given_back() {
+        return false;
+    }
+    // Read first: whoever gives it back may have removed the file by the time we look again.
+    let before = saved(file).unwrap_or_else(|| bar.state());
+    if !hide(bar, file) {
+        return false;
+    }
+    if given_back() {
+        bar.show(before);
+        return false;
+    }
+    true
+}
+
 /// Whether the taskbar, on screen again, may be hidden again: not when someone gave it back, nor
 /// when nothing would give it back after us.
 pub fn may_hide_again(given_back: bool, guarded: bool, file: &Path) -> bool {
@@ -323,6 +341,33 @@ mod tests {
         b.answers.set(true);
         assert_eq!(restore(&b, &f), Restored::NotHidden);
         assert!(b.visible.get());
+    }
+
+    #[test]
+    fn a_hide_never_outlasts_giving_the_taskbar_back() {
+        let f = file("given-back");
+        let b = bar(2);
+        assert!(!hide_unless_given_back(&b, &f, || true));
+        assert!(b.visible.get() && !pending(&f) && !b.entry.get(), "given back before: untouched");
+        // Given back while hiding: the second look says so.
+        let looks = Cell::new(0);
+        assert!(!hide_unless_given_back(&b, &f, || looks.replace(looks.get() + 1) > 0));
+        assert_eq!((b.visible.get(), b.state.get()), (true, 2), "undone, with the setting from before");
+        assert_eq!(saved(&f), Some(2), "kept for whoever finishes giving it back");
+        // The same while the other side has already removed the file.
+        std::fs::remove_file(&f).unwrap();
+        let looks = Cell::new(0);
+        assert!(!hide_unless_given_back(&b, &f, || {
+            let again = looks.replace(looks.get() + 1) > 0;
+            if again {
+                remove(&f);
+            }
+            again
+        }));
+        assert_eq!((b.visible.get(), b.state.get()), (true, 2));
+        assert!(hide_unless_given_back(&b, &f, || false));
+        assert!(!b.visible.get());
+        assert!(remove(&f));
     }
 
     #[test]

@@ -51,7 +51,8 @@ pub struct Config {
     pub combine: Combine,
     /// A name beside each app's icon.
     pub taskbar_labels: bool,
-    /// The network, sound, battery and clock open this app's panels, not Windows' own.
+    /// The network, sound, battery and clock, and Win+A and Win+N, open this app's panels, not
+    /// Windows' own.
     pub glass_panels: bool,
     pub own_launcher: bool,
     /// A search address with `%s` for the words; empty: no web search.
@@ -81,7 +82,7 @@ impl Default for Config {
             over_full_screen: false,
             combine: Combine::Always,
             taskbar_labels: false,
-            glass_panels: false,
+            glass_panels: true,
             own_launcher: false,
             web_search: "https://www.bing.com/search?q=%s".into(),
             clock_format: String::new(),
@@ -109,7 +110,7 @@ autohide = false
 over_full_screen = false    # show over full-screen apps
 combine = "always"          # "always", "when-full" or "never"
 taskbar_labels = false      # app names beside the icons
-glass_panels = false        # network, sound and clock open this app's panels, not Windows' own
+glass_panels = true         # network, sound, quick settings and clock open this app's panels, not Windows' own
 own_launcher = false        # the Windows key opens this app's launcher, not Start
 web_search = "https://www.bing.com/search?q=%s" # "" turns web search off
 clock_format = ""           # such as "HH:mm" or "h:mm:ss tt"; "" follows Windows
@@ -128,6 +129,17 @@ delay_ms = 400              # 0 to 2000
 [tray]
 show_all = false            # true: no hidden icons
 "##;
+
+/// The line the first start wrote while the panels were off by default.
+const OLD_PANELS: &str = "glass_panels = false        # network, sound and clock open this app's panels, not Windows' own";
+
+/// Whether the file still has that line, spacing aside: its `false` may be the first start's or a
+/// person's, so it is asked about. A `false` written any other way is a person's and stays.
+pub fn asks_for_panels(text: &str) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace() && *c != '\u{feff}').collect::<String>();
+    let old = bare(OLD_PANELS);
+    text.lines().any(|line| bare(line) == old)
+}
 
 // ---------- Reading ----------
 
@@ -295,6 +307,9 @@ pub enum Edit {
     /// A setting by its key (`autohide`, `glass.mode`).
     Set(String, Json),
     Pins(Vec<Pin>),
+    /// The answer to the question about the panels: nothing unless the file still asks it
+    /// (`asks_for_panels`), so a line edited while the box was open wins.
+    Panels(bool),
 }
 
 /// Applies a change to a file's text, keeping its comments, order and line ends. The result is
@@ -304,6 +319,8 @@ pub fn edit(text: &str, change: &Edit) -> Result<(String, Config), String> {
     match change {
         Edit::Set(key, v) => set(&mut doc, key, v)?,
         Edit::Pins(p) => set_pins(&mut doc, p),
+        Edit::Panels(on) if asks_for_panels(text) => answer_panels(&mut doc, *on)?,
+        Edit::Panels(_) => {}
     }
     let config = read(&doc)?;
     let mut out = doc.to_string();
@@ -333,6 +350,17 @@ fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
         _ => {
             table.insert(leaf, Item::Value(new));
         }
+    }
+    Ok(())
+}
+
+/// Sets `glass_panels` with the template's comment, so it is not asked about again.
+fn answer_panels(doc: &mut DocumentMut, on: bool) -> Result<(), String> {
+    set(doc, "glass_panels", &Json::Bool(on))?;
+    if let Some(v) = doc.get_mut("glass_panels").and_then(Item::as_value_mut) {
+        let old = v.decor().suffix().and_then(|s| s.as_str()).unwrap_or("");
+        let gap = old.split('#').next().unwrap_or("").to_owned();
+        v.decor_mut().set_suffix(gap + "# network, sound, quick settings and clock open this app's panels, not Windows' own");
     }
     Ok(())
 }
@@ -442,7 +470,7 @@ pub fn import(json: &str) -> Result<(String, Config, Vec<String>), String> {
         }
     };
     for (k, v) in old.get("settings").and_then(Json::as_object).into_iter().flatten() {
-        if matches!(k.as_str(), "autoHide" | "allDisplays" | "overFullScreen" | "webSearch") {
+        if matches!(k.as_str(), "autoHide" | "allDisplays" | "overFullScreen" | "webSearch" | "glassPanels") {
             let (k, v) = from_glassbar(k, v.clone());
             apply(Edit::Set(k, v));
         }
@@ -469,6 +497,59 @@ mod tests {
     fn the_first_file_and_an_empty_one_are_the_defaults() {
         assert_eq!(parse(TEMPLATE), Ok(Config::default()));
         assert_eq!(parse(""), Ok(Config::default()));
+    }
+
+    const OLD_PANELS: &str = "glass_panels = false        # network, sound and clock open this app's panels, not Windows' own";
+    const NEW_COMMENT: &str = "# network, sound, quick settings and clock open this app's panels, not Windows' own";
+
+    #[test]
+    fn panels_are_on_by_default() {
+        assert!(Config::default().glass_panels);
+        assert!(parse(TEMPLATE).unwrap().glass_panels && parse("edge = \"top\"").unwrap().glass_panels);
+        assert!(TEMPLATE.contains(NEW_COMMENT));
+    }
+
+    #[test]
+    fn panels_are_asked_about_only_for_the_first_starts_own_line() {
+        assert!(asks_for_panels(OLD_PANELS));
+        assert!(asks_for_panels(&format!("\u{feff}edge = \"top\"\r\n{OLD_PANELS}\r\n")));
+        assert!(asks_for_panels("  glass_panels=false #network, sound and clock open this app's panels, not Windows' own"));
+        for text in [
+            "",
+            TEMPLATE,
+            "glass_panels = false",
+            "glass_panels = false        # mine",
+            "glass_panels = true        # network, sound and clock open this app's panels, not Windows' own",
+            "# glass_panels = false        # network, sound and clock open this app's panels, not Windows' own",
+        ] {
+            assert!(!asks_for_panels(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn either_answer_about_panels_stops_the_question_and_keeps_the_rest() {
+        let text = format!("# top\r\nedge = \"top\" # why\r\n{OLD_PANELS}\r\nautohide = true\r\n");
+        for yes in [true, false] {
+            let (t, c) = edit(&text, &Edit::Panels(yes)).unwrap();
+            assert_eq!(c.glass_panels, yes);
+            assert!(!asks_for_panels(&t), "{t}");
+            assert_eq!(t, text.replace(OLD_PANELS, &format!("glass_panels = {yes}        {NEW_COMMENT}")));
+        }
+    }
+
+    #[test]
+    fn an_answer_never_overrides_a_line_a_person_wrote_about_panels() {
+        for text in ["glass_panels = false\n", "glass_panels = false # no\n", "glass_panels = true\n", "edge = \"top\"\n"] {
+            assert_eq!(edit(text, &Edit::Panels(true)).unwrap().0, text);
+        }
+    }
+
+    #[test]
+    fn glassbars_panels_setting_comes_over_and_is_not_asked_about() {
+        for on in [true, false] {
+            let (text, c, _) = import(&format!("{{\"settings\":{{\"glassPanels\":{on}}}}}")).unwrap();
+            assert_eq!((c.glass_panels, asks_for_panels(&text)), (on, false));
+        }
     }
 
     #[test]

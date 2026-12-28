@@ -21,6 +21,7 @@
 //! the source by `Bend::bias` first to undo it.
 
 use crate::theme::{Glass, Paint, Palette};
+use std::ops::Range;
 
 /// A pane inside its window, all in physical pixels. The window can
 /// be larger than the pane; the shadow fills what room there is.
@@ -39,6 +40,8 @@ pub struct Pane {
     pub radius: f32,
     /// A docked bar at the top of the screen: its glass edge is the bottom one.
     pub edge_below: bool,
+    /// A panel: full tint comes at `panel_tint_ramp`, not `tint_ramp`.
+    pub panel: bool,
     /// Pixels per DIP.
     pub scale: f32,
 }
@@ -83,7 +86,59 @@ impl Pane {
         (-dist, [n[0] * p[0].signum(), n[1] * p[1].signum()])
     }
 
+    /// The pixels of the row centred at `y` that are surely `depth` or more inside, found
+    /// without the distance field. It may leave some out; they are then worked out one by one.
+    pub(crate) fn deep(&self, y: f32, depth: f32) -> Range<usize> {
+        let w = self.window.0;
+        let depth = depth + 1.0; // room for rounding
+        if self.radius <= 0.0 {
+            // A docked bar: the depth is the same all along the row.
+            return if self.at(0.0, y).0 >= depth { 0..w } else { 0..0 };
+        }
+        // Far from any screen's size, rounding could be more than that room.
+        if [self.x, self.y, self.w, self.h].iter().any(|v| v.abs() > 1e6) {
+            return 0..0;
+        }
+        let r = self.radius.min(self.w / 2.0).min(self.h / 2.0);
+        // In the rows of the corners, stay clear of the arcs.
+        let inset = if (y - self.y).min(self.y + self.h - y) < r {
+            depth.max(r)
+        } else {
+            depth
+        };
+        // Pixel `k` has its centre at `k + 0.5`. (A NaN ends up as 0 here.)
+        let from = ((self.x + inset - 0.5).ceil() as usize).min(w);
+        let to = (((self.x + self.w - inset - 0.5).floor() + 1.0) as usize).min(w);
+        // The inside is convex: if both ends are deep enough, so is all between them.
+        let ok = |k: usize| self.at(k as f32 + 0.5, y).0 >= depth;
+        if from < to && ok(from) && ok(to - 1) {
+            from..to
+        } else {
+            0..0
+        }
+    }
+
+    /// From this depth on `light` is one colour: all tint, clear of the highlight and the line.
+    pub(crate) fn lit_depth(&self, glass: &Glass) -> f32 {
+        let highlight_end = glass.highlight_width * self.scale;
+        let edge_end = highlight_end + glass.edge_width * self.scale;
+        self.ramp(glass)
+            .max(highlight_end + 0.5)
+            .max(edge_end + 0.5)
+            .max(0.5)
+    }
+
+    fn ramp(&self, glass: &Glass) -> f32 {
+        let ramp = if self.panel {
+            glass.panel_tint_ramp
+        } else {
+            glass.tint_ramp
+        };
+        (ramp * self.scale).max(f32::MIN_POSITIVE)
+    }
+
     /// Every pixel of the window, row by row, at its centre.
+    #[cfg(test)]
     fn pixels(&self) -> impl Iterator<Item = (f32, f32)> {
         let (w, h) = self.window;
         (0..h).flat_map(move |y| (0..w).map(move |x| (x as f32 + 0.5, y as f32 + 0.5)))
@@ -94,7 +149,7 @@ impl Pane {
         (self.at(x, y).0 + 0.5).clamp(0.0, 1.0)
     }
 
-    fn band(&self, glass: &Glass) -> f32 {
+    pub(crate) fn band(&self, glass: &Glass) -> f32 {
         (glass.band * self.scale)
             .min(self.w.min(self.h) / 2.0)
             .max(0.0)
@@ -120,18 +175,31 @@ fn shift(t: f32, index: f32) -> f32 {
 
 pub fn bend_map(pane: &Pane, glass: &Glass) -> Vec<u8> {
     let band = pane.band(glass);
-    let mut out = Vec::with_capacity(pane.window.0 * pane.window.1 * 4);
-    for (x, y) in pane.pixels() {
-        let (depth, n) = pane.at(x, y);
-        // One pixel of room outside for antialiasing; beyond it nothing is drawn.
-        if depth >= band || depth < -1.0 || band <= 0.0 || glass.max_shift <= 0.0 {
-            out.extend([0, 128, 128, 255]);
-            continue;
+    let (w, h) = pane.window;
+    // Neutral everywhere; only the pixels near the edge are worked out.
+    let mut out = [0, 128, 128, 255].repeat(w * h);
+    if band <= 0.0 || glass.max_shift <= 0.0 {
+        return out;
+    }
+    for row in 0..h {
+        let y = row as f32 + 0.5;
+        let deep = pane.deep(y, band);
+        for col in (0..deep.start).chain(deep.end..w) {
+            let (depth, n) = pane.at(col as f32 + 0.5, y);
+            // One pixel of room outside for antialiasing; beyond it nothing is drawn.
+            if depth >= band || depth < -1.0 {
+                continue;
+            }
+            let d = shift(depth / band, glass.index);
+            let code = |n: f32| (128.0 + (127.0 * d * n).round()) as u8;
+            let rim = 1.0 - smoothstep(band * 0.45, band, depth);
+            out[(row * w + col) * 4..][..4].copy_from_slice(&[
+                (rim * 255.0).round() as u8,
+                code(n[1]),
+                code(n[0]),
+                255,
+            ]);
         }
-        let d = shift(depth / band, glass.index);
-        let code = |n: f32| (128.0 + (127.0 * d * n).round()) as u8;
-        let rim = 1.0 - smoothstep(band * 0.45, band, depth);
-        out.extend([(rim * 255.0).round() as u8, code(n[1]), code(n[0]), 255]);
     }
     out
 }
@@ -142,10 +210,9 @@ pub fn light(pane: &Pane, glass: &Glass, palette: &Palette, solid: bool) -> Vec<
     let s = pane.scale;
     let highlight_end = glass.highlight_width * s;
     let edge_end = highlight_end + glass.edge_width * s;
-    let ramp = (glass.tint_ramp * s).max(f32::MIN_POSITIVE);
+    let ramp = pane.ramp(glass);
     let spread = glass.shadow_blur * s;
-    let mut out = Vec::with_capacity(pane.window.0 * pane.window.1 * 4);
-    for (x, y) in pane.pixels() {
+    let pixel = |x: f32, y: f32| {
         let (depth, n) = pane.at(x, y);
         // The part of this pixel deeper than `from`.
         let inside = |from: f32| (depth - from + 0.5).clamp(0.0, 1.0);
@@ -178,7 +245,26 @@ pub fn light(pane: &Pane, glass: &Glass, palette: &Palette, solid: bool) -> Vec<
                 palette.highlight.opacity * strength * rim,
             );
         }
-        out.extend(px.map(|v| (v * 255.0).round() as u8));
+        px.map(|v| (v * 255.0).round() as u8)
+    };
+    let (w, h) = pane.window;
+    let full = pane.lit_depth(glass);
+    let mut out = vec![0; w * h * 4];
+    for row in 0..h {
+        let y = row as f32 + 0.5;
+        let line = &mut out[row * w * 4..][..w * 4];
+        let deep = pane.deep(y, full);
+        // One colour all through: work it out once.
+        if !deep.is_empty() {
+            let px = pixel(deep.start as f32 + 0.5, y);
+            line[deep.start * 4..deep.end * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .fill(px);
+        }
+        for col in (0..deep.start).chain(deep.end..w) {
+            line[col * 4..][..4].copy_from_slice(&pixel(col as f32 + 0.5, y));
+        }
     }
     out
 }
@@ -187,6 +273,152 @@ fn over(px: &mut [f32; 4], paint: Paint, alpha: f32) {
     let c = paint.color;
     for (v, c) in px.iter_mut().zip([c.b, c.g, c.r, 255]) {
         *v = *v * (1.0 - alpha) + f32::from(c) / 255.0 * alpha;
+    }
+}
+
+/// The maps as they were first written, one pixel at a time: the new ones must equal them.
+#[cfg(test)]
+pub(crate) mod reference {
+    use super::*;
+
+    pub(crate) fn bend_map(pane: &Pane, glass: &Glass) -> Vec<u8> {
+        let band = pane.band(glass);
+        let mut out = Vec::with_capacity(pane.window.0 * pane.window.1 * 4);
+        for (x, y) in pane.pixels() {
+            let (depth, n) = pane.at(x, y);
+            // One pixel of room outside for antialiasing; beyond it nothing is drawn.
+            if depth >= band || depth < -1.0 || band <= 0.0 || glass.max_shift <= 0.0 {
+                out.extend([0, 128, 128, 255]);
+                continue;
+            }
+            let d = shift(depth / band, glass.index);
+            let code = |n: f32| (128.0 + (127.0 * d * n).round()) as u8;
+            let rim = 1.0 - smoothstep(band * 0.45, band, depth);
+            out.extend([(rim * 255.0).round() as u8, code(n[1]), code(n[0]), 255]);
+        }
+        out
+    }
+
+    pub(crate) fn light(pane: &Pane, glass: &Glass, palette: &Palette, solid: bool) -> Vec<u8> {
+        let s = pane.scale;
+        let highlight_end = glass.highlight_width * s;
+        let edge_end = highlight_end + glass.edge_width * s;
+        let ramp = if pane.panel {
+            glass.panel_tint_ramp
+        } else {
+            glass.tint_ramp
+        };
+        let ramp = (ramp * s).max(f32::MIN_POSITIVE);
+        let spread = glass.shadow_blur * s;
+        let mut out = Vec::with_capacity(pane.window.0 * pane.window.1 * 4);
+        for (x, y) in pane.pixels() {
+            let (depth, n) = pane.at(x, y);
+            // The part of this pixel deeper than `from`.
+            let inside = |from: f32| (depth - from + 0.5).clamp(0.0, 1.0);
+            let cover = inside(0.0);
+            let mut px = [0.0f32; 4]; // premultiplied B, G, R, A
+            if cover < 1.0 {
+                let (depth, _) = pane.at(x, y - glass.shadow_y * s);
+                let a = smoothstep(-spread, spread, depth) * (1.0 - cover);
+                over(&mut px, palette.shadow, palette.shadow.opacity * a);
+            }
+            if cover > 0.0 {
+                let rise = (depth / ramp).clamp(0.0, 1.0);
+                let tint = if solid {
+                    1.0
+                } else {
+                    glass.tint_edge + (palette.tint.opacity - glass.tint_edge) * rise
+                };
+                over(&mut px, palette.tint, tint * cover);
+                // The dark line sits just inside the highlight.
+                let line = inside(highlight_end) - inside(edge_end);
+                over(&mut px, palette.edge, palette.edge.opacity * line);
+                // Light from the top left: full on the top and left edges, `highlight_opposite` on
+                // the bottom and right, blending around the other two corners.
+                let lit = (1.0 - n[0] - n[1]).clamp(0.0, 2.0) / 2.0;
+                let strength = glass.highlight_opposite + (1.0 - glass.highlight_opposite) * lit;
+                let rim = cover - inside(highlight_end);
+                over(
+                    &mut px,
+                    palette.highlight,
+                    palette.highlight.opacity * strength * rim,
+                );
+            }
+            out.extend(px.map(|v| (v * 255.0).round() as u8));
+        }
+        out
+    }
+
+    /// Scales 1 to 2; dock, panel, docked bars, panes smaller than twice the band, windows that
+    /// do not match their pane, and nonsense.
+    pub(crate) fn panes() -> Vec<Pane> {
+        let mut all = Vec::new();
+        for s in [1.0f32, 1.25, 1.5, 2.0] {
+            let base = |w: f32, h: f32, radius: f32, panel: bool| Pane {
+                window: ((w * s) as usize, (h * s) as usize),
+                x: 0.0,
+                y: 0.0,
+                w: (w * s).floor(),
+                h: (h * s).floor(),
+                radius: radius * s,
+                edge_below: false,
+                panel,
+                scale: s,
+            };
+            let dock = base(121.0, 48.0, 16.0, false);
+            let panel = base(73.0, 81.0, 16.0, true);
+            // Room for the shadow, at a fractional place.
+            let roomy = Pane {
+                window: (panel.window.0 + 41, panel.window.1 + 37),
+                x: 20.3,
+                y: 17.5,
+                ..panel
+            };
+            let bar = Pane { radius: 0.0, y: 7.0, ..dock };
+            all.extend([
+                dock,
+                panel,
+                roomy,
+                bar,
+                Pane { edge_below: true, ..bar },
+                Pane { edge_below: true, y: 0.0, panel: true, ..bar },
+                base(31.0, 23.0, 16.0, false),
+                base(33.0, 70.0, 48.0, true),
+                base(60.0, 50.0, 2.0, true),
+                // Wider than its window, and starting outside it.
+                Pane { x: -30.0, y: -11.25, w: panel.w + 80.0, ..panel },
+                Pane { window: (50, 40), ..panel },
+            ]);
+        }
+        let p = Pane { window: (44, 52), w: 44.0, h: 52.0, radius: 7.0, ..all[1] };
+        for (w, h) in [(0, 0), (0, 5), (5, 0), (1, 1), (3, 200)] {
+            for radius in [0.0, 48.0] {
+                all.push(Pane { window: (w, h), w: w as f32, h: h as f32, radius, ..p });
+            }
+        }
+        for bad in [f32::NAN, f32::INFINITY, -50.0, 3.0e7, f32::MIN_POSITIVE / 2.0] {
+            all.extend([
+                Pane { x: bad, ..p },
+                Pane { y: bad, ..p },
+                Pane { w: bad, ..p },
+                Pane { h: bad, ..p },
+                Pane { radius: bad, ..p },
+                Pane { x: -bad, w: 2.0 * bad, ..p },
+            ]);
+        }
+        all
+    }
+
+    /// The default glass, and ones that move every depth at which something changes.
+    pub(crate) fn glasses() -> Vec<Glass> {
+        let g = crate::theme::Theme::default().glass;
+        vec![
+            g.clone(),
+            Glass { band: 48.0, panel_tint_ramp: 16.0, highlight_width: 8.0, edge_width: 4.0, ..g.clone() },
+            Glass { band: 2.0, panel_tint_ramp: 0.0, tint_ramp: 0.0, ..g.clone() },
+            Glass { highlight_width: 20.0, edge_width: -6.0, highlight_opposite: -1.0, ..g.clone() },
+            Glass { tint_ramp: f32::NAN, edge_width: f32::INFINITY, ..g },
+        ]
     }
 }
 
@@ -208,6 +440,7 @@ mod tests {
             h: h as f32,
             radius: 16.0 * s,
             edge_below: false,
+            panel: false,
             scale: s,
         }
     }
@@ -333,7 +566,7 @@ mod tests {
             let at = |x: usize, y: usize| &px[(y * w + x) * 4..][..4];
             let mid = w / 2;
 
-            let full = (0.78f32 * 255.0).round() as u8;
+            let full = (0.68f32 * 255.0).round() as u8;
             assert_eq!(at(mid, m + h / 2)[3], full);
             assert_eq!(at(mid, m + (5.0 * s) as usize)[3], full, "full tint at 5 DIP");
             assert!(at(mid, m + (3.5 * s) as usize)[3] < full);
@@ -353,6 +586,36 @@ mod tests {
     }
 
     #[test]
+    fn panel_text_is_clear_of_the_rim() {
+        let t = Theme::default();
+        let full = (t.light.tint.opacity * 255.0).round() as u8;
+        for s in SCALES {
+            let side = (100.0 * s) as usize;
+            // Half a pixel down, so row `k` is exactly `k` pixels deep.
+            let panel = Pane {
+                window: (side, side),
+                y: 0.5,
+                w: side as f32,
+                h: side as f32,
+                panel: true,
+                ..pane(s)
+            };
+            let (map, lit) = (bend_map(&panel, &t.glass), light(&panel, &t.glass, &t.light, false));
+            // The rim's weight and the tint's alpha `dip` deep, in the middle column.
+            let at = |px: &[u8], dip: f32, c: usize| {
+                px[((dip * s).ceil() as usize * side + side / 2) * 4 + c]
+            };
+            assert_eq!((at(&map, 16.0, 0), at(&lit, 16.0, 3)), (0, full), "scale {s}");
+            assert_eq!(at(&lit, 14.0, 3), full, "scale {s}");
+            assert!(f32::from(at(&map, 14.0, 0)) <= 0.15 * 255.0, "scale {s}");
+            assert!(at(&lit, 5.0, 3) < full, "the panel ramp is the longer one");
+            // The dock keeps its short ramp.
+            let dock = Pane { panel: false, ..panel };
+            assert_eq!(at(&light(&dock, &t.glass, &t.light, false), 5.0, 3), full, "scale {s}");
+        }
+    }
+
+    #[test]
     fn degenerate_panes_do_not_panic() {
         let mut t = Theme::default();
         for (w, h) in [(0, 0), (0, 5), (1, 1), (3, 200)] {
@@ -365,6 +628,7 @@ mod tests {
                     h: h as f32,
                     radius,
                     edge_below: false,
+                    panel: false,
                     scale: 3.0,
                 };
                 assert_eq!(bend_map(&p, &t.glass).len(), w * h * 4);
@@ -385,5 +649,42 @@ mod tests {
         t.glass.band = 12.0;
         t.glass.index = 1.0;
         assert!(neutral(&t.glass));
+    }
+
+    #[test]
+    fn maps_equal_the_reference() {
+        let t = Theme::default();
+        for (i, glass) in reference::glasses().iter().enumerate() {
+            // All panes with the default glass, every third with the odd ones.
+            for p in reference::panes().iter().step_by(if i == 0 { 1 } else { 5 }) {
+                assert!(bend_map(p, glass) == reference::bend_map(p, glass), "bend {p:?} {glass:?}");
+                for (palette, solid) in [(&t.dark, false), (&t.light, false), (&t.light, true)] {
+                    assert!(
+                        light(p, glass, palette, solid) == reference::light(p, glass, palette, solid),
+                        "light solid {solid} {p:?} {glass:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn deep_spans_are_as_deep_as_asked_and_not_empty() {
+        for p in reference::panes() {
+            for depth in [0.5, 14.0, 32.0] {
+                for y in 0..p.window.1 {
+                    let y = y as f32 + 0.5;
+                    let span = p.deep(y, depth);
+                    assert!(span.end <= p.window.0);
+                    for x in span {
+                        assert!(p.at(x as f32 + 0.5, y).0 >= depth, "{x},{y} {depth} {p:?}");
+                    }
+                }
+            }
+        }
+        // The point of it: most of a panel.
+        let p = Pane { window: (400, 430), x: 0.0, y: 0.0, w: 400.0, h: 430.0, radius: 16.0, panel: true, ..pane(1.0) };
+        let deep: usize = (0..430).map(|y| p.deep(y as f32 + 0.5, 16.0).len()).sum();
+        assert!(deep > 400 * 430 * 8 / 10, "{deep}");
     }
 }

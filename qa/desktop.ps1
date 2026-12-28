@@ -5,9 +5,12 @@
   is killed, and Glassbar comes back by itself after a crash; maximized windows stop above the dock
   (or get the whole screen with auto-hide); the notification area is Glassbar's; the Windows key
   opens Windows' Start, or, with own_launcher = true in config.toml, the launcher, also when
-  Windows' Start opened; Win+E still opens File Explorer; start with Windows is the Run entry.
+  Windows' Start opened; Win+E still opens File Explorer; Win+A and Win+N open Glassbar's panels
+  (Windows' own with glass_panels = false); the taskbar stays hidden after a display change
+  message; start with Windows is the Run entry.
   Reads %APPDATA%\liquid-taskbar\config.toml and changes no setting: run it once with each value
-  of own_launcher to cover both. Glassbar is running again at the end. Writes shots\desktop.txt.
+  of own_launcher, and of glass_panels, to cover both. Glassbar is running again at the end. Writes shots\desktop.txt.
+  Stops at once, touching nothing, if the Glassbar that is running is not -Exe.
   Exit code 0 = all pass.
 .EXAMPLE
   powershell -NoProfile -ExecutionPolicy Bypass -File qa\desktop.ps1
@@ -56,14 +59,14 @@ public static class StartMenu { static IAppVis a = (IAppVis)new AppVis(); public
 # The parts of config.toml the checks read. A key that is not in the file is $null, so a check
 # never passes on a setting that was not written.
 function Read-Config([string]$path) {
-  $c = @{ autoHide = $null; overFullScreen = $null; ownLauncher = $null; webSearch = $null }
+  $c = @{ autoHide = $null; overFullScreen = $null; ownLauncher = $null; glassPanels = $null; webSearch = $null }
   $names = New-Object System.Collections.Generic.List[string]
-  $flags = @{ autohide = 'autoHide'; over_full_screen = 'overFullScreen'; own_launcher = 'ownLauncher' }
+  $flags = @{ autohide = 'autoHide'; over_full_screen = 'overFullScreen'; own_launcher = 'ownLauncher'; glass_panels = 'glassPanels' }
   # '' while in the top-level keys, which all come before the first table.
   $table = ''
   foreach ($line in @(Get-Content $path -Encoding UTF8 -ErrorAction SilentlyContinue)) {
     if ($line -match '^\s*(\[\[?[^\]]+\]\]?)\s*(#.*)?$') { $table = $Matches[1]; continue }
-    if ($table -eq '' -and $line -cmatch '^\s*(autohide|over_full_screen|own_launcher)\s*=\s*(true|false)\s*(#.*)?$') {
+    if ($table -eq '' -and $line -cmatch '^\s*(autohide|over_full_screen|own_launcher|glass_panels)\s*=\s*(true|false)\s*(#.*)?$') {
       $c[$flags[$Matches[1]]] = $Matches[2] -eq 'true'
       continue
     }
@@ -108,9 +111,19 @@ function Press([byte[]]$keys, [UIntPtr]$mark = [UIntPtr]::Zero) {
   foreach ($k in $keys) { [DeskWin]::keybd_event($k, 0, 2, $mark); Start-Sleep -Milliseconds 30 }
 }
 
-if (-not (Test-Path $Exe)) { Write-Host "FAIL  Glassbar is not installed ($Exe)"; exit 1 }
+$Exe = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Exe)
+if (-not (Test-Path $Exe)) { Write-Host 'FAIL  Glassbar is not installed (see -Exe)'; exit 1 }
 if ([DeskWin]::GetForegroundWindow() -eq [IntPtr]::Zero) { Write-Host 'FAIL  nothing is in front: unlock the PC and run this from a window'; exit 1 }
 
+# The checks quit and kill the running dock: one from another program is not theirs to stop.
+$running = Win 'Glassbar'
+if ($running -ne [IntPtr]::Zero -and (Get-Process -Id (Owner $running) -ErrorAction SilentlyContinue).Path -ne $Exe) {
+  Write-Host 'FAIL  the Glassbar that is running is not the one to test (see -Exe): quit it first (nothing was touched)'
+  exit 1
+}
+
+# Whatever fails, the dock is started again (the body is not indented, to keep it as it was).
+try {
 Start-Glassbar
 $tb = Explorer-Taskbar
 Check 'K1 Windows'' taskbar is hidden while Glassbar runs' ($tb -ne [IntPtr]::Zero -and -not [DeskWin]::IsWindowVisible($tb))
@@ -122,6 +135,8 @@ $screenH = [DeskWin]::GetSystemMetrics(1)
 $settings = Read-Config (Join-Path $env:APPDATA 'liquid-taskbar\config.toml')
 $auto = [bool]$settings.autoHide
 $own = [bool]$settings.ownLauncher
+# On unless the file says false (the default).
+$panels = $settings.glassPanels -ne $false
 if ($auto) {
   Check 'K2 auto-hide: maximized windows use the whole screen' ($screenH - $wa.B -le 2) "work area ends $($screenH - $wa.B) px above the bottom"
 } else {
@@ -162,12 +177,13 @@ if ($own) {
 }
 Press @(0x1B)
 Start-Sleep -Milliseconds 400
-$before = @(Get-Process explorer | ForEach-Object { $_.MainWindowHandle })
-$cab = @((New-Object -ComObject Shell.Application).Windows()).Count
+$before = @((New-Object -ComObject Shell.Application).Windows() | ForEach-Object { $_.HWND })
+$cab = $before.Count
 Press @(0x5B, 0x45)
 $more = Wait-Until { @((New-Object -ComObject Shell.Application).Windows()).Count -gt $cab } 5000
 Check 'K6 Win+E still opens File Explorer' $more
-if ($more) { @((New-Object -ComObject Shell.Application).Windows()) | Select-Object -Last 1 | ForEach-Object { $_.Quit() } }
+# Only a window that was not there before: the others are the user's.
+@((New-Object -ComObject Shell.Application).Windows()) | Where-Object { $_ -and $before -notcontains $_.HWND } | ForEach-Object { $_.Quit() }
 
 # A Windows key the hook lets by (marked as Glassbar's own), as when a program run as
 # administrator is in front: Windows opens Start. With its own launcher that takes Start's place;
@@ -187,6 +203,40 @@ if ($own) {
 Press @(0x1B)
 Check 'K16 Esc then goes back to the program that was in front' (Wait-Until { [DeskWin]::GetForegroundWindow() -eq $app } 1500)
 
+# Win+A and Win+N. Our panel is the pop-up window, which takes no focus; Windows' own flyouts
+# come to the front.
+function Panel-Shown { [DeskWin]::IsWindowVisible((Win 'GlassbarPopup')) }
+function Flyout-Front { (Get-Process -Id (Owner ([DeskWin]::GetForegroundWindow())) -ErrorAction SilentlyContinue).ProcessName -match '^(ShellExperienceHost|ShellHost)$' }
+foreach ($k in @(@('K18', 'A', 0x41), @('K19', 'N', 0x4E))) {
+  $id, $letter, $vk = $k
+  # A name left by the pointer on the dock would pass for a panel.
+  Wait-Until { -not (Panel-Shown) } 1500 | Out-Null
+  try {
+    Press @(0x5B, $vk)
+    if ($panels) {
+      $open = Wait-Until { Panel-Shown } 2000
+      Start-Sleep -Milliseconds 700   # Windows' flyout would be up by now
+      $ok = $open -and (Panel-Shown) -and -not (Flyout-Front)
+      Press @(0x5B, $vk)
+      $closed = Wait-Until { -not (Panel-Shown) } 2000
+      Check "$id Win+$letter opens Glassbar's panel, again closes it" ($ok -and $closed)
+    } else {
+      $open = Wait-Until { Flyout-Front } 2500
+      Check "$id Win+$letter opens Windows' own flyout" ($open -and -not (Panel-Shown))
+    }
+  } finally {
+    # A failure leaves no panel or flyout open.
+    if (Panel-Shown) { Press @(0x5B, $vk) }
+    if (Flyout-Front) { Press @(0x1B) }
+    Start-Sleep -Milliseconds 400
+  }
+}
+
+# Only the message a display change sends (WM_DISPLAYCHANGE): the screens are left as they are.
+[DeskWin]::PostMessage((Win 'Glassbar'), 0x007E, [IntPtr]32, [IntPtr]::Zero) | Out-Null
+Start-Sleep -Milliseconds 4000   # it looks again after 0.3, 1 and 3 s
+Check 'K20 the taskbar is still hidden after a display change message' ((Glassbar) -and -not [DeskWin]::IsWindowVisible((Explorer-Taskbar)))
+
 # Start with Windows is the Run entry itself (no setting beside it), unless Windows' own startup
 # switch (StartupApproved, an odd first byte) turned it off. The sign-in task older versions made
 # is removed when the switch or the installer sets it.
@@ -198,9 +248,9 @@ $command = "`"$Exe`" --signin"
 if (-not $run) {
   Check 'K13 Start with Windows is off: no sign-in task either' (-not $task)
 } elseif ($off) {
-  Check 'K13 Start with Windows is switched off in Windows'' startup apps; the Run entry is right, no sign-in task' ($run -eq $command -and -not $task) $run
+  Check 'K13 Start with Windows is switched off in Windows'' startup apps; the Run entry is right, no sign-in task' ($run -eq $command -and -not $task)
 } else {
-  Check 'K13 the Run entry starts the installed app at sign-in, and no sign-in task is left' ($run -eq $command -and -not $task) $run
+  Check 'K13 the Run entry starts the installed app at sign-in, and no sign-in task is left' ($run -eq $command -and -not $task)
 }
 Start-Process $Exe -ArgumentList '--signin'
 Start-Sleep -Milliseconds 1000
@@ -208,6 +258,8 @@ Check 'K14 a second start at sign-in ends quietly' (@(Glassbar).Count -eq 2 -and
 
 # Crashed after running for a minute: the guard starts it again, the taskbar stays hidden.
 $pid_ = Owner (Win 'Glassbar')
+# 0: no dock is left to crash (Get-Process -Id 0 is Windows' idle process).
+if ($pid_) {
 $left = 63 - ((Get-Date) - (Get-Process -Id $pid_).StartTime).TotalSeconds
 if ($left -gt 0) { Start-Sleep -Milliseconds ([int]($left * 1000)) }
 $p = [DeskWin]::OpenProcess(1, $false, $pid_)
@@ -216,11 +268,15 @@ $p = [DeskWin]::OpenProcess(1, $false, $pid_)
 $back = Wait-Until { $w = Win 'Glassbar'; $w -ne [IntPtr]::Zero -and (Owner $w) -ne $pid_ -and (Win 'GlassbarBar') -ne [IntPtr]::Zero } 8000
 Start-Sleep -Milliseconds 7000   # the old guard has looked once more by now
 Check 'K15 crashed, Glassbar comes back by itself, the taskbar still hidden' ($back -and (Glassbar) -and -not [DeskWin]::IsWindowVisible((Explorer-Taskbar)))
+} else {
+  Check 'K15 crashed, Glassbar comes back by itself, the taskbar still hidden' $false 'no dock to crash'
+}
 
 # Killed: the guard gives the taskbar back.
 # Only the dock's process: the guard (the same exe) must live on.
-Stop-Process -Id (Owner (Win 'Glassbar')) -Force
-Check 'K7 killed, the taskbar comes back (the guard)' (Wait-Until { [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 5000)
+$dock = Owner (Win 'Glassbar')
+if ($dock) { Stop-Process -Id $dock -Force }
+Check 'K7 killed, the taskbar comes back (the guard)' ($dock -and (Wait-Until { [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 5000))
 Start-Glassbar
 Check 'K8 started again, the taskbar is hidden again' (Wait-Until { -not [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 4000)
 
@@ -229,7 +285,12 @@ Check 'K8 started again, the taskbar is hidden again' (Wait-Until { -not [DeskWi
 Check 'K9 quitting gives the taskbar back' (Wait-Until { -not (Glassbar) -and [DeskWin]::IsWindowVisible((Explorer-Taskbar)) } 5000)
 $recover = (Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -ErrorAction SilentlyContinue).Glassbar
 Check 'K10 and nothing is held back' (-not (Test-Path (Join-Path $env:APPDATA 'liquid-taskbar\taskbar.txt')) -and -not $recover)
+} catch {
+  # Windows' messages can carry paths: only the line and the kind of error are printed.
+  Check 'the checks ran to the end' $false "line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.GetType().Name)"
+} finally {
 Start-Glassbar
+}
 Check 'K11 Glassbar is running again' ([bool](Glassbar))
 
 $summary = "$($results.Count - $script:fails) of $($results.Count) passed"

@@ -6,6 +6,7 @@ use std::borrow::Cow;
 use std::error::Error;
 use std::path::PathBuf;
 
+use liquid_mini::memory::Level;
 use liquid_mini::place::Rect;
 use liquid_mini::qa as test_page;
 use tao::window::Window;
@@ -16,7 +17,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
 use wry::http::{Response, header};
-use wry::{WebView, WebViewBuilder, WebViewBuilderExtWindows};
+use wry::{MemoryUsageLevel, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 /// Where WebView2 serves the `qa` protocol.
 const QA_ORIGIN: &str = "http://qa.localhost/";
@@ -62,6 +63,15 @@ pub fn build_web_view(
         .with_additional_browser_args(BROWSER_ARGS)
         .with_navigation_handler(move |address| route(&address))
         .build(window)
+}
+
+/// Asks WebView2 to use less memory, or its usual amount. Scripts and sound go on. Fails on a
+/// runtime older than 114.
+pub fn set_memory_level(view: &WebView, level: Level) -> wry::Result<()> {
+    view.set_memory_usage_level(match level {
+        Level::Normal => MemoryUsageLevel::Normal,
+        Level::Low => MemoryUsageLevel::Low,
+    })
 }
 
 /// What another start asks of the running copy.

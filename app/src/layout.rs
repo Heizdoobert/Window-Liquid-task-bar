@@ -738,6 +738,108 @@ impl Edge {
         let x = logic::fit(cx - w / 2, area.x as i32 + keep, area.right() as i32 - keep - w);
         (x, logic::fit(y, area.y as i32 + keep, area.bottom() as i32 - keep - h))
     }
+
+    /// Where a panel over a dock button goes (top left), 8 inside the screen's sides: `popup_at`,
+    /// but over a dock at the bottom it stands `gap` above the button's `top` where that is
+    /// higher than the dock.
+    pub fn panel_at(self, bar: Rect, cx: i32, top: Option<i32>, (w, h): (i32, i32), gap: i32, area: Rect) -> (i32, i32) {
+        let (x, y) = self.popup_at(bar, cx, (w, h), gap, 8, area);
+        match self {
+            Edge::Bottom => (x, top.map_or(bar.y as i32, |t| t.min(bar.y as i32)) - h - gap),
+            Edge::Top => (x, y),
+        }
+    }
+}
+
+/// The window around a pop-up: `margin` more on each side for its shadow, but never on another
+/// screen nor over the dock. `dock`: its edge and rectangle; None away from a dock.
+pub fn popup_window(panel: Rect, margin: f32, screen: Rect, dock: Option<(Edge, Rect)>) -> Rect {
+    let (left, mut top) = ((panel.x - margin).max(screen.x), (panel.y - margin).max(screen.y));
+    let (right, mut bottom) = ((panel.right() + margin).min(screen.right()), (panel.bottom() + margin).min(screen.bottom()));
+    match dock {
+        Some((Edge::Bottom, d)) => bottom = bottom.min(d.y).max(panel.bottom()),
+        Some((Edge::Top, d)) => top = top.max(d.bottom()).min(panel.y),
+        None => {}
+    }
+    Rect::new(left, top, right - left, bottom - top)
+}
+
+// The pop-up measures that say how far the ones along the dock reach (DIP).
+pub const MENU_PAD: f32 = 6.0;
+pub const MENU_ROW: f32 = 34.0;
+pub const MENU_SEP: f32 = 9.0;
+/// A preview card's height: its thumbnail, title and padding.
+pub const PREVIEW_H: f32 = 182.0;
+/// `ui::size::ROOM`, the margin for a shadow.
+pub const SHADOW_ROOM: f32 = 20.0;
+/// How far past a pop-up's window its glass reads: the rim bends, and the blur reaches.
+pub const BLUR_REACH: f32 = 36.0;
+
+/// How far past the dock, on its inner side, the dock's wallpaper is read: the taller of a running
+/// app's plain menu (five rows and a separator, 8 off the dock) and previews (10 off it), with the
+/// shadow's margin and the blur's reach, and a separator more for rounding.
+pub const DOCK_REACH: f32 = {
+    let menu = 2.0 * MENU_PAD + 5.0 * MENU_ROW + MENU_SEP + 8.0;
+    let previews = PREVIEW_H + 10.0;
+    (if menu > previews { menu } else { previews }) + SHADOW_ROOM + BLUR_REACH + MENU_SEP
+};
+
+/// The screen a pop-up's glass in `win` needs behind it.
+pub fn popup_need(win: Rect, screen: Rect, scale: f32) -> Rect {
+    let m = (BLUR_REACH * scale).round();
+    let (x, y) = ((win.x - m).max(screen.x), (win.y - m).max(screen.y));
+    Rect::new(x, y, (win.right() + m).min(screen.right()) - x, (win.bottom() + m).min(screen.bottom()) - y)
+}
+
+/// What to read of the wallpaper for `win`: `popup_need`, grown to at least 520 x 720 DIP towards
+/// the middle of the screen (the other panels then fit in it too), cut to the screen.
+pub fn popup_read(win: Rect, screen: Rect, scale: f32) -> Rect {
+    let need = popup_need(win, screen, scale);
+    let (w, h) = (need.w.max((520.0 * scale).round()), need.h.max((720.0 * scale).round()));
+    let x = if need.x + need.w / 2.0 < screen.x + screen.w / 2.0 { need.x } else { need.right() - w };
+    let y = if need.y + need.h / 2.0 < screen.y + screen.h / 2.0 { need.y } else { need.bottom() - h };
+    let (left, top) = (x.max(screen.x), y.max(screen.y));
+    Rect::new(left, top, (x + w).min(screen.right()) - left, (y + h).min(screen.bottom()) - top)
+}
+
+/// The most a grown pop-up backdrop may cover (DIP squared): two of `popup_read`'s 520 x 720.
+pub const UNION_MAX: f32 = 2.0 * 520.0 * 720.0;
+
+/// What to read of the wallpaper so that `need` is held: nothing when `old` holds it; else the box
+/// around `old` and `fresh` (`popup_read`) while that is within `UNION_MAX`, so that pop-ups at two
+/// places don't evict each other; else `fresh` alone.
+pub fn popup_region(old: Option<Rect>, need: Rect, fresh: Rect, scale: f32) -> Option<Rect> {
+    let Some(old) = old else { return Some(fresh) };
+    if holds(old, need) {
+        return None;
+    }
+    let (x, y) = (old.x.min(fresh.x), old.y.min(fresh.y));
+    let both = Rect::new(x, y, old.right().max(fresh.right()) - x, old.bottom().max(fresh.bottom()) - y);
+    Some(if both.w * both.h <= UNION_MAX * scale * scale { both } else { fresh })
+}
+
+/// The wallpaper to read ahead for panels expected in `windows` (screen pixels): `popup_region`
+/// over them in turn, so past `UNION_MAX` the later ones win. Empty without windows.
+pub fn panels_region(windows: &[Rect], screen: Rect, scale: f32) -> Rect {
+    let r = windows.iter().fold(None, |old, &win| popup_region(old, popup_need(win, screen, scale), popup_read(win, screen, scale), scale).or(old));
+    let r = r.unwrap_or_default();
+    Rect::new(r.x, r.y, r.w.max(0.0), r.h.max(0.0))
+}
+
+/// Whether a pop-up under live glass shows the tint alone, for the first picture: the screen is
+/// watched; or it has not failed and the dock is up or on its way, which is when it gets watched.
+pub fn waits_for_glass(watched: bool, failures: u32, dock_coming: bool) -> bool {
+    watched || (failures == 0 && dock_coming)
+}
+
+/// Whether all of `inner` is in `outer`.
+pub fn holds(outer: Rect, inner: Rect) -> bool {
+    inner.x >= outer.x && inner.y >= outer.y && inner.right() <= outer.right() && inner.bottom() <= outer.bottom()
+}
+
+/// Columns `from..to` of BGRA rows `width` pixels wide.
+pub fn crop_columns(px: &[u8], width: usize, from: usize, to: usize) -> Vec<u8> {
+    px.chunks_exact(width * 4).flat_map(|row| &row[from * 4..to * 4]).copied().collect()
 }
 
 impl Frame {
@@ -1313,5 +1415,228 @@ mod tests {
         // Kept on the screen at its sides and, when too tall, at its top.
         assert_eq!(Edge::Top.popup_at(high, 0, (300, 200), 10, 8, area), (8, 64));
         assert_eq!(Edge::Bottom.popup_at(low, 990, (300, 900), 10, 8, area), (692, 8));
+    }
+
+    // ---------- The window around a pop-up ----------
+
+    #[test]
+    fn panel_at_stands_over_the_dock_or_a_higher_button() {
+        let area = Rect::new(0.0, 0.0, 1000.0, 800.0);
+        let low = Rect::new(100.0, 700.0, 800.0, 100.0);
+        assert_eq!(Edge::Bottom.panel_at(low, 500, None, (300, 200), 10, area), (350, 490));
+        assert_eq!(Edge::Bottom.panel_at(low, 500, Some(680), (300, 200), 10, area), (350, 470));
+        assert_eq!(Edge::Bottom.panel_at(low, 990, Some(720), (300, 200), 10, area), (692, 490));
+        // Never pushed down over the dock, however tall.
+        assert_eq!(Edge::Bottom.panel_at(low, 500, None, (300, 900), 10, area), (350, -210));
+        let high = Rect::new(100.0, 0.0, 800.0, 54.0);
+        assert_eq!(Edge::Top.panel_at(high, 0, Some(20), (300, 200), 10, area), (8, 64));
+    }
+
+    /// A pop-up placed by `popup_at` (10 DIP from the dock, 8 DIP inside the screen) with its
+    /// button at `cx` DIP, and its window, at `scale`; all given and returned in screen pixels.
+    fn popup_case(screen: Rect, scale: f32, edge: Edge, cx: f32) -> (Rect, Rect, Rect) {
+        let px = |dip: f32| (dip * scale).round();
+        let bar = frame(screen, scale, edge, &Metrics::STANDARD, px(20.0)).bar;
+        let (w, h) = (px(360.0), px(400.0));
+        let (x, y) = edge.popup_at(bar, (screen.x + px(cx)) as i32, (w as i32, h as i32), px(10.0) as i32, px(8.0) as i32, screen);
+        let panel = Rect::new(x as f32, y as f32, w, h);
+        (panel, popup_window(panel, px(20.0), screen, Some((edge, bar))), bar)
+    }
+
+    #[test]
+    fn popup_backdrop_covers_the_window_and_its_reach() {
+        for scale in [1.0f32, 1.25, 1.5, 2.0] {
+            let px = |dip: f32| (dip * scale).round();
+            // A second screen, left of the main one.
+            let screen = Rect::new(-px(1920.0), 0.0, px(1920.0), px(1080.0));
+            let at = |x: f32, y: f32| Rect::new(screen.x + px(x), px(y), px(400.0), px(430.0));
+            for win in [at(0.0, 0.0), at(760.0, 596.0), at(1520.0, 640.0)] {
+                let (need, read) = (popup_need(win, screen, scale), popup_read(win, screen, scale));
+                assert!(holds(screen, need) && holds(screen, read), "x{scale} {read:?}");
+                assert!(holds(read, need) && holds(need, win), "x{scale} {read:?}");
+                assert!(read.w >= px(400.0) && read.h >= px(466.0), "x{scale} {read:?}");
+            }
+            // Grown towards the middle: from the bottom right corner, up and to the left.
+            let read = popup_read(at(1520.0, 640.0), screen, scale);
+            assert_eq!((read.right(), read.bottom()), (screen.right(), screen.bottom()), "x{scale}");
+            assert_eq!((read.w, read.h), (px(520.0), px(720.0)), "x{scale}");
+        }
+    }
+
+    /// The windows of panels `sizes` (DIP) opened from the right end of a dock at `edge`.
+    fn panel_windows(screen: Rect, scale: f32, edge: Edge, sizes: &[(f32, f32)]) -> Vec<Rect> {
+        let px = |dip: f32| (dip * scale).round();
+        let bar = frame(screen, scale, edge, &Metrics::STANDARD, px(20.0)).bar;
+        sizes
+            .iter()
+            .map(|&(w, h)| {
+                let (w, h) = (px(w), px(h));
+                let (x, y) = edge.popup_at(bar, (screen.right() - px(60.0)) as i32, (w as i32, h as i32), px(10.0) as i32, px(8.0) as i32, screen);
+                popup_window(Rect::new(x as f32, y as f32, w, h), px(SHADOW_ROOM), screen, Some((edge, bar)))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn panels_region_holds_what_each_panel_needs() {
+        // Control center, calendar, network, sound (DIP).
+        let sizes = [(360.0, 380.0), (340.0, 472.0), (360.0, 300.0), (360.0, 520.0)];
+        for scale in [1.0f32, 1.5, 2.0] {
+            let (w, h) = ((1920.0 * scale).round(), (1080.0 * scale).round());
+            // The main screen, and a second one left of and above it.
+            for screen in [Rect::new(0.0, 0.0, w, h), Rect::new(-w, -h, w, h)] {
+                for edge in [Edge::Bottom, Edge::Top] {
+                    let windows = panel_windows(screen, scale, edge, &sizes);
+                    let region = panels_region(&windows, screen, scale);
+                    let case = format!("x{scale} {edge:?} {screen:?}: {region:?}");
+                    assert!(holds(screen, region), "{case}");
+                    assert!(region.w * region.h <= UNION_MAX * scale * scale, "{case}");
+                    for &win in &windows {
+                        assert!(holds(region, popup_need(win, screen, scale)), "{case}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn panels_region_on_small_screens_and_without_panels() {
+        for scale in [1.0f32, 1.5, 2.0] {
+            // Smaller than a panel, both ways.
+            for screen in [Rect::new(0.0, 0.0, 800.0, 600.0), Rect::new(-320.0, -200.0, 320.0, 200.0)] {
+                for edge in [Edge::Bottom, Edge::Top] {
+                    let windows = panel_windows(screen, scale, edge, &[(360.0, 520.0), (340.0, 472.0)]);
+                    let region = panels_region(&windows, screen, scale);
+                    assert!(region.w > 0.0 && region.h > 0.0 && holds(screen, region), "x{scale} {edge:?} {region:?}");
+                }
+            }
+        }
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        assert_eq!(panels_region(&[], screen, 1.0), Rect::default());
+        // A window wholly off the screen has no size there, never a negative one.
+        let off = panels_region(&[Rect::new(5000.0, 5000.0, 100.0, 100.0)], screen, 1.0);
+        assert!(off.w >= 0.0 && off.h >= 0.0, "{off:?}");
+    }
+
+    #[test]
+    fn popup_region_fits_grows_or_replaces() {
+        let need = Rect::new(1500.0, 300.0, 300.0, 400.0);
+        let fresh = Rect::new(1400.0, 280.0, 520.0, 720.0);
+        assert_eq!(popup_region(None, need, fresh, 1.0), Some(fresh));
+        assert_eq!(popup_region(Some(fresh), need, fresh, 1.0), None);
+        // A neighbour: both are kept.
+        let old = Rect::new(1000.0, 280.0, 520.0, 720.0);
+        assert_eq!(popup_region(Some(old), need, fresh, 1.0), Some(Rect::new(1000.0, 280.0, 920.0, 720.0)));
+        // Too far to hold both: the old one goes. At twice the scale the same pixels are small.
+        let far = Rect::new(0.0, 280.0, 520.0, 720.0);
+        assert_eq!(popup_region(Some(far), need, fresh, 1.0), Some(fresh));
+        assert_eq!(popup_region(Some(far), need, fresh, 2.0), Some(Rect::new(0.0, 280.0, 1920.0, 720.0)));
+        // Exactly the limit still grows.
+        let left = Rect::new(fresh.x - 520.0, fresh.y, 520.0, 720.0);
+        assert_eq!(popup_region(Some(left), need, fresh, 1.0), Some(Rect::new(left.x, 280.0, 1040.0, 720.0)));
+    }
+
+    #[test]
+    fn dock_reach_holds_an_app_menu_and_previews_at_each_scale() {
+        for percent in 100..=350 {
+            let s = percent as f32 / 100.0;
+            let screen = Rect::new(0.0, 0.0, 3840.0, 2160.0);
+            for edge in [Edge::Bottom, Edge::Top] {
+                let bar = Rect::new(1000.0, if edge == Edge::Bottom { 1900.0 } else { 100.0 }, 800.0, (48.0 * s).round());
+                // A running app's plain menu (five rows and a separator) 8 DIP off the dock, and
+                // previews 10 DIP off it, sized and placed as the app does.
+                let menu: f32 = [MENU_ROW, MENU_ROW, MENU_ROW, MENU_ROW, MENU_SEP, MENU_ROW].iter().map(|h| h * s).sum();
+                for (h, gap) in [(2.0 * MENU_PAD * s + menu, 8.0), (PREVIEW_H * s, 10.0)] {
+                    let (w, h) = ((300.0 * s).ceil() as i32, h.ceil() as i32);
+                    let (x, y) = edge.popup_at(bar, 1400, (w, h), (gap * s) as i32, (8.0 * s) as i32, screen);
+                    let win = popup_window(Rect::new(x as f32, y as f32, w as f32, h as f32), (SHADOW_ROOM * s).round(), screen, Some((edge, bar)));
+                    let need = popup_need(win, screen, s);
+                    let reach = (DOCK_REACH * s).ceil();
+                    match edge {
+                        Edge::Bottom => assert!(bar.y - need.y <= reach, "{percent}%: {} > {reach}", bar.y - need.y),
+                        Edge::Top => assert!(need.bottom() - bar.bottom() <= reach, "{percent}%: {} > {reach}", need.bottom() - bar.bottom()),
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn popup_waits_for_live_glass_only_while_it_can_come() {
+        // Watched; or not yet, with the dock up or on its way (auto-hide switched on under a panel).
+        assert!(waits_for_glass(true, 0, false));
+        assert!(waits_for_glass(true, 3, true));
+        assert!(waits_for_glass(false, 0, true));
+        // It failed or was lost, or nothing will open it: the wallpaper.
+        assert!(!waits_for_glass(false, 1, true));
+        assert!(!waits_for_glass(false, 0, false));
+    }
+
+    #[test]
+    fn popup_backdrop_crop_keeps_the_columns_asked_for() {
+        // Two rows of three pixels, each byte its pixel's number.
+        let px: Vec<u8> = (0..6u8).flat_map(|n| [n; 4]).collect();
+        assert_eq!(crop_columns(&px, 3, 1, 3), [1, 1, 1, 1, 2, 2, 2, 2, 4, 4, 4, 4, 5, 5, 5, 5]);
+        assert!(!holds(Rect::new(0.0, 0.0, 10.0, 10.0), Rect::new(5.0, 5.0, 6.0, 5.0)));
+    }
+
+    #[test]
+    fn popup_window_is_the_same_in_dips_at_each_scale() {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let screen = Rect::new(0.0, 0.0, 1920.0 * scale, 1080.0 * scale);
+            let dips = |r: Rect| Rect::new(r.x / scale, r.y / scale, r.w / scale, r.h / scale);
+            let (panel, win, bar) = popup_case(screen, scale, Edge::Bottom, 960.0);
+            // Centred on its button, 10 DIP above the dock, where the window ends.
+            assert_eq!(dips(panel), Rect::new(780.0, 616.0, 360.0, 400.0), "x{scale}");
+            assert_eq!(dips(win), Rect::new(760.0, 596.0, 400.0, 430.0), "x{scale}");
+            assert_eq!(win.bottom(), bar.y, "x{scale}");
+            let (panel, win, bar) = popup_case(screen, scale, Edge::Top, 960.0);
+            assert_eq!(dips(panel), Rect::new(780.0, 64.0, 360.0, 400.0), "x{scale}");
+            assert_eq!(dips(win), Rect::new(760.0, 54.0, 400.0, 430.0), "x{scale}");
+            assert_eq!(win.y, bar.bottom(), "x{scale}");
+        }
+    }
+
+    #[test]
+    fn popup_window_stops_at_each_edge_of_each_screen() {
+        // The main screen, and a second one to its left and lower, at negative coordinates.
+        for screen in [Rect::new(0.0, 0.0, 1920.0, 1080.0), Rect::new(-1920.0, 700.0, 1920.0, 1080.0)] {
+            for edge in [Edge::Bottom, Edge::Top] {
+                // At the screen's sides the panel keeps 8 px, so the shadow gets those 8 only.
+                let (panel, win, _) = popup_case(screen, 1.0, edge, 0.0);
+                assert_eq!((panel.x, win.x, win.right()), (screen.x + 8.0, screen.x, panel.right() + 20.0));
+                let (panel, win, _) = popup_case(screen, 1.0, edge, 1920.0);
+                assert_eq!((panel.right(), win.right(), win.x), (screen.right() - 8.0, screen.right(), panel.x - 20.0));
+            }
+            // Each corner, away from a dock.
+            let (l, t) = (screen.x + 8.0, screen.y + 8.0);
+            let (r, b) = (screen.right() - 108.0, screen.bottom() - 108.0);
+            for (x, y, wx, wy) in [(l, t, screen.x, screen.y), (r, t, r - 20.0, screen.y), (l, b, screen.x, b - 20.0), (r, b, r - 20.0, b - 20.0)] {
+                let win = popup_window(Rect::new(x, y, 100.0, 100.0), 20.0, screen, None);
+                assert_eq!(win, Rect::new(wx, wy, 128.0, 128.0));
+            }
+        }
+    }
+
+    #[test]
+    fn popup_window_without_a_dock_has_the_margin_on_every_side() {
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let panel = Rect::new(500.0, 300.0, 360.0, 400.0);
+        assert_eq!(popup_window(panel, 20.0, screen, None), Rect::new(480.0, 280.0, 400.0, 440.0));
+    }
+
+    #[test]
+    fn popup_window_never_cuts_into_the_panel() {
+        let screen = Rect::new(0.0, 0.0, 1920.0, 1080.0);
+        let panel = Rect::new(500.0, 300.0, 360.0, 400.0);
+        // Touching the dock, then reaching over it.
+        for (dock_y, edge) in [(700.0, Edge::Bottom), (690.0, Edge::Bottom), (252.0, Edge::Top), (262.0, Edge::Top)] {
+            let win = popup_window(panel, 20.0, screen, Some((edge, Rect::new(0.0, dock_y, 1920.0, 48.0))));
+            let want = match edge {
+                Edge::Bottom => Rect::new(480.0, 280.0, 400.0, 420.0),
+                Edge::Top => Rect::new(480.0, 300.0, 400.0, 420.0),
+            };
+            assert_eq!(win, want, "dock at {dock_y}");
+        }
     }
 }

@@ -117,9 +117,32 @@ pub fn focus(h: HWND) {
     }
 }
 
+thread_local! {
+    /// The pop-up's window while it fades away (0: none). Set on the UI thread only.
+    static FADING: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+}
+
+/// Notes the pop-up's window while it is closing but still shown, or 0 when it is not.
+pub fn set_fading(hwnd: isize) {
+    FADING.set(hwnd);
+}
+
+/// Before a call that can block the UI thread: its timer and hit test are not answered then, so
+/// a fading pop-up would stay as an invisible topmost window that takes clicks.
+fn hide_fading() {
+    let hwnd = FADING.take();
+    if hwnd != 0 {
+        // SAFETY: hides our own window.
+        unsafe {
+            let _ = ShowWindow(HWND(hwnd as *mut _), SW_HIDE);
+        }
+    }
+}
+
 /// Opens a file, folder, shortcut, program or URI as Explorer would (as administrator with
 /// `admin`, which shows Windows' consent prompt). `args` go to a program.
 pub fn shell(target: &str, args: Option<&str>, admin: bool) -> bool {
+    hide_fading();
     let file = HSTRING::from(target);
     let params = args.map(HSTRING::from);
     let verb = if admin { w!("runas") } else { PCWSTR::null() };
@@ -416,6 +439,8 @@ pub fn power(p: Power) {
                 let _ = ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0));
             }
             Power::Sleep => {
+                // Returns only when the PC wakes.
+                hide_fading();
                 let _ = SetSuspendState(false, false, false);
             }
             Power::Restart | Power::ShutDown => {

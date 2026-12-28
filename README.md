@@ -71,8 +71,7 @@ The seasons show the order of the work. They are not dates.
 | Autumn | Test on real Windows 11 and fix what breaks |
 | Winter | Use it as an everyday taskbar |
 
-**Do not run `main`.** It has only part of the new work and lacks the newer safety code. All parts
-are merged on the `integrate` branch, which still has to be tested on Windows.
+`main` has all the parts of the `integrate` branch merged. It still has to be tested on Windows.
 
 [HANDOVER.md](HANDOVER.md) (in Vietnamese) has the live status: what is done, what is still open,
 the known defects and the Windows 11 test checklist.
@@ -126,6 +125,16 @@ only made-up windows:
 Then follow the first-run steps in [HANDOVER.md](HANDOVER.md). Do not put "setup" in the program's
 file name: a copy named that way installs itself when it is started.
 
+### Start with Windows
+
+A first install turns **Start with Windows** on, so the taskbar is replaced from sign-in. An update
+keeps what you had. Running `glassbar.exe` without installing it registers nothing. **Not checked on
+Windows.**
+
+To turn it off, right-click the dock, choose **Dock settings** and switch **Start with Windows** off,
+or disable Glassbar in Task Manager's **Startup apps**. What you disable in Task Manager stays off
+through updates. Uninstalling removes the entry.
+
 ### Settings
 
 The settings are in `%APPDATA%\liquid-taskbar\config.toml`. Saved changes apply at once; a mistake
@@ -138,6 +147,7 @@ but none has been checked in a normal run.**
 | `docked` | `false`, `true` | Attached to the screen edge instead of floating |
 | `theme` | `"default"`, `"homestead"` or a file name | `homestead` adds farm pixel art at both ends of the dock. Another name is a theme file in `%APPDATA%\liquid-taskbar\themes\` |
 | `edge` | `"bottom"`, `"top"` | The screen edge of the dock |
+| `glass_panels` | `true`, `false` | The app's own network, sound, quick settings and calendar panels, and Win+A and Win+N for them |
 | `combine` | `"always"`, `"when-full"`, `"never"` | When an app's windows share one button |
 | `windows_on` | `"all"`, `"same-monitor"` | Which windows each screen's dock lists |
 | `preview.delay_ms` | `400`, from 0 to 2000 | Time over a button before its preview shows |
@@ -148,6 +158,27 @@ been seen at 96 dpi.
 
 `preview.delay_ms` is the key `delay_ms` under `[preview]`, and `tray.show_all` is `show_all` under
 `[tray]`.
+
+### Panels, Win+A and Win+N
+
+With `glass_panels = true`, the default, the network, sound, battery and clock buttons open this
+app's panels instead of Windows'. **Win+A** opens the control center and **Win+N** the calendar; the
+same key closes the panel. **Not checked on Windows.**
+
+If your `config.toml` still has the `glass_panels = false` line that earlier versions wrote on the
+first start, the app asks once whether to use the panels. A `false` you wrote yourself is kept and
+not asked about.
+
+**To give the keys and panels back to Windows,** set `glass_panels = false` in `config.toml`; it
+applies at once. Quitting Glassbar gives them back too.
+
+Limits:
+
+- **Keyboard and Narrator:** the panels have no arrow-key navigation, unlike Windows' own. A panel
+  opens and closes with its key, and screen readers can list its parts. If you need to work it from
+  the keyboard, use `glass_panels = false`.
+- While a program run as administrator is in front, the app does not see the keys, so Windows' own
+  panel opens.
 
 ### Wheel volume
 
@@ -213,8 +244,7 @@ Put `target/release/liquid-mini` on your `PATH` and copy `linux/liquid-mini.desk
 
 Try these in order:
 
-1. Press **Ctrl+Alt+Shift+R**, with the left Alt key. The `integrate`
-   branch has this key; `main` does not.
+1. Press **Ctrl+Alt+Shift+R**, with the left Alt key.
 2. Right-click the dock and choose **Quit Glassbar**.
 3. Press Ctrl+Shift+Esc for Task Manager, end every Glassbar process, then choose **Run new task**
    and enter the path of the program you started, followed by `--restore`:

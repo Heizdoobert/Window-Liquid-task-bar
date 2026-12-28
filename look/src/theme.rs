@@ -82,6 +82,8 @@ pub struct Glass {
     pub max_shift: f32,
     pub tint_edge: f32,
     pub tint_ramp: f32,
+    /// `tint_ramp` for panes marked as panels.
+    pub panel_tint_ramp: f32,
     pub highlight_width: f32,
     pub highlight_opposite: f32,
     pub edge_width: f32,
@@ -243,6 +245,7 @@ impl Theme {
             glass.max_shift: 0.0, 32.0;
             glass.tint_edge: 0.0, MIN_TINT;
             glass.tint_ramp: 0.0, 5.0;
+            glass.panel_tint_ramp: 0.0, 16.0;
             glass.highlight_width: 0.0, 8.0;
             glass.highlight_opposite: 0.0, 1.0;
             glass.edge_width: 0.0, 8.0;
@@ -329,7 +332,7 @@ mod tests {
     #[test]
     fn partial_override_keeps_siblings() {
         let t = Theme::from_toml("[dark]\ntint.opacity = 0.9\n[size.standard]\nbar = 52").unwrap();
-        assert_eq!((t.dark.tint.opacity, t.light.tint.opacity), (0.9, 0.78));
+        assert_eq!((t.dark.tint.opacity, t.light.tint.opacity), (0.9, 0.68));
         assert_eq!(
             t.dark.tint.color,
             Color {
@@ -343,6 +346,7 @@ mod tests {
 
     #[test]
     fn bad_values_name_their_key() {
+        Theme::from_toml("[glass]\npanel_tint_ramp = 16").unwrap();
         for (text, key) in [
             ("glas = 1", "glas"),
             ("[glass]\nindx = 1.4", "glass.indx"),
@@ -350,6 +354,7 @@ mod tests {
             ("[light]\ntint.opacity = 0.67", "light.tint.opacity"),
             ("[glass]\nindex = 0.9", "glass.index"),
             ("[glass]\ntint_ramp = 5.1", "glass.tint_ramp"),
+            ("[glass]\npanel_tint_ramp = 16.1", "glass.panel_tint_ramp"),
             ("[glass]\nband = nan", "glass.band"),
             ("[size.compact]\nbutton = 40", "size.compact.button"),
             ("[motion]\nmove = [0, 0, 1.2, 1]", "motion.move"),

@@ -20,6 +20,9 @@ each screen. It does what the taskbar does, faster, and nothing else.
   between them and join a saved or open Wi-Fi network without Settings), Bluetooth,
   volume and outputs, brightness, now playing, capture,
   Settings and power; the time, date and month. Everything deeper links to Windows Settings.
+  Win+A opens the control center and Win+N the calendar; the same key closes it. They are on unless
+  `glass_panels = false` in `config.toml`, which gives the keys and Windows' own panels back. The
+  panels have no arrow-key navigation, which Windows' flyouts have.
 - **Out of the way.** Hidden by default, like the taskbar's auto-hide: the pointer at the
   bottom under the dock, or the Windows key, brings it up. Always show the dock keeps it up and its space free:
   maximized windows end above it. A
@@ -27,9 +30,9 @@ each screen. It does what the taskbar does, faster, and nothing else.
   over full-screen windows on, only games (and presentations) put it away: over a full-screen
   video or app it acts as anywhere else.
 - **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
-  a rim of light, a colour fringe, smooth corners). The launcher and panels
-  are the same live glass. Without the live picture the dock uses the wallpaper and the panels
-  the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
+  a rim of light, a colour fringe, smooth corners). The launcher, panels and menus
+  are the same glass. Without the live picture the dock and panels use the wallpaper and the
+  launcher the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
   a full-screen window.
 - **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
 - **Part of Windows from the first second.** With Start with Windows on, a Run key entry starts

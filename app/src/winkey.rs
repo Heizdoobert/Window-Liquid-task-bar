@@ -7,6 +7,8 @@
 //! - Win + a number, alone or with Shift, Ctrl, Alt or Ctrl+Shift, is for that dock button; Win+T
 //!   and Win+B move the keyboard to the dock. They never reach Windows, whose hidden taskbar
 //!   would act on them.
+//! - Win+A and Win+N are Windows' own quick settings and calendar. With `set_panels(true)` they
+//!   open Glassbar's panels instead.
 //! - Ctrl+Alt+Shift+R (the left Alt) gives Windows' taskbar back and quits, without the UI thread. It is a
 //!   registered hotkey as well, in case Windows dropped the hook.
 //! - Every other key passes through untouched, and none is ever recorded.
@@ -17,7 +19,7 @@
 //! there the Start menu opens, and `startwatch` puts the launcher in its place when it is on.
 
 use crate::keys::{Action, Keys, Mods};
-use crate::messages::{WM_DOCKFOCUS, WM_REARM, WM_WINKEY, WM_WINNUM};
+use crate::messages::{WM_DOCKFOCUS, WM_PANELS, WM_REARM, WM_WINKEY, WM_WINNUM};
 use crate::platform::GLASSBAR_MARK;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -39,6 +41,7 @@ const MASK_KEY: u16 = 0xE8;
 static TARGET: AtomicIsize = AtomicIsize::new(0);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static OWN_LAUNCHER: AtomicBool = AtomicBool::new(false);
+static PANELS: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// The hook runs on one thread only.
@@ -53,6 +56,11 @@ pub fn set_own_launcher(on: bool) {
 
 pub fn own_launcher() -> bool {
     OWN_LAUNCHER.load(Ordering::SeqCst)
+}
+
+/// Whether Win+A and Win+N open Glassbar's panels rather than Windows'. Off until set.
+pub fn set_panels(on: bool) {
+    PANELS.store(on, Ordering::SeqCst);
 }
 
 fn post(msg: u32, w: usize) {
@@ -80,7 +88,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
             let mods = || Mods { shift: held(VK_SHIFT), ctrl: held(VK_CONTROL), alt: held(VK_MENU), right_alt: held(VK_RMENU), win: held(VK_LWIN) || held(VK_RWIN) };
             let mut keys = KEYS.get();
-            let action = keys.decide(k.vkCode as u16, down, k.time, own_launcher(), mods);
+            let action = keys.decide(k.vkCode as u16, down, k.time, own_launcher(), PANELS.load(Ordering::SeqCst), mods);
             KEYS.set(keys);
             match action {
                 Action::Pass => {}
@@ -96,6 +104,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         Action::Number(n, what) => post(WM_WINNUM, what.encode(n)),
                         Action::FocusButtons { back } => post(WM_DOCKFOCUS, if back { FOCUS_BUTTONS_BACK } else { FOCUS_BUTTONS }),
                         Action::FocusTray => post(WM_DOCKFOCUS, FOCUS_TRAY),
+                        Action::Panel { calendar } => post(WM_PANELS, usize::from(calendar)),
                         Action::Panic => crate::taskbar::panic_restore(TARGET.load(Ordering::SeqCst)),
                         Action::Pass | Action::Mask { .. } | Action::Drop => {}
                     }

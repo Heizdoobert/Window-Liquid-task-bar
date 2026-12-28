@@ -6,7 +6,9 @@ A release passes all of these:
 2. `cargo test`: all pass.
 3. `qa\qa.ps1`: exit 0. It runs Glassbar in QA mode against made-up program windows and checks
    start-up (S), the dock (D), previews (P), menus and pins (M), the tray (T), the system
-   buttons (B), the Sofa button (D11), the control center, calendar
+   buttons (B), the Sofa button (D11), Win+A and Win+N by their message, the pop-up's window and
+   the margin around its panel (C25–C28, M7), the panels switched off (C29), the control center,
+   calendar
    and now playing (C4–C12), the sound page with outputs, the volume and each app's volume (C13–C17, C24), Win
    putting a panel and the dock away (C18), the power panel (C19–C20), the controller (G1–G5),
    the network page with wired adapters and Wi-Fi networks (N1–N4), the control center's
@@ -17,19 +19,88 @@ A release passes all of these:
    keyboard focus between windows; Windows allows that only while the desktop is in use, so
    on a locked, sleeping or unattended PC they are skipped. Run it from a window at the desk
    to cover them.
-4. `qa\desktop.ps1` on the installed build, at the desk (K1–K17): Windows' taskbar hidden
+4. `qa\desktop.ps1` on the installed build, at the desk (K1–K20): Windows' taskbar hidden
    while Glassbar runs, maximized windows use the whole screen with auto-hide (or stop above
    the dock without it), tray icons come to Glassbar,
    Win opens the launcher with the keyboard, Esc closes it, Win+E still opens File Explorer,
    the launcher replaces Windows' Start menu when that opens anyway, a second
-   start at sign-in, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
+   start at sign-in, Win+A and Win+N open Glassbar's panels (Windows' own with
+   `glass_panels = false`), the taskbar stays hidden after a display change message, Glassbar coming back after a crash, the guard gives the taskbar back after a kill, quitting gives it back, and Glassbar runs
    again at the end.
 
 `qa\desktop.ps1` reads `%APPDATA%\liquid-taskbar\config.toml` and checks the Run key for start with
-Windows (K13, K14), not a sign-in task. Both scripts were updated but have only been parsed, never
-run (see HANDOVER.md), so run `qa\desktop.ps1` before trusting it.
+Windows (K13, K14), not a sign-in task. `qa\qa.ps1` last ran on Windows before the liquid panels
+(see HANDOVER.md); `qa\desktop.ps1` has never run. The scripts as they are now have not run, so
+read the first results with that in mind.
+
+## Scripts
+
+Run each with `powershell -NoProfile -ExecutionPolicy Bypass -File qa\<name>.ps1`. The order to run
+them in, and the commands for the "before" build, are in HANDOVER.md, section 8.
+
+| Script | Options | Exit code |
+| --- | --- | --- |
+| `qa.ps1` | `-Exe`, `-Out`, `-NoBuild` | 0 all pass; 1 a check or the build failed; 2 not started, because the exe under test or another QA run is open (nothing touched) |
+| `desktop.ps1` | `-Exe` (default: the installed app), `-Out` | 0 all pass; 1 a failure, or it stopped before touching anything: not installed, nothing in front, or the Glassbar running is not `-Exe` |
+| `media.ps1` | `-NoBuild` (passed on to `qa.ps1`) | 1 if `qa.ps1` did not start. Overwrites `docs\screenshots\*.jpg` |
+| `smooth.ps1` | `-After <exe>` with optional `-Before <exe>`, or `-Log <path>`; `-Hz <n>` | 0 every limit that could be judged passes; 1 a limit or the run failed; 2 neither `-After` nor `-Log` |
+| `mini-memory.ps1` | `-Exe`, `-Rounds` (1-20, default 3), `-Settle` (30-3600 s, default 60; above 110 needs `-ProcessId`), `-Baseline`, `-ProcessId <n>` | 0 all pass; 1 otherwise. Writes `shots\mini-memory.txt` |
+
+`qa.ps1` stops only what it started. `desktop.ps1` does act on the running dock: it presses real
+keys, crashes, kills and quits it, and starts it again whatever fails; it closes only the Explorer
+window it opened.
+
+`smooth.ps1` reads the `perf` lines of the log. With `-After` it starts each exe with
+`--qa --no-scan` (about 45 s each, an estimate) and also reports private memory, idle CPU and
+threads (F1, F2, F3 no higher than before). With `-Log` it summarises a `--log` session
+(`%TEMP%\glassbar.log`), which covers what a QA run does not: the dock's slide, real sound calls,
+radios and live glass. Its output holds numbers and fixed names only; the raw log does not and must
+not be shared. Limits at 60 Hz: first open 50 ms; open again or another page, median 16 ms and
+maximum 33 ms; longest stall after 2 s 50 ms; no panel wallpaper read on the UI thread; no
+wallpaper read per auto-hide toggle (`-After` only); slide and drag intervals, median within 15 %
+of the refresh period, p95 at most 1.5 periods, maximum 50 ms.
+
+`mini-memory.ps1` needs 64-bit PowerShell and Windows 10 or 11 22H2 with the September 2023 update.
+It starts `liquid-mini --qa`, hides, shows and minimizes it, and checks: M1 hidden gives `memory
+low`, shown `memory normal`; M2 the same minimized; M3 the clip plays on; M4 one `memory` line per
+change; M5 `--quit` ends the app and its WebView2 processes. `-Baseline` (and a log with `memory
+level not set`) skips M1, M2 and M4. The memory numbers are reported, not judged. With
+`-ProcessId` it only reads a running copy.
+
+CI's Windows job has one step for these scripts, "Check the QA scripts": Windows PowerShell 5.1
+parses every `qa\*.ps1` and compiles the C# given to `Add-Type` as a single-quoted here-string. No
+script is run. The step has not run yet.
 
 ## Results
+
+### Smooth panels and mini player memory: not run
+
+Nothing was run on Windows: no `smooth.ps1` before/after table, no `mini-memory.ps1` numbers, and
+`qa.ps1`, `desktop.ps1` and `media.ps1` have not run since they changed.
+
+### Liquid panels: not run
+
+Added for the panels and not yet run on Windows. The scripts were not parsed either (there was
+no PowerShell where they were written).
+
+| Check | What it looks at | Result |
+| --- | --- | --- |
+| C25 | Win+A's message opens the control center, again closes it | not run |
+| C26 | Win+N's message opens the calendar, again closes it | not run |
+| C27 | The panel stays on its screen; its window adds at most 20 DIP a side and stops at the dock | not run |
+| C28 | A click in the margin presses nothing | not run |
+| C29 | With `glass_panels = false` the clock presses Windows' keys and the messages do nothing | not run |
+| M7 | First and last preview card and menu row take their click | not run |
+| K18 | Win+A opens Glassbar's panel (Windows' own with the panels off) | not run |
+| K19 | The same for Win+N | not run |
+| K20 | The taskbar stays hidden after a display change message | not run |
+
+`qa\qa.ps1` also saves a label's picture (`shots\label.png`) beside the panels, menu and
+previews. For pictures of the glass over a known backdrop, set `GLASSBAR_WALLPAPER` to a PNG
+first; not run either.
+
+C25 and C26 do not press keys (a QA run has no hook): K18 and K19 do. K20 posts the message
+only, so a real change of screens, scale or resolution is still checked by hand.
 
 The results below are from the original Glassbar, not from liquid-taskbar.
 

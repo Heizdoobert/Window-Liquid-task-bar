@@ -5,14 +5,18 @@ use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
-use std::sync::{Mutex, OnceLock};
-use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
+use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, perf, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
 use crate::messages::*;
+use crate::draw::Rect;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
+use liquid_look::style::Style;
 use windows::Win32::Foundation::*;
+use windows::Win32::Graphics::Dwm::DwmFlush;
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -34,6 +38,7 @@ const T_TRIM: usize = 6;
 const T_RAISE: usize = 7;
 const T_ANIM: usize = 8;
 const T_PANEL: usize = 9;
+/// A slide has run for `SLIDE_LIMIT_MS`: it ends where it was going (`finish_slide`).
 const T_SLIDE: usize = 10;
 /// Once: draws again what could not be drawn.
 const T_REDRAW: usize = 11;
@@ -45,6 +50,8 @@ const T_HARDWARE: usize = 14;
 const T_BEHIND: usize = 15;
 /// Once: tries again to take the taskband.
 const T_BAND: usize = 16;
+/// Hides the pop-up once its closing motion is over.
+const T_POPUP_GONE: usize = 17;
 
 /// Tries after the first to take the taskband.
 const BAND_RETRIES: u32 = 6;
@@ -58,10 +65,21 @@ static START: OnceLock<std::time::Instant> = OnceLock::new();
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 /// For the end of the session: writes the settings, whatever the app is doing.
 static SAVER: OnceLock<std::sync::Arc<store::Saver>> = OnceLock::new();
+/// The panel wallpaper asked of the `wallpaper` thread. Locked only to hand things over, never
+/// while reading, and nothing waits for the thread: quitting leaves it behind.
+static READS: Mutex<Reads<Read, liquid::Backdrop>> = Mutex::new(Reads::new());
+/// The `frames` thread of the docks' slide.
+static FRAMES: SlideRun = SlideRun::new();
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
     static DRAW_PENDING: Cell<bool> = const { Cell::new(false) };
+    /// The pop-up's glass picture was made while waiting for live glass (`make_popup_glass`).
+    static GLASS_WAITING: Cell<bool> = const { Cell::new(false) };
+    /// The docks, screens, wallpaper or look changed: panel wallpaper may be wanted (`read_ahead`).
+    static READ_AHEAD: Cell<bool> = const { Cell::new(false) };
+    /// The edge the docks were last made at.
+    static DOCK_EDGE: Cell<Option<layout::Edge>> = const { Cell::new(None) };
     /// Something could not be drawn (`draw_failed` sees to it).
     static DRAW_FAILED: Cell<bool> = const { Cell::new(false) };
     /// When the graphics were last made again (ms).
@@ -85,6 +103,14 @@ thread_local! {
     static STATUS_ON: Cell<bool> = const { Cell::new(false) };
     /// The hook on Explorer showing its taskbar (`watch_taskbar`).
     static SHOW_HOOK: Cell<isize> = const { Cell::new(0) };
+    /// When the message being handled came to the app (ms; kept only when `perf::on`).
+    static MSG_AT: Cell<f64> = const { Cell::new(0.0) };
+    /// A panel asked for and not yet handed to Windows: since when, and whether as another page.
+    static OPENING: Cell<Option<(f64, bool)>> = const { Cell::new(None) };
+    /// The kinds of panel opened since start: the next of each is "again".
+    static OPENED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static SLIDE_FRAMES: RefCell<perf::Frames> = RefCell::default();
+    static DRAG_FRAMES: RefCell<perf::Frames> = RefCell::default();
     /// Steps taken to put the launcher in Start's place (`T_START`).
     static START_STEP: Cell<u32> = const { Cell::new(0) };
     static START_WATCH: RefCell<Option<startwatch::Watch>> = const { RefCell::new(None) };
@@ -107,6 +133,90 @@ pub fn log(line: &str) {
         && let Some(f) = g.as_mut()
     {
         let _ = writeln!(f, "{:>9.0} {line}", now());
+    }
+}
+
+// ---------- Timing lines (`perf`) ----------
+
+/// Runs `f`, and logs how long it took from `perf::PART_MS` on.
+pub fn part<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    if !perf::on() {
+        return f();
+    }
+    let t = now();
+    let r = f();
+    let ms = now() - t;
+    if ms >= perf::PART_MS {
+        log(&format!("perf part {name} {ms:.1}"));
+    }
+    r
+}
+
+/// A click or hotkey is being handled: a panel it opens is timed from the start of its message.
+pub fn perf_opening() {
+    if perf::on() {
+        OPENING.set(Some((MSG_AT.get(), false)));
+    }
+}
+
+/// That panel is another page of the open one.
+pub fn perf_paging() {
+    OPENING.set(OPENING.get().map(|(at, _)| (at, true)));
+}
+
+/// The panel's frame and window are with Windows.
+pub fn perf_opened(app: &App) {
+    let Some((at, page)) = OPENING.get() else { return };
+    let Some(kind) = app.popup.kind.as_ref().and_then(PopupKind::perf_name) else { return };
+    OPENING.set(None);
+    let first = OPENED.with_borrow_mut(|seen| {
+        let new = !seen.contains(&kind);
+        if new {
+            seen.push(kind);
+        }
+        new
+    });
+    let how = if page { "page" } else if first { "first" } else { "again" };
+    log(&format!("perf open {kind} {:.1} {how}", now() - at));
+}
+
+/// The pop-up's window was just hidden.
+pub fn perf_closed(kind: &PopupKind) {
+    if perf::on()
+        && let Some(name) = kind.perf_name()
+    {
+        log(&format!("perf close {name} {:.1}", now() - MSG_AT.get()));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Motion {
+    Slide,
+    Drag,
+}
+
+impl Motion {
+    fn frames(self) -> (&'static std::thread::LocalKey<RefCell<perf::Frames>>, &'static str) {
+        match self {
+            Motion::Slide => (&SLIDE_FRAMES, "slide"),
+            Motion::Drag => (&DRAG_FRAMES, "drag"),
+        }
+    }
+}
+
+/// A frame of a motion that we make.
+pub fn perf_frame(m: Motion) {
+    if perf::on() {
+        m.frames().0.with_borrow_mut(|f| f.frame(now()));
+    }
+}
+
+pub fn perf_motion_end(m: Motion) {
+    if perf::on() {
+        let (frames, name) = m.frames();
+        if let Some(line) = frames.with_borrow_mut(perf::Frames::finish) {
+            log(&format!("perf motion {name} {line}"));
+        }
     }
 }
 
@@ -142,14 +252,61 @@ pub fn autohide_soon(main: HWND) {
     set_timer(main, T_AUTOHIDE, 250);
 }
 
-/// Auto-hide: steps the docks' slide up or down.
-pub fn start_slide_timer(main: HWND) {
-    set_timer(main, T_SLIDE, 10);
+/// Auto-hide: a dock moves. The `frames` thread posts `WM_FRAME` once a frame until
+/// `stop_slide`; `T_SLIDE` ends a slide that takes too long. False when there is no thread:
+/// the caller puts the dock at its end.
+pub fn start_slide(main: HWND) -> bool {
+    if let Some(n) = FRAMES.start() {
+        let main = main.0 as isize;
+        if let Err(e) = std::thread::Builder::new().name("frames".into()).spawn(move || frames(main, n)) {
+            log(&format!("frames thread: {e}"));
+            FRAMES.stop();
+            return false;
+        }
+    }
+    set_timer(main, T_SLIDE, SLIDE_LIMIT_MS);
+    true
+}
+
+/// The docks are still (or gone): the `frames` thread ends, nobody waits for it.
+pub fn stop_slide(main: HWND) {
+    FRAMES.stop();
+    kill_timer(main, T_SLIDE);
+    perf_motion_end(Motion::Slide);
+}
+
+/// The `frames` thread number `n`: waits for the compositor's next frame, then asks the UI thread
+/// for a step unless it still has the last one.
+fn frames(main: isize, n: u64) {
+    let mut pace = Pace::default();
+    loop {
+        let t = now();
+        // SAFETY: waits for the compositor; no arguments.
+        let ok = unsafe { DwmFlush() }.is_ok();
+        if let Some(ms) = pace.after(ok, now() - t) {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        let Some(post_one) = FRAMES.due(n) else { break };
+        // SAFETY: posting to a window; a closed one just refuses.
+        if post_one && unsafe { PostMessageW(Some(HWND(main as *mut _)), WM_FRAME, WPARAM(0), LPARAM(0)) }.is_err() {
+            FRAMES.none_waiting();
+        }
+    }
 }
 
 /// While a panel is open: watches for a click anywhere else, which closes it.
 pub fn start_panel_timer(main: HWND) {
     set_timer(main, T_PANEL, 40);
+}
+
+/// False when there is no timer: the caller hides the pop-up itself.
+pub fn start_popup_gone_timer(main: HWND, ms: u32) -> bool {
+    // SAFETY: a timer on our own window.
+    unsafe { SetTimer(Some(main), T_POPUP_GONE, ms, None) != 0 }
+}
+
+pub fn stop_popup_gone_timer(main: HWND) {
+    kill_timer(main, T_POPUP_GONE);
 }
 
 pub fn start_leave_timer(main: HWND) {
@@ -222,6 +379,7 @@ fn config_changed(app: &mut App) {
     // Read again too: with `windows_on`, a window's screen matters from now on.
     app.windows_changed();
     winkey::set_own_launcher(app.store.config().own_launcher);
+    winkey::set_panels(app.store.config().glass_panels);
     // `windows_on` alone makes no new docks.
     watch_moves(app);
     status::set_clock_format(&app.store.config().clock_format);
@@ -237,6 +395,37 @@ fn config_changed(app: &mut App) {
     app.dirty_bars();
     app.launcher.dirty = true;
     app.popup.dirty = true;
+}
+
+/// Win+A (the control center) or Win+N (the calendar): as a click on the first dock's button, so
+/// the same key again closes the panel.
+fn open_panels(app: &mut App, calendar: bool) {
+    if !app.store.flag("glassPanels") || app.bars.is_empty() {
+        return;
+    }
+    if app.launcher.open {
+        app.close_launcher();
+    }
+    perf_opening();
+    // An auto-hide dock may never have been drawn: the panel is placed by its button.
+    view::layout_bar(app, 0);
+    let spot = if calendar { Spot::Clock } else { Spot::Control };
+    app.click(0, spot, tray::Press::Left, false, false, false);
+    if app.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
+        // The dock comes with its panel, and with auto-hide goes away after it.
+        let bar = app.popup.bar;
+        app.bars[bar].out |= app.hides();
+        app.place_bar(bar);
+    }
+}
+
+/// Asks once whether to use the panels, on a thread of its own: the docks go on meanwhile. No
+/// answer (the app quits first) asks again next time.
+fn ask_for_panels(main: isize) {
+    std::thread::spawn(move || {
+        let yes = message_box("Glassbar", "Glassbar can now open its own network, sound, quick settings and calendar panels in place of Windows'. Use them? You can change this with glass_panels in config.toml.", true);
+        post(main, WM_PANELS_ANSWER, usize::from(yes));
+    });
 }
 
 fn request_draw(app: &App) {
@@ -287,6 +476,8 @@ fn recover(app: &mut App) {
         return set_timer(app.main, T_REDRAW, 1000);
     }
     RECOVERED_AT.set(now());
+    // A pop-up would lose its picture.
+    app.hide_popup_now();
     // A window takes only one composition target: the old ones go first.
     for b in &mut app.bars {
         b.surface = None;
@@ -360,21 +551,26 @@ fn restyle(app: &mut App) {
         return;
     }
     log(&format!("glass: {:?}", liquid::style().mode));
+    // A fading pop-up shows the old look.
+    app.finish_close();
     for b in &mut app.bars {
         b.behind = None;
         b.behind_tried = -1e9;
         b.behind_failures = 0;
         b.backdrop = None;
+        b.popup_backdrop = None;
         b.glass_at = (0, 0, 0, 0);
         b.maps_for = None;
     }
-    for key in ["bend:launcher", "light:launcher", "bend:popup", "light:popup"] {
+    reads().clear();
+    READ_AHEAD.set(true);
+    for key in ["bend:launcher", "light:launcher", "bend:popup", "light:popup", view::POPUP_GLASS] {
         app.gfx.drop_raw(key);
     }
     show_in_captures(app);
     app.gfx.release_glass();
     view::glass(app.launcher.hwnd, false);
-    view::glass(app.popup.hwnd, false);
+    glass::plain(app.popup.hwnd);
     dirty_all(app);
 }
 
@@ -404,10 +600,15 @@ fn session_changed(app: &mut App, event: usize) {
         }
         show_in_captures(app);
         if away {
+            app.hide_popup_now();
+            app.finish_slide();
             app.gfx.release_glass();
         } else {
             CAPTURE_LOST.set(false);
             dirty_all(app);
+            if !app.qa {
+                hide_taskbar_later(app.main.0 as isize);
+            }
         }
     }
     // A remote session has another glass.
@@ -415,7 +616,6 @@ fn session_changed(app: &mut App, event: usize) {
 }
 
 fn draw_all(app: &mut App) {
-    let t = now();
     poll_behind(app);
     app.animating = false;
     for i in 0..app.bars.len() {
@@ -442,7 +642,7 @@ fn draw_all(app: &mut App) {
             app.bars[i].surface = drawn(app.gfx.surface(app.bars[i].hwnd, w, h));
         }
         let Some(mut s) = app.bars[i].surface.take() else { continue };
-        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
+        if drawn(app.gfx.begin(&mut s, w, h)).is_some() {
             view::draw_bar(app, i);
             drawn(app.gfx.end(&mut s));
         }
@@ -453,15 +653,18 @@ fn draw_all(app: &mut App) {
             log(&format!("first frame {:.0} ms", now()));
         }
     }
+    read_ahead(app);
     if app.launcher.open && app.launcher.dirty {
         draw_launcher_now(app);
     }
     if app.popup.kind.is_some() && app.popup.dirty {
         draw_popup_now(app);
+        // A page that kept its size: its window is there already.
+        perf_opened(app);
     }
     // Not for hidden docks: one that comes up is drawn again, which starts this again.
     if app.animating && app.bars.iter().any(|b| b.shown > 0.0) {
-        set_timer(app.main, T_ANIM, 15);
+        set_timer(app.main, T_ANIM, 33);
     }
 }
 
@@ -487,7 +690,6 @@ pub fn draw_launcher_now(app: &mut App) {
     if !app.launcher.open {
         return;
     }
-    let t = now();
     app.launcher.dirty = false;
     let l = &app.launcher;
     glass_behind(app, l.x + l.w / 2, l.y + l.h / 2);
@@ -496,7 +698,7 @@ pub fn draw_launcher_now(app: &mut App) {
         app.launcher.surface = drawn(app.gfx.surface(app.launcher.hwnd, w, h));
     }
     if let Some(mut s) = app.launcher.surface.take() {
-        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
+        if drawn(app.gfx.begin(&mut s, w, h)).is_some() {
             view::draw_launcher(app);
             drawn(app.gfx.end(&mut s));
         }
@@ -510,18 +712,21 @@ pub fn draw_popup_now(app: &mut App) {
     if app.popup.kind.is_none() {
         return;
     }
-    let t = now();
     app.popup.dirty = false;
     let p = &app.popup;
     glass_behind(app, p.x + p.w / 2, p.y + p.h / 2);
-    let (w, h) = (app.popup.w as u32, app.popup.h as u32);
+    make_popup_glass(app);
+    let (w, h) = (app.popup.win.2 as u32, app.popup.win.3 as u32);
     if app.popup.surface.is_none() {
         app.popup.surface = drawn(app.gfx.surface(app.popup.hwnd, w, h));
     }
     if let Some(mut s) = app.popup.surface.take() {
-        if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
+        if drawn(app.gfx.begin(&mut s, w, h)).is_some() {
             view::draw_popup(app);
             drawn(app.gfx.end(&mut s));
+            if app.popup.slide.is_some() {
+                perf_frame(Motion::Drag);
+            }
         }
         app.popup.surface = Some(s);
     }
@@ -593,9 +798,15 @@ fn open_behind(app: &mut App, i: usize) {
     if let Some(x) = b.behind.as_mut()
         && x.band != band
     {
-        if app.gfx.behind_reband(x, band) {
-            app.gfx.behind_seed(x);
-        } else {
+        let gfx = &app.gfx;
+        let moved = part("reband", || {
+            let moved = gfx.behind_reband(x, band);
+            if moved {
+                gfx.behind_seed(x);
+            }
+            moved
+        });
+        if !moved {
             b.behind = None;
             b.behind_tried = -1e9;
         }
@@ -616,6 +827,7 @@ fn open_behind(app: &mut App, i: usize) {
     app.bars[i].behind = app.gfx.behind_open(area, band);
     if app.bars[i].behind.is_some() {
         log("live glass on");
+        app.popup.dirty |= app.popup.kind.is_some();
         let b = &mut app.bars[i];
         if let Some(x) = b.behind.as_mut() {
             let _ = app.gfx.behind_poll(x);
@@ -626,6 +838,8 @@ fn open_behind(app: &mut App, i: usize) {
     } else {
         log("live glass unavailable: using the wallpaper");
         show_in_captures(app);
+        // A pop-up waiting for it takes the wallpaper.
+        app.popup.dirty |= app.popup.kind.is_some();
         let b = &mut app.bars[i];
         b.behind_failures = b.behind_failures.saturating_add(1);
         retry_behind_later(app);
@@ -688,6 +902,7 @@ fn poll_behind(app: &mut App) {
                 b.behind_tried = now();
                 // The draw this asks for sets the timer for the next try (`open_behind`).
                 b.dirty = true;
+                app.popup.dirty |= app.popup.kind.is_some();
                 lost = true;
             }
         }
@@ -724,16 +939,28 @@ fn make_liquid(app: &mut App, i: usize) {
 /// (or the wallpaper changed: its backdrop was dropped).
 fn make_wallpaper_glass(app: &mut App, i: usize) {
     let shape = view::dock_shape(app, i);
-    let inset = view::edge(app).inset(app.bars[i].room as f32) as i32;
+    let edge = view::edge(app);
+    let inset = edge.inset(app.bars[i].room as f32) as i32;
     let b = &mut app.bars[i];
     let at = (b.x, b.y, b.w, b.h);
     let key = format!("liquid:{i}");
     if b.backdrop.is_none() {
-        // The band from a little above the dock (the edges bend what lies just beyond them).
+        // The band a little past the dock (the edges bend what lies just beyond them), and on its
+        // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
+        // nothing more.
         let t = now();
-        let reach = (40.0 * b.screen.scale) as i32;
-        b.backdrop = Some(liquid::backdrop(&b.screen, b.y - reach, b.y + b.h + reach));
-        log(&format!("wallpaper read in {:.0} ms", now() - t));
+        let s = b.screen.scale;
+        let inner = (layout::DOCK_REACH * s).ceil() as i32;
+        let outer = (40.0 * s) as i32;
+        let (above, below) = match edge {
+            layout::Edge::Bottom => (inner, outer),
+            layout::Edge::Top => (outer, inner),
+        };
+        let a = b.screen.area;
+        b.backdrop = Some(liquid::backdrop(&b.screen, RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below }, &liquid::style()));
+        if perf::on() {
+            log(&format!("wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+        }
         b.glass_at = (0, 0, 0, 0);
     } else if b.glass_at == at && app.gfx.has_raw(&key) {
         return;
@@ -741,7 +968,7 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     let b = &mut app.bars[i];
     let Some(bd) = &b.backdrop else { return };
     // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
-    let margin = (12.0 * b.screen.scale) as i32;
+    let margin = (36.0 * b.screen.scale) as i32;
     // (Clamped to the screen, which is as far as a band can reach.)
     let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
     if a < bd.y || z > bd.y + bd.h as i32 {
@@ -752,9 +979,183 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     let s = b.screen.scale;
     // The whole window: the shadow falls into the room beside the dock.
     let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
-    let px = liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s);
+    let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
+}
+
+/// The pop-up's glass picture for when there is no live one: from the wallpaper, or opaque (tint
+/// alone while the wallpaper is being read). Made again only when its shape or place changes, or
+/// the picture was dropped (a new look or wallpaper, a read that arrived, new graphics): moving the
+/// pointer over a row composes nothing.
+fn make_popup_glass(app: &mut App) {
+    use liquid_look::mode::GlassMode;
+    let (win, s) = (app.popup.win, app.popup.scale);
+    if view::live_band(app, win).is_some() {
+        return app.gfx.drop_raw(view::POPUP_GLASS);
+    }
+    let Some(shape) = view::popup_shape(app) else { return };
+    let (x, y, w, h) = win;
+    let (w, h) = (w.max(1), h.max(1));
+    let mode = liquid::style().mode;
+    let i = view::bar_at(app, x + w / 2, y + h / 2);
+    // Live glass with no picture yet: tint only until it comes, and no wallpaper read for it.
+    let waiting = mode == GlassMode::Live && i.is_some_and(|i| layout::waits_for_glass(app.bars[i].behind.is_some(), app.bars[i].behind_failures, app.bars[i].shown > 0.0 || app.bar_wanted(i)));
+    // (`waiting` is part of the key, kept beside `glass_for`: hovering composes nothing.)
+    let key = (shape, win, s);
+    if app.popup.glass_for == Some(key) && GLASS_WAITING.get() == waiting && app.gfx.has_raw(view::POPUP_GLASS) {
+        return;
+    }
+    let unread = liquid::Backdrop::unread(x, y, w as usize, h as usize);
+    let backdrop = match i {
+        Some(i) if !waiting && mode != GlassMode::Solid => popup_wallpaper(&app.bars[i], Rect::new(x as f32, y as f32, w as f32, h as f32), s),
+        _ => None,
+    };
+    let px = part("compose", || liquid::picture(backdrop.unwrap_or(&unread), x, y, w as usize, h as usize, &shape, s));
+    app.gfx.put_raw(view::POPUP_GLASS, w as u32, h as u32, &px);
+    app.popup.glass_for = Some(key);
+    GLASS_WAITING.set(waiting);
+}
+
+/// The wallpaper behind a pop-up's window: the dock's own band where that reaches, else the
+/// screen's pop-up part. None while neither holds it: the `wallpaper` thread is asked for it.
+fn popup_wallpaper(b: &Bar, win: Rect, s: f32) -> Option<&liquid::Backdrop> {
+    let screen = view::area(&b.screen.area);
+    let need = layout::popup_need(win, screen, s);
+    let rect = |d: &liquid::Backdrop| Rect::new(d.x as f32, d.y as f32, d.w as f32, d.h as f32);
+    let held = [&b.backdrop, &b.popup_backdrop].into_iter().flatten().find(|d| layout::holds(rect(d), need));
+    if held.is_none() {
+        // What is already on its way counts as old: it is not asked for twice.
+        let old = reads().asked(screen_key(&b.screen)).map(|r| view::area(&r.band)).or_else(|| b.popup_backdrop.as_ref().map(rect));
+        if let Some(r) = layout::popup_region(old, need, layout::popup_read(win, screen, s), s) {
+            ask_wallpaper(b.screen, r);
+        }
+    }
+    held
+}
+
+// ---------- The panel wallpaper, read on a thread of its own ----------
+
+/// What the `wallpaper` thread reads for one screen.
+#[derive(Clone)]
+struct Read {
+    screen: glass::Screen,
+    band: RECT,
+    style: Style,
+}
+
+fn reads() -> MutexGuard<'static, Reads<Read, liquid::Backdrop>> {
+    READS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn screen_key(s: &glass::Screen) -> ScreenKey {
+    let a = s.area;
+    (s.handle, [a.left, a.top, a.right, a.bottom], s.scale.to_bits())
+}
+
+/// Has `r` of `screen` read for the look in force, starting the thread if none runs.
+fn ask_wallpaper(screen: glass::Screen, r: Rect) {
+    let band = RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 };
+    let job = Read { screen, band, style: (*liquid::style()).clone() };
+    if !reads().ask(screen_key(&screen), job) {
+        return;
+    }
+    let main = MAIN.load(Ordering::SeqCst);
+    if let Err(e) = std::thread::Builder::new().name("wallpaper".into()).spawn(move || read_wallpapers(main)) {
+        log(&format!("no wallpaper thread: {e}"));
+        let mut reads = reads();
+        reads.clear();
+        reads.idle();
+    }
+}
+
+/// The `wallpaper` thread: reads what is asked, and ends when nothing is left.
+// ponytail: a shell that never answers keeps this thread, and panels keep the tint alone; a time
+// limit if that is ever seen.
+fn read_wallpapers(main: isize) {
+    // SAFETY: COM for this thread, given back below; what `backdrop` makes of it is gone by then.
+    let com = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    loop {
+        let Some((key, n, job)) = reads().take() else { break };
+        let t = now();
+        // (Release builds abort on a panic; the guard then sees to the taskbar.)
+        let read = com.is_ok().then(|| std::panic::catch_unwind(|| liquid::backdrop(&job.screen, job.band, &job.style)).ok()).flatten();
+        if perf::on() {
+            log(&format!("panel wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+        }
+        if !reads().answer(key, n, read) {
+            continue;
+        }
+        // SAFETY: posts a number to our main window; no pointer goes with it.
+        if unsafe { PostMessageW(Some(HWND(main as *mut _)), WM_WALLPAPER, WPARAM(0), LPARAM(0)) }.is_err() {
+            reads().give_up(key, n);
+        }
+    }
+    if com.is_ok() {
+        // SAFETY: pairs the CoInitializeEx above.
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// `WM_WALLPAPER`: gives each answer to the dock of its screen, if it is still there, and draws
+/// the pop-up's glass again. A failed read leaves the tint; it is asked again when next needed.
+fn wallpaper_arrived(app: &mut App) {
+    let answers = reads().collect();
+    for (key, read) in answers {
+        let Some(b) = app.bars.iter_mut().find(|b| screen_key(&b.screen) == key) else { continue };
+        let Some(read) = read else {
+            log("panel wallpaper not read");
+            // Not drawn now, which would only ask again at once: the next draw does.
+            app.popup.glass_for = None;
+            continue;
+        };
+        b.popup_backdrop = Some(read);
+        app.gfx.drop_raw(view::POPUP_GLASS);
+        app.popup.dirty = true;
+    }
+}
+
+/// Where the control center, calendar, network and sound panels of dock `i` would open (their
+/// windows, as `ui/popup.rs` places them).
+fn panel_windows(app: &mut App, i: usize) -> Vec<Rect> {
+    let edge = view::edge(app);
+    let panels = [(PopupKind::Control, Spot::Control), (PopupKind::Calendar { month: 0 }, Spot::Clock), (PopupKind::Network, Spot::Net), (PopupKind::Sound, Spot::Volume)];
+    let mut windows = Vec::new();
+    for (kind, spot) in panels {
+        if !app.bars[i].hits.iter().any(|h| h.0 == spot) {
+            continue;
+        }
+        let s = app.bars[i].screen.scale;
+        let (w, h) = view::popup_size(app, &kind, s);
+        let (w, h) = (w.ceil() as i32, h.ceil() as i32);
+        let (cx, top) = app.spot_screen(i, spot);
+        let b = &app.bars[i];
+        let screen = view::area(&b.screen.area);
+        let dock = Rect::new(b.x as f32, b.y as f32, b.w as f32, b.h as f32);
+        let (x, y) = edge.panel_at(dock, cx, Some(top), (w, h), (10.0 * s) as i32, screen);
+        windows.push(layout::popup_window(Rect::new(x as f32, y as f32, w as f32, h as f32), (size::ROOM * s).round(), screen, Some((edge, dock))));
+    }
+    windows
+}
+
+/// Once the docks are drawn: has the wallpaper for their panels read, so that the first panel
+/// finds it. Not for live or solid glass, which do not show it, nor for a screen that has some.
+fn read_ahead(app: &mut App) {
+    if app.bars.is_empty() || app.bars.iter().any(|b| b.w == 0) || !READ_AHEAD.replace(false) {
+        return;
+    }
+    let wallpaper = liquid::style().mode == liquid_look::mode::GlassMode::Wallpaper;
+    for i in 0..app.bars.len() {
+        let screen = app.bars[i].screen;
+        let asked = reads().asked(screen_key(&screen)).is_some();
+        if !reads_ahead(wallpaper, app.bars[i].popup_backdrop.is_some(), asked) {
+            continue;
+        }
+        let r = layout::panels_region(&panel_windows(app, i), view::area(&screen.area), screen.scale);
+        if r.w > 0.0 && r.h > 0.0 {
+            ask_wallpaper(screen, r);
+        }
+    }
 }
 
 // ---------- Windows ----------
@@ -809,6 +1210,10 @@ fn glass_ex(activate: bool) -> WINDOW_EX_STYLE {
 /// The docks: one per screen (or the main one only), with their app bar space and, for
 /// auto-hide, the strip along the screen's edge that brings them out.
 fn make_bars(app: &mut App) {
+    part("make_bars", || remake_bars(app));
+}
+
+fn remake_bars(app: &mut App) {
     // The dock with the keyboard goes: it can't tell while the app is busy here.
     if app.keys_from != 0 {
         app.keys_gone();
@@ -818,9 +1223,18 @@ fn make_bars(app: &mut App) {
     app.press = None;
     app.drag = None;
     if !app.popup.kind.as_ref().is_some_and(PopupKind::page) {
-        app.hide_popup();
+        app.hide_popup_now();
     }
+    // Their wallpaper goes on to the new docks of the same screens (an auto-hide toggle reads
+    // nothing), unless the docks change edges: the panels are then elsewhere.
+    let edge_now = view::edge(app);
+    let same_edge = DOCK_EDGE.replace(Some(edge_now)) == Some(edge_now);
+    let mut kept = Vec::new();
+    stop_slide(app.main);
     for b in app.bars.drain(..) {
+        if same_edge {
+            kept.push((screen_key(&b.screen), (b.backdrop, b.popup_backdrop)));
+        }
         if b.appbar {
             appbar(b.hwnd, None);
         }
@@ -855,7 +1269,8 @@ fn make_bars(app: &mut App) {
             Some(e)
         };
         let appbar_on = !app.qa && !auto;
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop: None, glass_at: (0, 0, 0, 0), shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
+        let (backdrop, popup_backdrop) = handed_on(&mut kept, screen_key(&screen)).unwrap_or_default();
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1);
         }
@@ -865,7 +1280,9 @@ fn make_bars(app: &mut App) {
     app.popup.dirty = true;
     // Each new dock's buttons, from the windows as they are now: they may be on other screens.
     app.read_windows();
-    // The old docks' live glass went with them.
+    READ_AHEAD.set(true);
+    // The old docks' live glass went with them, and the pop-up's picture of it may be of another.
+    app.gfx.drop_raw(view::POPUP_GLASS);
     show_in_captures(app);
     watch_moves(app);
     app.check_covered();
@@ -884,12 +1301,13 @@ fn rescale_bar(app: &mut App, i: usize) {
     }
     log(&format!("dock {i} scale {} -> {}", old.scale, screen.scale));
     // Sized for the old scale; they open again at the new one.
-    app.hide_popup();
+    app.hide_popup_now();
     app.close_launcher();
     let b = &mut app.bars[i];
     b.screen = screen;
     b.room = (size::ROOM * screen.scale) as i32;
     b.backdrop = None;
+    b.popup_backdrop = None;
     b.behind = None;
     b.behind_tried = -1e9;
     b.behind_failures = 0;
@@ -897,6 +1315,8 @@ fn rescale_bar(app: &mut App, i: usize) {
     // No size: the next draw lays the dock out and places it.
     (b.w, b.h) = (0, 0);
     b.dirty = true;
+    READ_AHEAD.set(true);
+    app.gfx.drop_raw(view::POPUP_GLASS);
     show_in_captures(app);
     let b = &app.bars[i];
     if b.appbar {
@@ -1057,8 +1477,24 @@ fn log_state(app: &mut App) {
 fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let shellhook = SHELLHOOK.get();
     let created = TASKBAR_CREATED.get();
+    let timed = perf::on();
+    let began = if timed { now() } else { 0.0 };
+    let mut who = None;
     let r = with_app(|app| {
-        let r = match role(app, hwnd)? {
+        let role = role(app, hwnd)?;
+        if timed {
+            // Set only here: a message that comes while the app is busy leaves it alone.
+            MSG_AT.set(began);
+            who = Some(role);
+            if perf::input(msg) {
+                // SAFETY: two plain reads of the thread's own times.
+                let waited = unsafe { perf::waited(GetTickCount(), GetMessageTime() as u32) };
+                if waited >= perf::LATE_MS {
+                    log(&format!("perf late {waited} msg {msg}"));
+                }
+            }
+        }
+        let r = match role {
             Role::Main => main_message(app, msg, w, l, shellhook, created),
             Role::Bar(i) => bar_message(app, i, hwnd, msg, w, l),
             Role::Launcher => launcher_message(app, msg, w, l),
@@ -1098,10 +1534,29 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         if let Some(why) = app.store.take_problem() {
             show_problem(why);
         }
+        app.drop_covered_close();
         draw_failed(app);
         request_draw(app);
+        // A click that opened no panel times nothing.
+        if timed && app.popup.kind.as_ref().and_then(PopupKind::perf_name).is_none() {
+            OPENING.set(None);
+        }
         r
     });
+    if let Some(role) = who {
+        let ms = now() - began;
+        if ms >= perf::STALL_MS {
+            let role = match role {
+                Role::Main => "main",
+                Role::Bar(_) => "bar",
+                Role::Launcher => "launcher",
+                Role::Popup => "popup",
+                Role::Edge(_) => "edge",
+            };
+            let timer = if msg == WM_TIMER { w.0 } else { 0 };
+            log(&format!("perf stall {ms:.1} {role} msg {msg} timer {timer}"));
+        }
+    }
     // Done, and not inside another action: messages held meanwhile go out now.
     if r.is_some() {
         for (h, m, hw, hl) in HELD.with(|h| std::mem::take(&mut *h.borrow_mut())) {
@@ -1148,6 +1603,9 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 BAND_TRIES.set(0);
                 start_badges(app);
                 make_bars(app);
+            } else {
+                // Sent again by the same Explorer (the main screen's scale changed, say).
+                hide_taskbar_later(app.main.0 as isize);
             }
         }
         return Some(LRESULT(0));
@@ -1170,11 +1628,18 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         app.hover_popup(bar, spot);
                     }
                 }
+                T_POPUP_GONE => app.popup_gone(),
                 T_PANEL => {
                     app.sound_tick();
                     if !app.popup.kind.as_ref().is_some_and(PopupKind::sticky) {
                         kill_timer(app.main, T_PANEL);
                         PANEL_DOWN.set(true);
+                        // A dock brought up over a full-screen program for its panel leaves it.
+                        for i in 0..app.bars.len() {
+                            if app.bars[i].covered {
+                                app.place_bar(i);
+                            }
+                        }
                     } else if !app.qa {
                         // A press anywhere but the panel (or the dock, whose own click handles
                         // it) closes the panel.
@@ -1215,14 +1680,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         if app.popup.kind.is_none() && app.bars.iter().all(|b| b.shown <= 0.0 || b.covered) {
                             app.gfx.release_glass();
                         }
-                        platform::trim_working_set();
+                        part("trim", platform::trim_working_set);
                     }
                 }
                 T_RAISE => tray::raise(),
                 T_SLIDE => {
-                    if !app.slide_step() {
-                        kill_timer(app.main, T_SLIDE);
-                    }
+                    log("slide ended by its timer");
+                    FRAMES.none_waiting();
+                    app.finish_slide();
                 }
                 T_EDGE => edge_poll(app),
                 T_START => {
@@ -1276,6 +1741,16 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             draw_all(app);
             Some(LRESULT(0))
         }
+        WM_FRAME => {
+            if FRAMES.taken() && !app.slide_step() {
+                stop_slide(app.main);
+            }
+            Some(LRESULT(0))
+        }
+        WM_WALLPAPER => {
+            wallpaper_arrived(app);
+            Some(LRESULT(0))
+        }
         WM_BEHIND => {
             poll_behind(app);
             Some(LRESULT(0))
@@ -1327,9 +1802,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_SCREENS => {
             make_bars(app);
+            // Explorer shows its taskbar on some of these changes without an event we see.
+            if !app.qa {
+                hide_taskbar_later(app.main.0 as isize);
+            }
             Some(LRESULT(0))
         }
         WM_DISPLAYCHANGE => {
+            app.hide_popup_now();
             post(app.main.0 as isize, WM_SCREENS, 0);
             CAPTURE_LOST.set(false);
             if app.gfx.hardware_back() {
@@ -1343,8 +1823,13 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             if w.0 == 0x14 {
                 for b in &mut app.bars {
                     b.backdrop = None;
+                    b.popup_backdrop = None;
                 }
+                reads().clear();
+                READ_AHEAD.set(true);
+                app.gfx.drop_raw(view::POPUP_GLASS);
                 app.dirty_bars();
+                app.popup.dirty = true;
             }
             // The screens' layout or scale changed (not just the work area, which our own app
             // bars change).
@@ -1420,11 +1905,26 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             qa_state(app, msg);
             Some(LRESULT(0))
         }
+        WM_PANELS => {
+            open_panels(app, w.0 == 1);
+            Some(LRESULT(0))
+        }
+        WM_PANELS_ANSWER => {
+            app.store.answer_panels(w.0 != 0);
+            app.store.flush();
+            winkey::set_panels(app.store.config().glass_panels);
+            app.dirty_bars();
+            Some(LRESULT(0))
+        }
         WM_DOCKFOCUS => {
             match w.0 {
                 winkey::FOCUS_TRAY => app.focus_tray(),
                 w => app.focus_apps(w == winkey::FOCUS_BUTTONS_BACK),
             }
+            Some(LRESULT(0))
+        }
+        WM_MIXER => {
+            app.take_mixer();
             Some(LRESULT(0))
         }
         WM_STATUS => {
@@ -1443,6 +1943,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             None
         }
         WM_POWERBROADCAST => {
+            // Going to sleep (PBT_APMSUSPEND): no dock is left half way.
+            if w.0 == 0x4 {
+                app.finish_slide();
+            }
             clock_tick(app);
             restyle(app);
             // Back from sleep (PBT_APMRESUMESUSPEND, PBT_APMRESUMEAUTOMATIC): screens may have
@@ -1778,7 +2282,25 @@ fn launcher_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRE
 }
 
 fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
-    let (x, y) = xy(l);
+    // A fading pop-up is closed: the pointer goes to our windows under it, and it does nothing.
+    if matches!(app.popup.state, ui::PopupWindow::Closing { .. }) {
+        if msg == WM_NCHITTEST {
+            return Some(LRESULT(HTTRANSPARENT as isize));
+        }
+        if (WM_MOUSEFIRST..=WM_MOUSELAST).contains(&msg) || msg == WM_UIA {
+            return Some(LRESULT(0));
+        }
+    }
+    if msg == WM_NCHITTEST {
+        // The margin for the shadow takes no clicks (screen coordinates here). Passed on to our
+        // own windows under it only; a click there on another program closes the panel instead.
+        let ((x, y), p) = (xy(l), &app.popup);
+        let outside = x < p.x || x >= p.x + p.w || y < p.y || y >= p.y + p.h;
+        return outside.then_some(LRESULT(HTTRANSPARENT as isize));
+    }
+    // Window coordinates to the panel's, which `hits` are in.
+    let ((x, y), (dx, dy)) = (xy(l), app.popup.inset());
+    let (x, y) = (x - dx, y - dy);
     let spot_at = |app: &App| app.popup.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
     // Where a slider's pointer is, as a fraction of the slider's track.
     let slide_to = |app: &mut App, n: u8| {
@@ -1811,7 +2333,8 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
-            if app.popup.slide.take().is_some() {
+            if app.end_slide() {
+                perf_motion_end(Motion::Drag);
                 // SAFETY: lets go of the capture taken on the press.
                 unsafe {
                     let _ = ReleaseCapture();
@@ -1821,6 +2344,14 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             }
             if let Some(s) = spot_at(app) {
                 app.popup_click(s, tray::Press::Left);
+            }
+            Some(LRESULT(0))
+        }
+        // The pointer was taken from a held slider: no button-up follows.
+        WM_CAPTURECHANGED => {
+            if app.end_slide() {
+                perf_motion_end(Motion::Drag);
+                app.popup.dirty = true;
             }
             Some(LRESULT(0))
         }
@@ -1939,7 +2470,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESUL
 
 /// Explorer applies the auto-hide change a moment after `taskbar::hide`, and a guard that is
 /// still giving the taskbar back (a restart) can show it too, before our event hook is in
-/// place: look again after 0.3, 1 and 3 s (`WM_TASKBAR_SHOWN` hides only what is visible).
+/// place: look again after 0.3, 1 and 3 s. Also after what may show it again unseen: changed
+/// screens or scale, and coming back to the session (`WM_TASKBAR_SHOWN` hides only what is visible).
 fn hide_taskbar_later(main: isize) {
     std::thread::spawn(move || {
         for ms in [300, 700, 2000] {
@@ -2191,7 +2723,8 @@ fn set_window_app_id(hwnd: HWND, id: &str) {
 }
 
 fn message_box(title: &str, text: &str, question: bool) -> bool {
-    let flags = if question { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+    // A question is asked in front: a box with no owner and no dock button can open behind other windows.
+    let flags = if question { MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST } else { MB_OK | MB_ICONINFORMATION };
     // SAFETY: a plain modal box.
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), flags) == IDYES }
 }
@@ -2315,6 +2848,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         let path = if qa { data.join("qa.log") } else { std::env::temp_dir().join("glassbar.log") };
         if let Ok(mut g) = LOG.lock() {
             *g = std::fs::File::create(path).ok();
+            if g.is_some() {
+                perf::enable();
+            }
         }
     }
     log(&format!("Glassbar {VERSION}{}", if qa { " (QA)" } else { "" }));
@@ -2350,18 +2886,23 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     // launcher can open), and Windows' taskbar, on screen until now. `taskbar::hide` starts the
     // guard before it hides anything: should the rest fail, that gives the taskbar back.
     let mut winkey_thread = None;
-    let mut hidden = false;
+    // Dropped by a `?` below: stopped and waited for before `main` gives the taskbar back.
+    let mut early_hide = None;
     if !qa {
         winkey_thread = winkey::start(main.0 as isize);
-        hidden = taskbar::hide(&data);
+        if !taskbar::hide(&data) {
+            early_hide = Some(taskbar::EarlyHide::start(&data));
+        }
     }
     let launcher = create(c.launcher, glass_ex(true), w!("Glassbar launcher"));
     view::glass(launcher, false);
     let popup = create(c.popup, glass_ex(false), w!(""));
-    view::glass(popup, false);
+    // It draws its own glass and shadow: no system blur, which would fill the shadow's margin.
+    glass::plain(popup);
     let gfx = make_gfx(main, qa)?;
     let mut store = store::Store::open(&data);
     winkey::set_own_launcher(store.config().own_launcher);
+    winkey::set_panels(store.config().glass_panels);
     if let Some(why) = store.take_problem() {
         show_problem(why);
     }
@@ -2373,6 +2914,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let icons = apps::Icons::start(cache.clone(), main.0 as isize, WM_ICONS);
     let cache_for_media = cache.clone();
     status::set_clock_format(&store.config().clock_format);
+    status::post_mixer_as(WM_MIXER);
     status::watch(main);
     let mut tracker = tasks::Tracker::default();
     if qa {
@@ -2387,7 +2929,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         main,
         bars: Vec::new(),
         launcher: Launcher { hwnd: launcher, surface: None, open: false, query: String::new(), rows: Vec::new(), sections: Vec::new(), sel: 0, scroll: 0.0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, dirty: false, opened_at: 0.0, before: 0, toggled_at: -1e9 },
-        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None },
+        popup: Popup { hwnd: popup, surface: None, kind: None, bar: 0, x: 0, y: 0, w: 0, h: 0, win: (0, 0, 0, 0), glass_for: None, scale: 1.0, hits: Vec::new(), hover: None, thumbs: Vec::new(), dirty: false, slide: None, state: ui::PopupWindow::Hidden, shown: liquid_look::motion::Animated::new(0.0, false), from_dock: 0.0 },
         tracker,
         entries,
         pins: Vec::new(),
@@ -2443,9 +2985,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     }
     // The sign-in task can start Glassbar before Explorer has its taskbar. Glassbar's tray window
     // must come after it, and there is nothing to hide until then.
-    if !qa && !hidden {
-        log(&format!("waited for Explorer's taskbar: {}", taskbar::wait(std::time::Duration::from_secs(30))));
-        taskbar::hide(&data);
+    if let Some(early) = early_hide {
+        early.join();
     }
     // Take over from Windows' taskbar (never in a QA run).
     if !qa {
@@ -2466,6 +3007,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     }
     hook_events(qa);
     make_bars(&mut app);
+    if !qa && app.store.asks_for_panels() {
+        ask_for_panels(main.0 as isize);
+    }
     app.tray_changed();
     watch_status(main, true);
     if app.bars.iter().all(|b| b.shown <= 0.0) {
@@ -2481,6 +3025,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     trim_soon(main);
     refresh_scan(&app);
     request_draw(&app);
+    // So the first control center has its final height.
+    crate::controls::refresh(main.0 as isize);
     APP.with(|a| *a.borrow_mut() = Some(app));
     // SAFETY: the message loop of the UI thread.
     unsafe {
@@ -2498,6 +3044,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     let mut app = APP.with(|a| a.borrow_mut().take());
     if let Some(app) = app.as_mut() {
         app.store.finish();
+        // Nothing waits for a motion to quit.
+        app.finish_slide();
+        app.finish_close();
         for b in &app.bars {
             if b.appbar {
                 appbar(b.hwnd, None);
@@ -2508,6 +3057,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         app.badges.stop();
     }
     START_WATCH.set(None);
+    status::stop();
     winkey::stop();
     if let Some(t) = winkey_thread {
         let _ = t.join();

@@ -29,6 +29,7 @@ use windows_numerics::{Matrix3x2, Vector2};
 pub use crate::draw::{Align, Color, Fit, Rect};
 use crate::draw::{PathSink, Pt, icon_path_data, walk_path};
 use liquid_look::mode::GlassMode;
+use liquid_look::motion::Curve;
 use liquid_look::screen::{Edges, to_native, upright};
 use liquid_look::watch::{self, Change};
 
@@ -71,7 +72,7 @@ struct Decoded {
 
 enum Slot {
     Loading,
-    Ready { bmp: ID2D1Bitmap1, w: u32, h: u32, ready_at: f64, used: u64 },
+    Ready { bmp: ID2D1Bitmap1, w: u32, h: u32, used: u64 },
     Failed,
 }
 
@@ -185,10 +186,20 @@ type LayoutKey = (String, u32, u32, u32, u32, u8);
 pub struct Surface {
     swapchain: IDXGISwapChain1,
     _target: IDCompositionTarget,
-    _visual: IDCompositionVisual,
+    visual: IDCompositionVisual,
+    /// The visual's opacity, set on it only by `play` and `rest`. None when Windows refused
+    /// one: the window is then drawn as ever and does not fade.
+    effect: Option<IDCompositionEffectGroup>,
     bitmap: Option<ID2D1Bitmap1>,
     pub width: u32,
     pub height: u32,
+}
+
+/// A motion handed to Windows: (opacity, offset downwards in pixels) at its two ends.
+pub struct Play {
+    pub from: (f32, f32),
+    pub to: (f32, f32),
+    pub ms: f32,
 }
 
 pub struct Gfx {
@@ -216,7 +227,6 @@ pub struct Gfx {
     /// The `images` thread, joined when Glassbar quits.
     decoder: Option<std::thread::JoinHandle<()>>,
     frame: u64,
-    pub now: f64,
     /// Each pane's glass effects, by its map's key, made on first use.
     fx: HashMap<String, Effects>,
     /// The window told about decoded pictures and changes behind the docks.
@@ -798,7 +808,6 @@ impl Gfx {
                 decoded,
                 decoder,
                 frame: 0,
-                now: 0.0,
                 fx: HashMap::new(),
                 notify: h,
                 software,
@@ -861,19 +870,105 @@ impl Gfx {
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                 Flags: 0,
             };
-            let swapchain = dxgi_factory.CreateSwapChainForComposition(&self.d3d, &desc, None)?;
+            let swapchain = crate::part("surface", || dxgi_factory.CreateSwapChainForComposition(&self.d3d, &desc, None))?;
             let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = self.dcomp.CreateVisual()?;
             visual.SetContent(&swapchain)?;
             target.SetRoot(&visual)?;
             self.dcomp.Commit()?;
-            Ok(Surface { swapchain, _target: target, _visual: visual, bitmap: None, width, height })
+            let effect = self.dcomp.CreateEffectGroup().inspect_err(|e| crate::log(&format!("no fading: {e}"))).ok();
+            Ok(Surface { swapchain, _target: target, visual, effect, bitmap: None, width, height })
+        }
+    }
+
+    // ---------- Motion ----------
+
+    /// Has Windows' compositor move and fade what `s` shows, along `curve`, in place of any
+    /// motion still running. It commits. On an error `s` is put at rest, fully visible and in
+    /// its place.
+    pub fn play(&self, s: &Surface, p: Play, curve: &Curve) -> Result<()> {
+        let played = self.start(s, &p, curve);
+        if played.is_err() {
+            let _ = self.rest(s, 1.0, 0.0);
+        }
+        played
+    }
+
+    fn start(&self, s: &Surface, p: &Play, curve: &Curve) -> Result<()> {
+        let fade = self.animation(curve, p.from.0, p.to.0, p.ms)?;
+        let slide = self.animation(curve, p.from.1, p.to.1, p.ms)?;
+        if fade.is_none() && slide.is_none() {
+            return self.rest(s, p.to.0, p.to.1);
+        }
+        let effect = s.effect.as_ref().ok_or_else(|| Error::from(E_FAIL))?;
+        // SAFETY: objects of our own composition device. Setting a property copies the
+        // animation, and takes the place of an earlier one.
+        unsafe {
+            match &fade {
+                Some(a) => effect.SetOpacity(a)?,
+                None => effect.SetOpacity2(p.to.0)?,
+            }
+            match &slide {
+                Some(a) => s.visual.SetOffsetY(a)?,
+                None => s.visual.SetOffsetY2(p.to.1)?,
+            }
+            s.visual.SetEffect(effect)?;
+            self.dcomp.Commit()
+        }
+    }
+
+    /// `from` to `to` over `ms` along `curve`; None when nothing moves.
+    fn animation(&self, curve: &Curve, from: f32, to: f32, ms: f32) -> Result<Option<IDCompositionAnimation>> {
+        let pieces = curve.pieces(from, to, ms);
+        if pieces.is_empty() {
+            return Ok(None);
+        }
+        // SAFETY: a new animation of our own device; the pieces' offsets increase and end
+        // before `ms`.
+        unsafe {
+            let a = self.dcomp.CreateAnimation()?;
+            for p in pieces {
+                // A polynomial of the seconds since the piece began.
+                a.AddCubic(p.at_s, p.value, p.per_s, 0.0, 0.0)?;
+            }
+            // Without it the last piece runs on for ever.
+            a.End(f64::from(ms) / 1000.0, to)?;
+            Ok(Some(a))
+        }
+    }
+
+    /// Stops any motion of `s` and leaves it at `opacity`, `offset` pixels below its place. It
+    /// commits. An opacity or offset that cannot be set becomes 1 or 0.
+    pub fn rest(&self, s: &Surface, opacity: f32, offset: f32) -> Result<()> {
+        // SAFETY: objects of our own composition device. A plain value takes the place of an
+        // animation; without the effect the visual is opaque.
+        unsafe {
+            let opaque = || s.visual.SetEffect(None::<&IDCompositionEffect>);
+            let faded = if opacity >= 1.0 {
+                opaque()
+            } else {
+                s.effect
+                    .as_ref()
+                    .ok_or_else(|| Error::from(E_FAIL))
+                    .and_then(|e| {
+                        e.SetOpacity2(opacity)?;
+                        s.visual.SetEffect(e)
+                    })
+                    .inspect_err(|_| {
+                        let _ = opaque();
+                    })
+            };
+            let placed = s.visual.SetOffsetY2(offset).inspect_err(|_| {
+                let _ = s.visual.SetOffsetY2(0.0);
+            });
+            let committed = self.dcomp.Commit();
+            faded.and(placed).and(committed)
         }
     }
 
     /// Starts a frame on `s`, resized to `width` x `height` first when it changed. Cleared to
     /// transparent.
-    pub fn begin(&mut self, s: &mut Surface, width: u32, height: u32, now: f64) -> Result<()> {
+    pub fn begin(&mut self, s: &mut Surface, width: u32, height: u32) -> Result<()> {
         let (width, height) = (width.max(1), height.max(1));
         // SAFETY: the target is released before the buffers are resized; the bitmap wraps our
         // own back buffer; BeginDraw is matched by `end`.
@@ -881,7 +976,7 @@ impl Gfx {
             if (width, height) != (s.width, s.height) {
                 self.dc.SetTarget(None);
                 s.bitmap = None;
-                s.swapchain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                crate::part("surface", || s.swapchain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)))?;
                 s.width = width;
                 s.height = height;
             }
@@ -897,13 +992,21 @@ impl Gfx {
             let target = self.dc.CreateBitmapFromDxgiSurface(&surface, Some(&props))?;
             self.dc.SetTarget(&target);
             s.bitmap = Some(target);
-            self.now = now;
             self.frame += 1;
             self.dc.BeginDraw();
             self.dc.SetTransform(&Matrix3x2::identity());
             self.dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
         }
         Ok(())
+    }
+
+    /// Puts (0, 0) of what is drawn next at (`dx`, `dy`) in the window, in whole pixels: fills,
+    /// strokes, text, pictures, icons and clips. It replaces the last origin and `begin` resets
+    /// it. `clear` is not moved, and a clip already pushed stays where it was. Glass is given in
+    /// window pixels: draw it before setting an origin.
+    pub fn origin(&mut self, dx: f32, dy: f32) {
+        // SAFETY: a plain setter on our device context.
+        unsafe { self.dc.SetTransform(&Matrix3x2::translation(dx.round(), dy.round())) };
     }
 
     pub fn end(&mut self, s: &mut Surface) -> Result<()> {
@@ -913,7 +1016,7 @@ impl Gfx {
             self.dc.SetTarget(None);
             s.bitmap = None;
             r?;
-            s.swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
+            crate::part("present", || s.swapchain.Present(1, DXGI_PRESENT(0))).ok()?;
         }
         // Text layouts not drawn for a while are dropped.
         let frame = self.frame;
@@ -1393,9 +1496,11 @@ impl Gfx {
         let Some(g) = self.icon_geometry(name, svg, filled) else { return };
         let s = r.w.min(r.h) / 24.0;
         let m = Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: s, M31: r.x + (r.w - 24.0 * s) / 2.0, M32: r.y + (r.h - 24.0 * s) / 2.0 };
-        // SAFETY: inside BeginDraw/EndDraw; the transform is restored after.
+        // SAFETY: inside BeginDraw/EndDraw; the transform (`origin`'s) is restored after.
         unsafe {
-            self.dc.SetTransform(&m);
+            let mut base = Matrix3x2::identity();
+            self.dc.GetTransform(&mut base);
+            self.dc.SetTransform(&(m * base));
             if filled {
                 self.dc.FillGeometry(&g, self.color(c), None);
                 // An outline too (in the icon's 24-unit grid), for the shape's open lines.
@@ -1405,7 +1510,7 @@ impl Gfx {
             } else {
                 self.dc.DrawGeometry(&g, self.color(c), stroke, &self.round);
             }
-            self.dc.SetTransform(&Matrix3x2::identity());
+            self.dc.SetTransform(&base);
         }
     }
 
@@ -1430,7 +1535,7 @@ impl Gfx {
                     match unsafe { self.dc.CreateBitmap(D2D_SIZE_U { width: w, height: h }, Some(px.as_ptr().cast()), w * 4, &props) } {
                         Ok(bmp) => {
                             self.image_bytes += u64::from(w) * u64::from(h) * 4;
-                            Slot::Ready { bmp, w, h, ready_at: self.now, used: self.frame }
+                            Slot::Ready { bmp, w, h, used: self.frame }
                         }
                         Err(_) => Slot::Failed,
                     }
@@ -1464,8 +1569,8 @@ impl Gfx {
         }
     }
 
-    /// Draws an image into `r` (requesting it when not decoded yet). Returns its fade-in
-    /// progress (0 while loading, 1 once shown for 250 ms) or None when it cannot be loaded.
+    /// Draws an image into `r` (requesting it when not decoded yet). Returns 1 once drawn,
+    /// 0 while loading, or None when it cannot be loaded.
     pub fn image(&mut self, path: &Path, r: Rect, fit: Fit, radius: f32, opacity: f32) -> Option<f32> {
         self.image_sized(path, r, (r.w, r.h), fit, radius, opacity)
     }
@@ -1482,7 +1587,6 @@ impl Gfx {
         // Close sizes share one decode (focus scaling changes the size by a few percent).
         let key = ImageKey { w: key.w.div_ceil(16) * 16, h: key.h.div_ceil(16) * 16, ..key };
         let frame = self.frame;
-        let now = self.now;
         match self.images.get_mut(&key) {
             None => {
                 self.images.insert(key.clone(), Slot::Loading);
@@ -1491,9 +1595,8 @@ impl Gfx {
             }
             Some(Slot::Loading) => Some(0.0),
             Some(Slot::Failed) => None,
-            Some(Slot::Ready { bmp, w, h, ready_at, used }) => {
+            Some(Slot::Ready { bmp, w, h, used }) => {
                 *used = frame;
-                let fade = (((now - *ready_at) / 250.0) as f32).clamp(0.0, 1.0);
                 let (bw, bh) = (*w as f32, *h as f32);
                 let bmp = bmp.clone();
                 // Source rectangle for cover, or destination for contain.
@@ -1511,7 +1614,6 @@ impl Gfx {
                         (Rect::new(0.0, 0.0, bw, bh), at)
                     }
                 };
-                let alpha = opacity * (0.0 + fade);
                 // SAFETY: inside BeginDraw/EndDraw.
                 unsafe {
                     if radius > 0.0 {
@@ -1523,16 +1625,16 @@ impl Gfx {
                         if let Ok(brush) = self.dc.CreateBitmapBrush(&bmp, Some(&props), None) {
                             let s = dst.w / src.w;
                             brush.SetTransform(&Matrix3x2 { M11: s, M12: 0.0, M21: 0.0, M22: dst.h / src.h, M31: dst.x - src.x * s, M32: dst.y - src.y * (dst.h / src.h) });
-                            brush.SetOpacity(alpha);
+                            brush.SetOpacity(opacity);
                             self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dst.d2d(), radiusX: radius, radiusY: radius }, &brush);
                         }
                     } else {
                         // Cubic when shrinking (icons decoded at their magnified size stay crisp).
                         let mode = if dst.w < src.w * 0.98 { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC } else { D2D1_INTERPOLATION_MODE_LINEAR };
-                        self.dc.DrawBitmap(&bmp, Some(&dst.d2d()), alpha, mode, Some(&src.d2d()), None);
+                        self.dc.DrawBitmap(&bmp, Some(&dst.d2d()), opacity, mode, Some(&src.d2d()), None);
                     }
                 }
-                Some(fade)
+                Some(1.0)
             }
         }
     }
@@ -1569,11 +1671,6 @@ impl Gfx {
     /// Forgets images that could not be loaded, so files written since are tried again.
     pub fn retry_failed(&mut self) {
         self.images.retain(|_, s| !matches!(s, Slot::Failed));
-    }
-
-    /// Whether an image finished loading in the last 250 ms (so frames should keep coming).
-    pub fn fading(&self) -> bool {
-        self.images.values().any(|s| matches!(s, Slot::Ready { ready_at, .. } if self.now - ready_at < 260.0))
     }
 }
 

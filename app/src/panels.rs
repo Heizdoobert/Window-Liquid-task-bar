@@ -646,7 +646,7 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
         } else if inside {
             paint::text(Fill::None)
         } else {
-            paint::tone(Fill::None, 0.28)
+            paint::tone(Fill::None, liquid_look::style::MUTED)
         };
         app.gfx.text(&d.to_string(), r.x, r.y + (r.h - 18.0 * s) / 2.0, r.w, 13.0 * s, if is_today { 600 } else { 400 }, c, Align::Center, 1, 0.0);
     }

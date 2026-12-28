@@ -10,6 +10,7 @@ pub mod keys;
 pub mod layout;
 pub mod logic;
 pub mod messages;
+pub mod perf;
 pub mod pins;
 pub mod rescue;
 pub mod search;

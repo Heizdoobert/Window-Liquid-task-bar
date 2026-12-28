@@ -1,18 +1,20 @@
-//! Drawing: the dock, the launcher and the pop-ups, over the glass each window gets from
-//! `glass.rs`. One accent (amber) marks state only: a window asking for attention. Lucide line
+//! Drawing: the dock, the launcher and the pop-ups, over their glass (`liquid.rs`; the launcher
+//! also has the acrylic of `glass.rs`). One accent (amber) marks state only: a window asking for attention. Lucide line
 //! icons at 1.5 px, Figtree for text.
 
 use crate::draw::{Align, Color, Fit, Rect};
 use crate::glass;
 use crate::icons::icon;
-use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, Metrics, Progress, Target};
+use crate::liquid::Shape;
+use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, MENU_PAD, MENU_ROW, MENU_SEP, Metrics, Progress, Target};
 use crate::status::Net;
 use crate::taskgroup::ButtonId;
 use crate::traydata::TrayId;
 use crate::ui::{App, Launcher, LSpot, MenuLine, MenuOn, Popup, PopupKind, PopupSpot, Spot, size};
 use crate::uia::{self, Element, Role};
 use paint::Fill;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::*;
 
@@ -20,15 +22,20 @@ use windows::Win32::Graphics::Dwm::*;
 #[cfg_attr(not(test), allow(dead_code))]
 pub const ICONS_USED: &[&str] = &["grid", "taskview", "sofa", "chevronUp", "wifi", "wifiOff", "network", "sound", "volumeX", "battery", "plug", "search", "settings", "shutdown", "app", "close", "calculator", "arrowRight", "file", "globe", "folder", "terminal", "trash", "bluetooth", "sun", "scissors", "play", "pause", "skipBack", "skipForward", "chevronLeft", "chevronRight", "check", "headphones", "tv", "speaker", "bell", "lock", "user", "sleep", "restart", "pin", "pinOff", "shield", "folderOpen", "plus", "activity", "monitor", "toggles", "dock", "quit", "file"];
 
-/// Corner radii (device-independent pixels): the large panels, the small pop-ups (the dock's is
-/// in `metrics`). The panels' corners are DWM's (8 px at 96 dpi), so the drawn rim follows them.
+/// The launcher's corner radius (device-independent pixels): its corners are DWM's (8 px at 96
+/// dpi), so the drawn rim follows them. Pop-ups draw their own (the theme's `radius.flyout`), the
+/// dock's is in `metrics`.
 pub const PANEL_R: f32 = 8.0;
-pub const POPUP_R: f32 = 8.0;
 
-/// The liquid glass over the blur: a soft sheen falling from the top, and a rim of light that
-/// is brightest along the top edge, as on a curved pane.
-fn glass_surface(app: &mut App, w: f32, h: f32, radius: f32, s: f32) {
-    let r = Rect::new(0.0, 0.0, w, h);
+/// The pop-up's wallpaper or solid glass picture, in `gfx`.
+pub const POPUP_GLASS: &str = "glass:popup";
+
+/// Over the glass: a soft sheen falling from the top, and a rim of light that is brightest along
+/// the top edge, as on a curved pane. Nothing in high contrast.
+fn glass_surface(app: &mut App, r: Rect, radius: f32, s: f32) {
+    if crate::liquid::style().high_contrast() {
+        return;
+    }
     app.gfx.glass_gradient(r, radius, &[(0.0, paint::sheen(0.10)), (0.45, paint::sheen(0.025)), (1.0, paint::sheen(0.04))], None);
     let rim = r.inset(0.5 * s.max(1.0));
     app.gfx.glass_gradient(rim, radius - 0.5, &[(0.0, paint::sheen(0.50)), (0.35, paint::sheen(0.16)), (0.8, paint::sheen(0.08)), (1.0, paint::sheen(0.22))], Some(1.0 * s.max(1.0)));
@@ -493,9 +500,11 @@ fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on
         Progress::Busy => {
             bar(track.x, track.w, paint::tone(on, 0.2), app);
             // A third of the track, going back and forth.
-            let t = ((crate::now() / 900.0) % 2.0) as f32;
+            // Without motion it stands still, in the middle.
+            let moves = crate::glass::motion_allowed(app.gfx.software());
+            let t = if moves { ((crate::now() / 900.0) % 2.0) as f32 } else { 0.5 };
             bar(track.x + track.w * 2.0 / 3.0 * (1.0 - (t - 1.0).abs()), track.w / 3.0, paint::text(on), app);
-            app.animating = true;
+            app.animating |= moves;
             return;
         }
         Progress::None => {}
@@ -631,26 +640,43 @@ pub fn draw_art(app: &mut App, art: Option<&std::path::Path>, r: Rect, radius: f
     art.is_some_and(|p| app.gfx.image(p, r, Fit::Cover, radius, 1.0).is_some())
 }
 
+/// The dock whose screen has the point (`x`, `y`).
+pub fn bar_at(app: &App, x: i32, y: i32) -> Option<usize> {
+    app.bars.iter().position(|b| {
+        let a = b.screen.area;
+        x >= a.left && x < a.right && y >= a.top && y < a.bottom
+    })
+}
+
+/// The dock whose live picture covers all of a window at `at` (x, y, w, h), and its band.
+pub fn live_band(app: &App, at: (i32, i32, i32, i32)) -> Option<(usize, RECT)> {
+    let (x, y, w, h) = at;
+    let i = bar_at(app, x + w / 2, y + h / 2)?;
+    let band = app.bars[i].behind.as_ref().filter(|b| b.has_frame && b.fresh)?.band;
+    (w > 0 && h > 0 && x >= band.left && y >= band.top && x + w <= band.right && y + h <= band.bottom).then_some((i, band))
+}
+
+/// The open pop-up's pane in its window.
+pub fn popup_shape(app: &App) -> Option<Shape> {
+    let p = &app.popup;
+    let panel = p.kind.as_ref()?.panel();
+    let (dx, dy) = p.inset();
+    // (Never 0, which would mean a docked bar.)
+    let radius = (crate::liquid::style().theme.radius.flyout * p.scale).max(1.0);
+    Some(Shape { x: dx as f32, y: dy as f32, w: p.w as f32, h: p.h as f32, radius, edge_below: false, panel })
+}
+
 /// The launcher's or a pop-up's liquid glass, from the live picture behind the dock on its
 /// screen: the same glass as the dock's. `at`: the window on the
-/// screen (x, y, w, h). False while there is no picture of what is behind it yet (the system's
+/// screen (x, y, w, h); `shape`: the pane in it. False while there is no picture of what is behind it yet (the system's
 /// blur under the window shows meanwhile).
-fn panel_glass(app: &mut App, key: &str, at: (i32, i32, i32, i32), radius: f32, s: f32) -> bool {
+fn panel_glass(app: &mut App, key: &'static str, at: (i32, i32, i32, i32), shape: Shape, s: f32) -> bool {
     let (x, y, w, h) = at;
-    let (cx, cy) = (x + w / 2, y + h / 2);
-    let Some(i) = app.bars.iter().position(|b| {
-        let a = b.screen.area;
-        cx >= a.left && cx < a.right && cy >= a.top && cy < a.bottom
-    }) else {
-        return false;
-    };
-    let Some(band) = app.bars[i].behind.as_ref().filter(|b| b.has_frame && b.fresh).map(|b| b.band) else { return false };
-    if w <= 0 || h <= 0 || x < band.left || y < band.top || x + w > band.right || y + h > band.bottom {
-        return false;
-    }
-    let shape = crate::liquid::Shape::new(0.0, w as f32, h as f32, radius, s, false);
+    let Some((i, band)) = live_band(app, at) else { return false };
     let (bend, light) = (format!("bend:{key}"), format!("light:{key}"));
-    if app.gfx.raw_size(&bend) != Some((w as u32, h as u32)) {
+    // (Two shapes can share a window's size.)
+    if app.gfx.raw_size(&bend) != Some((w as u32, h as u32)) || MAPS.with_borrow(|m| m.get(key).copied()) != Some((shape, s)) {
+        MAPS.with_borrow_mut(|m| m.insert(key, (shape, s)));
         let (bm, lm) = crate::liquid::glass_maps(w as usize, h as usize, &shape, s, crate::liquid::bend_scale(s));
         app.gfx.put_raw(&bend, w as u32, h as u32, &bm);
         app.gfx.put_raw(&light, w as u32, h as u32, &lm);
@@ -663,6 +689,11 @@ fn panel_glass(app: &mut App, key: &str, at: (i32, i32, i32, i32), radius: f32, 
             false
         }
     }
+}
+
+thread_local! {
+    /// What the launcher's and the pop-up's glass maps were last made for.
+    static MAPS: RefCell<HashMap<&'static str, (Shape, f32)>> = RefCell::new(HashMap::new());
 }
 
 // ---------- Launcher ----------
@@ -700,8 +731,8 @@ pub fn draw_launcher(app: &mut App) {
     let (w, h) = (app.launcher.w as f32, app.launcher.h as f32);
     let l = &app.launcher;
     let at = (l.x, l.y, l.w, l.h);
-    if !panel_glass(app, "launcher", at, PANEL_R * s, s) {
-        glass_surface(app, w, h, PANEL_R * s, s);
+    if !panel_glass(app, "launcher", at, Shape::new(0.0, w, h, PANEL_R * s, s, false), s) {
+        glass_surface(app, Rect::new(0.0, 0.0, w, h), PANEL_R * s, s);
     }
     let mut hits: Vec<(LSpot, Rect)> = Vec::new();
     // The search field, with the cursor in it.
@@ -795,8 +826,11 @@ fn popup_room(app: &App, s: f32) -> (f32, f32) {
 const LIST_W: f32 = 340.0;
 const LIST_ROW: f32 = 36.0;
 
+// The dock's wallpaper band (`layout::DOCK_REACH`) is worked out from these.
+const _: () = assert!(layout::PREVIEW_H == size::THUMB_H + 50.0 && layout::SHADOW_ROOM == size::ROOM);
+
 fn preview_card(s: f32) -> (f32, f32) {
-    (size::THUMB_W * s + 16.0 * s, size::THUMB_H * s + 50.0 * s)
+    (size::THUMB_W * s + 16.0 * s, layout::PREVIEW_H * s)
 }
 
 thread_local! {
@@ -879,11 +913,19 @@ pub fn draw_popup(app: &mut App) {
     let Some(kind) = app.popup.kind.clone() else { return };
     let s = app.popup.scale;
     let (w, h) = (app.popup.w as f32, app.popup.h as f32);
-    let p = &app.popup;
-    let at = (p.x, p.y, p.w, p.h);
-    if !panel_glass(app, "popup", at, POPUP_R * s, s) {
-        glass_surface(app, w, h, POPUP_R * s, s);
+    // The glass is in window pixels, around the panel; all after it in the panel's.
+    let (at, (dx, dy)) = (app.popup.win, app.popup.inset());
+    let (dx, dy) = (dx as f32, dy as f32);
+    let Some(shape) = popup_shape(app) else { return };
+    let panel = Rect::new(dx, dy, w, h);
+    // Live glass; else the picture `host` made from the wallpaper; a plain tint should both fail.
+    if !panel_glass(app, "popup", at, shape, s) && !app.gfx.raw(POPUP_GLASS, Rect::new(0.0, 0.0, at.2 as f32, at.3 as f32), 1.0) {
+        app.gfx.fill(panel, crate::liquid::style().palette().tint.into(), shape.radius);
     }
+    if shape.panel {
+        glass_surface(app, panel, shape.radius, s);
+    }
+    app.gfx.origin(dx, dy);
     let mut hits: Vec<(PopupSpot, Rect)> = Vec::new();
     // The windows whose live pictures show (none in any other pop-up).
     let mut places: Vec<(isize, Rect)> = Vec::new();
@@ -952,6 +994,8 @@ pub fn draw_popup(app: &mut App) {
         PopupKind::Power { back } => crate::panels::draw_power(app, *back, w, s, &mut hits),
     }
     app.popup.hits = hits;
+    // (DWM places them in the window.)
+    places.iter_mut().for_each(|(_, r)| (r.x, r.y) = (r.x + dx, r.y + dy));
     place_thumbnails(&mut app.popup, &places);
     let elements = popup_elements(app).into_iter().map(|(_, e)| e).collect();
     let name = match kind {
@@ -1008,9 +1052,6 @@ pub fn popup_spot_by_id(app: &App, id: i32) -> Option<PopupSpot> {
 
 // ---------- Menus ----------
 
-const MENU_PAD: f32 = 6.0;
-const MENU_ROW: f32 = 34.0;
-const MENU_SEP: f32 = 9.0;
 const MENU_HEAD: f32 = 28.0;
 /// From a row's left edge to its text: the room for an icon or a check mark.
 const MENU_TEXT_X: f32 = 40.0;
