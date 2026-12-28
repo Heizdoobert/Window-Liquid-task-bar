@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Mutex, OnceLock};
-use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
+use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, perf, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
 use crate::messages::*;
 use crate::draw::Rect;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
@@ -14,6 +14,7 @@ use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::{CreateRectRgn, DeleteObject, HBRUSH, MONITOR_DEFAULTTONEAREST, MonitorFromWindow, SetWindowRgn};
 use windows::Win32::System::Com::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::HiDpi::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -88,6 +89,14 @@ thread_local! {
     static STATUS_ON: Cell<bool> = const { Cell::new(false) };
     /// The hook on Explorer showing its taskbar (`watch_taskbar`).
     static SHOW_HOOK: Cell<isize> = const { Cell::new(0) };
+    /// When the message being handled came to the app (ms; kept only when `perf::on`).
+    static MSG_AT: Cell<f64> = const { Cell::new(0.0) };
+    /// A panel asked for and not yet handed to Windows: since when, and whether as another page.
+    static OPENING: Cell<Option<(f64, bool)>> = const { Cell::new(None) };
+    /// The kinds of panel opened since start: the next of each is "again".
+    static OPENED: RefCell<Vec<&'static str>> = const { RefCell::new(Vec::new()) };
+    static SLIDE_FRAMES: RefCell<perf::Frames> = RefCell::default();
+    static DRAG_FRAMES: RefCell<perf::Frames> = RefCell::default();
     /// Steps taken to put the launcher in Start's place (`T_START`).
     static START_STEP: Cell<u32> = const { Cell::new(0) };
     static START_WATCH: RefCell<Option<startwatch::Watch>> = const { RefCell::new(None) };
@@ -110,6 +119,90 @@ pub fn log(line: &str) {
         && let Some(f) = g.as_mut()
     {
         let _ = writeln!(f, "{:>9.0} {line}", now());
+    }
+}
+
+// ---------- Timing lines (`perf`) ----------
+
+/// Runs `f`, and logs how long it took from `perf::PART_MS` on.
+pub fn part<R>(name: &str, f: impl FnOnce() -> R) -> R {
+    if !perf::on() {
+        return f();
+    }
+    let t = now();
+    let r = f();
+    let ms = now() - t;
+    if ms >= perf::PART_MS {
+        log(&format!("perf part {name} {ms:.1}"));
+    }
+    r
+}
+
+/// A click or hotkey is being handled: a panel it opens is timed from the start of its message.
+pub fn perf_opening() {
+    if perf::on() {
+        OPENING.set(Some((MSG_AT.get(), false)));
+    }
+}
+
+/// That panel is another page of the open one.
+pub fn perf_paging() {
+    OPENING.set(OPENING.get().map(|(at, _)| (at, true)));
+}
+
+/// The panel's frame and window are with Windows.
+pub fn perf_opened(app: &App) {
+    let Some((at, page)) = OPENING.get() else { return };
+    let Some(kind) = app.popup.kind.as_ref().and_then(PopupKind::perf_name) else { return };
+    OPENING.set(None);
+    let first = OPENED.with_borrow_mut(|seen| {
+        let new = !seen.contains(&kind);
+        if new {
+            seen.push(kind);
+        }
+        new
+    });
+    let how = if page { "page" } else if first { "first" } else { "again" };
+    log(&format!("perf open {kind} {:.1} {how}", now() - at));
+}
+
+/// The pop-up's window was just hidden.
+pub fn perf_closed(kind: &PopupKind) {
+    if perf::on()
+        && let Some(name) = kind.perf_name()
+    {
+        log(&format!("perf close {name} {:.1}", now() - MSG_AT.get()));
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum Motion {
+    Slide,
+    Drag,
+}
+
+impl Motion {
+    fn frames(self) -> (&'static std::thread::LocalKey<RefCell<perf::Frames>>, &'static str) {
+        match self {
+            Motion::Slide => (&SLIDE_FRAMES, "slide"),
+            Motion::Drag => (&DRAG_FRAMES, "drag"),
+        }
+    }
+}
+
+/// A frame of a motion that we make.
+pub fn perf_frame(m: Motion) {
+    if perf::on() {
+        m.frames().0.with_borrow_mut(|f| f.frame(now()));
+    }
+}
+
+pub fn perf_motion_end(m: Motion) {
+    if perf::on() {
+        let (frames, name) = m.frames();
+        if let Some(line) = frames.with_borrow_mut(perf::Frames::finish) {
+            log(&format!("perf motion {name} {line}"));
+        }
     }
 }
 
@@ -252,6 +345,7 @@ fn open_panels(app: &mut App, calendar: bool) {
     if app.launcher.open {
         app.close_launcher();
     }
+    perf_opening();
     // An auto-hide dock may never have been drawn: the panel is placed by its button.
     view::layout_bar(app, 0);
     let spot = if calendar { Spot::Clock } else { Spot::Control };
@@ -496,6 +590,8 @@ fn draw_all(app: &mut App) {
     }
     if app.popup.kind.is_some() && app.popup.dirty {
         draw_popup_now(app);
+        // A page that kept its size: its window is there already.
+        perf_opened(app);
     }
     // Not for hidden docks: one that comes up is drawn again, which starts this again.
     if app.animating && app.bars.iter().any(|b| b.shown > 0.0) {
@@ -561,6 +657,9 @@ pub fn draw_popup_now(app: &mut App) {
         if drawn(app.gfx.begin(&mut s, w, h, t)).is_some() {
             view::draw_popup(app);
             drawn(app.gfx.end(&mut s));
+            if app.popup.slide.is_some() {
+                perf_frame(Motion::Drag);
+            }
         }
         app.popup.surface = Some(s);
     }
@@ -632,9 +731,15 @@ fn open_behind(app: &mut App, i: usize) {
     if let Some(x) = b.behind.as_mut()
         && x.band != band
     {
-        if app.gfx.behind_reband(x, band) {
-            app.gfx.behind_seed(x);
-        } else {
+        let gfx = &app.gfx;
+        let moved = part("reband", || {
+            let moved = gfx.behind_reband(x, band);
+            if moved {
+                gfx.behind_seed(x);
+            }
+            moved
+        });
+        if !moved {
             b.behind = None;
             b.behind_tried = -1e9;
         }
@@ -786,7 +891,9 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
         };
         let a = b.screen.area;
         b.backdrop = Some(liquid::backdrop(&b.screen, RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below }));
-        log(&format!("wallpaper read in {:.0} ms", now() - t));
+        if perf::on() {
+            log(&format!("wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+        }
         b.glass_at = (0, 0, 0, 0);
     } else if b.glass_at == at && app.gfx.has_raw(&key) {
         return;
@@ -805,7 +912,7 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     let s = b.screen.scale;
     // The whole window: the shadow falls into the room beside the dock.
     let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
-    let px = liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s);
+    let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
 }
@@ -836,7 +943,7 @@ fn make_popup_glass(app: &mut App) {
         Some(i) if !waiting && mode != GlassMode::Solid => popup_wallpaper(&mut app.bars[i], Rect::new(x as f32, y as f32, w as f32, h as f32), s),
         _ => None,
     };
-    let px = liquid::picture(backdrop.unwrap_or(&unread), x, y, w as usize, h as usize, &shape, s);
+    let px = part("compose", || liquid::picture(backdrop.unwrap_or(&unread), x, y, w as usize, h as usize, &shape, s));
     app.gfx.put_raw(view::POPUP_GLASS, w as u32, h as u32, &px);
     app.popup.glass_for = Some(key);
     GLASS_WAITING.set(waiting);
@@ -856,7 +963,9 @@ fn popup_wallpaper(b: &mut Bar, win: Rect, s: f32) -> Option<&liquid::Backdrop> 
         // ponytail: one wallpaper decode on the UI thread; read it on a thread if it janks.
         let t = now();
         b.popup_backdrop = Some(liquid::backdrop(&b.screen, RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 }));
-        log(&format!("panel wallpaper read in {:.0} ms", now() - t));
+        if perf::on() {
+            log(&format!("panel wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+        }
     }
     b.popup_backdrop.as_ref()
 }
@@ -913,6 +1022,10 @@ fn glass_ex(activate: bool) -> WINDOW_EX_STYLE {
 /// The docks: one per screen (or the main one only), with their app bar space and, for
 /// auto-hide, the strip along the screen's edge that brings them out.
 fn make_bars(app: &mut App) {
+    part("make_bars", || remake_bars(app));
+}
+
+fn remake_bars(app: &mut App) {
     // The dock with the keyboard goes: it can't tell while the app is busy here.
     if app.keys_from != 0 {
         app.keys_gone();
@@ -1164,8 +1277,24 @@ fn log_state(app: &mut App) {
 fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let shellhook = SHELLHOOK.get();
     let created = TASKBAR_CREATED.get();
+    let timed = perf::on();
+    let began = if timed { now() } else { 0.0 };
+    let mut who = None;
     let r = with_app(|app| {
-        let r = match role(app, hwnd)? {
+        let role = role(app, hwnd)?;
+        if timed {
+            // Set only here: a message that comes while the app is busy leaves it alone.
+            MSG_AT.set(began);
+            who = Some(role);
+            if perf::input(msg) {
+                // SAFETY: two plain reads of the thread's own times.
+                let waited = unsafe { perf::waited(GetTickCount(), GetMessageTime() as u32) };
+                if waited >= perf::LATE_MS {
+                    log(&format!("perf late {waited} msg {msg}"));
+                }
+            }
+        }
+        let r = match role {
             Role::Main => main_message(app, msg, w, l, shellhook, created),
             Role::Bar(i) => bar_message(app, i, hwnd, msg, w, l),
             Role::Launcher => launcher_message(app, msg, w, l),
@@ -1207,8 +1336,26 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
         }
         draw_failed(app);
         request_draw(app);
+        // A click that opened no panel times nothing.
+        if timed && app.popup.kind.as_ref().and_then(PopupKind::perf_name).is_none() {
+            OPENING.set(None);
+        }
         r
     });
+    if let Some(role) = who {
+        let ms = now() - began;
+        if ms >= perf::STALL_MS {
+            let role = match role {
+                Role::Main => "main",
+                Role::Bar(_) => "bar",
+                Role::Launcher => "launcher",
+                Role::Popup => "popup",
+                Role::Edge(_) => "edge",
+            };
+            let timer = if msg == WM_TIMER { w.0 } else { 0 };
+            log(&format!("perf stall {ms:.1} {role} msg {msg} timer {timer}"));
+        }
+    }
     // Done, and not inside another action: messages held meanwhile go out now.
     if r.is_some() {
         for (h, m, hw, hl) in HELD.with(|h| std::mem::take(&mut *h.borrow_mut())) {
@@ -1331,7 +1478,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         if app.popup.kind.is_none() && app.bars.iter().all(|b| b.shown <= 0.0 || b.covered) {
                             app.gfx.release_glass();
                         }
-                        platform::trim_working_set();
+                        part("trim", platform::trim_working_set);
                     }
                 }
                 T_RAISE => tray::raise(),
@@ -1955,6 +2102,7 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
         }
         WM_LBUTTONUP => {
             if app.popup.slide.take().is_some() {
+                perf_motion_end(Motion::Drag);
                 // SAFETY: lets go of the capture taken on the press.
                 unsafe {
                     let _ = ReleaseCapture();
@@ -2460,6 +2608,9 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         let path = if qa { data.join("qa.log") } else { std::env::temp_dir().join("glassbar.log") };
         if let Ok(mut g) = LOG.lock() {
             *g = std::fs::File::create(path).ok();
+            if g.is_some() {
+                perf::enable();
+            }
         }
     }
     log(&format!("Glassbar {VERSION}{}", if qa { " (QA)" } else { "" }));

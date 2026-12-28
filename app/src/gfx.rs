@@ -861,7 +861,7 @@ impl Gfx {
                 AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
                 Flags: 0,
             };
-            let swapchain = dxgi_factory.CreateSwapChainForComposition(&self.d3d, &desc, None)?;
+            let swapchain = crate::part("surface", || dxgi_factory.CreateSwapChainForComposition(&self.d3d, &desc, None))?;
             let target = self.dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = self.dcomp.CreateVisual()?;
             visual.SetContent(&swapchain)?;
@@ -881,7 +881,7 @@ impl Gfx {
             if (width, height) != (s.width, s.height) {
                 self.dc.SetTarget(None);
                 s.bitmap = None;
-                s.swapchain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0))?;
+                crate::part("surface", || s.swapchain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, DXGI_SWAP_CHAIN_FLAG(0)))?;
                 s.width = width;
                 s.height = height;
             }
@@ -922,7 +922,7 @@ impl Gfx {
             self.dc.SetTarget(None);
             s.bitmap = None;
             r?;
-            s.swapchain.Present(1, DXGI_PRESENT(0)).ok()?;
+            crate::part("present", || s.swapchain.Present(1, DXGI_PRESENT(0))).ok()?;
         }
         // Text layouts not drawn for a while are dropped.
         let frame = self.frame;

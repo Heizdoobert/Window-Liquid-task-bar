@@ -555,6 +555,7 @@ impl App {
     pub fn slide_step(&mut self) -> bool {
         let t = now();
         let mut moving = false;
+        let mut stepped = false;
         for i in 0..self.bars.len() {
             let target = if self.bar_wanted(i) { 1.0 } else { 0.0 };
             let b = &mut self.bars[i];
@@ -563,6 +564,7 @@ impl App {
             if b.shown == target {
                 continue;
             }
+            stepped = true;
             let step = dt / 150.0;
             b.shown = if target > b.shown { (b.shown + step).min(target) } else { (b.shown - step).max(target) };
             // Ends exactly at its end: a dock left a hair above hidden stays a shown window just
@@ -574,6 +576,12 @@ impl App {
             }
             moving |= b.shown != target;
             self.move_bar(i);
+        }
+        if stepped {
+            crate::perf_frame(crate::Motion::Slide);
+        }
+        if !moving {
+            crate::perf_motion_end(crate::Motion::Slide);
         }
         moving
     }
@@ -653,6 +661,7 @@ impl App {
         crate::log(&format!("click {:?} {:?}{}", spot, press, if middle { " middle" } else { "" }));
         // A second click on what opened a panel closes it; another status button turns the
         // open control center to its own page in place.
+        crate::perf_opening();
         let was = self.popup.kind.clone();
         if press != Press::Right
             && let Some(target) = self.page_of(spot)

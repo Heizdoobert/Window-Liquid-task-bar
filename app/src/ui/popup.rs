@@ -111,6 +111,21 @@ impl PopupKind {
     pub fn page(&self) -> bool {
         matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
     }
+    /// The name in the `perf` lines. None for names and previews, which are not timed (and hold
+    /// window titles).
+    pub fn perf_name(&self) -> Option<&'static str> {
+        Some(match self {
+            PopupKind::Label(_) | PopupKind::Previews { .. } => return None,
+            PopupKind::Overflow => "overflow",
+            PopupKind::Control => "control",
+            PopupKind::Calendar { .. } => "calendar",
+            PopupKind::Sound => "sound",
+            PopupKind::Power { .. } => "power",
+            PopupKind::Network => "network",
+            PopupKind::Dock => "dock",
+            PopupKind::Menu => "menu",
+        })
+    }
 }
 
 /// A pop-up's pane, its window and the scale.
@@ -733,6 +748,7 @@ impl App {
     /// Turns the open control center to one of its pages, its data read first. The panel keeps
     /// its edge by the dock where it is.
     pub(super) fn go_page(&mut self, kind: PopupKind) {
+        crate::perf_paging();
         self.load_page(&kind);
         crate::log(&format!("panel {kind:?}"));
         self.popup.kind = Some(kind);
@@ -756,7 +772,7 @@ impl App {
                 self.controls = crate::controls::snapshot();
             }
             PopupKind::Sound => {
-                self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::mixer::Mixer::read() };
+                self.mixer = if self.qa { crate::mixer::Mixer::qa() } else { crate::part("mixer", crate::mixer::Mixer::read) };
                 self.mixer_at = std::time::Instant::now();
                 self.want_mixer_icons();
             }
@@ -811,7 +827,7 @@ impl App {
             return;
         }
         self.mixer_at = std::time::Instant::now();
-        let now = crate::mixer::Mixer::read();
+        let now = crate::part("mixer", crate::mixer::Mixer::read);
         if now != self.mixer {
             self.mixer = now;
             self.want_mixer_icons();
@@ -933,6 +949,7 @@ impl App {
         unsafe {
             let _ = SetWindowPos(self.popup.hwnd, Some(HWND_TOPMOST), x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
         }
+        crate::perf_opened(self);
     }
 
     pub fn hide_popup(&mut self) {
@@ -949,8 +966,10 @@ impl App {
             self.menu.clear();
             self.menu_on = None;
         }
-        self.popup.kind = None;
+        let was = self.popup.kind.take();
         self.popup.hover = None;
+        // A slider still held goes with its panel.
+        crate::perf_motion_end(crate::Motion::Drag);
         crate::view::drop_thumbnails(&mut self.popup);
         if self.hides() {
             crate::autohide_soon(self.main);
@@ -958,6 +977,9 @@ impl App {
         // SAFETY: hides our own window.
         unsafe {
             let _ = ShowWindow(self.popup.hwnd, SW_HIDE);
+        }
+        if let Some(kind) = was {
+            crate::perf_closed(&kind);
         }
     }
 
