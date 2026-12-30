@@ -1,6 +1,7 @@
 //! What Linux answers: one running copy, the data folder, the web view, the default browser
 //! and an error box. `platform.rs` is the same for Windows.
 
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read as _, Write as _};
@@ -19,12 +20,14 @@ use gtk::prelude::*;
 use javascriptcore::ValueExt as _;
 use liquid_mini::place::Rect;
 use liquid_mini::search::{self, Request};
+use liquid_mini::track::Songs;
 use liquid_mini::{policy, qa as test_page, xdg};
 use tao::platform::unix::WindowExtUnix as _;
 use tao::window::Window;
 use webkit2gtk::{
     NavigationPolicyDecision, NavigationPolicyDecisionExt as _, NetworkError, PolicyDecisionExt as _,
     PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _, URIResponseExt as _, WebViewExt as _,
+    WebsiteDataManagerExtManual as _, WebsiteDataTypes,
 };
 use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _};
 
@@ -366,6 +369,41 @@ pub fn build_web_view(
         true
     });
     Ok(web_view)
+}
+
+/// How long after a new song's title the cache is cleared: the song is playing by then.
+const CLEAR_AFTER: Duration = Duration::from_secs(5);
+
+/// Drops WebKit's cached responses a moment after each new song, while the window is hidden.
+/// Only the two caches: cookies, storage and service workers stay.
+pub fn clear_cache_on_new_song(view: &WebView, log: impl Fn(&str) + Clone + Send + 'static) {
+    let songs = RefCell::new(Songs::default());
+    // One at a time, so skipping through songs clears no more than once every `CLEAR_AFTER`.
+    let waiting = Rc::new(Cell::new(false));
+    view.webview().connect_title_notify(move |page| {
+        if !page.title().is_some_and(|title| songs.borrow_mut().is_new(&title)) || waiting.replace(true) {
+            return;
+        }
+        let (page, waiting, log) = (page.clone(), waiting.clone(), log.clone());
+        gtk::glib::timeout_add_local_once(CLEAR_AFTER, move || {
+            waiting.set(false);
+            // A window that is shown stays as it is.
+            if page.is_mapped() {
+                return;
+            }
+            let Some(store) = page.website_data_manager() else { return };
+            store.clear(
+                WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE,
+                // All of it: the span only reaches back from now, never to older entries alone.
+                gtk::glib::TimeSpan::from_seconds(0),
+                None::<&gtk::gio::Cancellable>,
+                move |done| match done {
+                    Ok(()) => log("cache cleared"),
+                    Err(e) => log(&format!("cache not cleared: {e}")),
+                },
+            );
+        });
+    });
 }
 
 /// A Wayland window cannot place itself, so nothing is asked about the screen and the window
