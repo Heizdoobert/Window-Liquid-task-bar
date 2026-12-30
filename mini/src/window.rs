@@ -166,7 +166,6 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
         let log = log.clone();
         move |address| route(address, local.as_deref(), &log)
     })?;
-    #[cfg(target_os = "linux")]
     platform::clear_cache_on_new_song(&webview, {
         let log = log.clone();
         move |text| log.line(text)

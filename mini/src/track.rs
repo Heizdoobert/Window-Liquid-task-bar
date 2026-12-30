@@ -1,5 +1,10 @@
 //! Which of the page's titles is a new song.
 
+use std::time::Duration;
+
+/// How long after a new song's title the cache is cleared: the song is playing by then.
+pub const CLEAR_AFTER: Duration = Duration::from_secs(5);
+
 /// The title between songs and during an advert.
 const PLAIN: &str = "YouTube Music";
 

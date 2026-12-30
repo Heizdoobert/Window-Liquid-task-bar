@@ -283,7 +283,7 @@ Lý do: panel hiện và tắt trong một khung hình, wallpaper và âm thanh 
 
 Gồm extension `linux/liquid-dock@heizdoobert` (dải ở đáy màn hình chính: tranh pixel, chip "đang phát" có con lăn chỉnh âm lượng, nút Mini player, và nút app đã ghim cùng app đang chạy trong `apps.js`; không có cài đặt) và `liquid-mini` chạy trên Linux (WebKitGTK). Cách cài: README, mục Linux. CI có thêm job `linux` (`ubuntu-24.04`) chỉ build, clippy `-D warnings` và test `-p liquid-mini`.
 
-`liquid-mini` trên Linux xóa cache HTTP (đĩa và bộ nhớ) của WebKit 5 giây sau khi sang bài mới, chỉ khi cửa sổ đang ẩn; không đụng cookie, localStorage, IndexedDB, service worker, HSTS. Việc này giữ đĩa gọn; **không** thấy giảm RAM.
+`liquid-mini` trên Linux xóa cache HTTP (đĩa và bộ nhớ) của WebKit 5 giây sau khi sang bài mới, chỉ khi cửa sổ đang ẩn; không đụng cookie, localStorage, IndexedDB, service worker, HSTS. Việc này giữ đĩa gọn; **không** thấy giảm RAM. Trên Windows cũng vậy, nhưng chỉ xóa cache đĩa của WebView2 (`DISK_CACHE`), khi cửa sổ đang ẩn hoặc thu nhỏ. Bản Windows **chưa** chạy trên máy Windows thật: chưa kiểm cache có được xóa, dung lượng đĩa, việc giữ đăng nhập, và runtime cũ không có `ICoreWebView2Profile2`.
 
 WebKit của `liquid-mini` trên Linux có giới hạn bộ nhớ 1500 MB (web process qua một phần ba thì bỏ bớt thứ tạo lại được, không bao giờ kết thúc trang). Dữ liệu và cookie vẫn ở đúng thư mục, đúng định dạng cũ. Chưa kiểm việc giữ đăng nhập bằng tài khoản thật.
 

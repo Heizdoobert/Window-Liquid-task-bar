@@ -20,7 +20,7 @@ use gtk::prelude::*;
 use javascriptcore::ValueExt as _;
 use liquid_mini::place::Rect;
 use liquid_mini::search::{self, Request};
-use liquid_mini::track::Songs;
+use liquid_mini::track::{CLEAR_AFTER, Songs};
 use liquid_mini::{policy, qa as test_page, xdg};
 use tao::platform::unix::WindowExtUnix as _;
 use tao::window::Window;
@@ -397,9 +397,6 @@ pub fn build_web_view(
     });
     Ok(web_view)
 }
-
-/// How long after a new song's title the cache is cleared: the song is playing by then.
-const CLEAR_AFTER: Duration = Duration::from_secs(5);
 
 /// Drops WebKit's cached responses a moment after each new song, while the window is hidden.
 /// Only the two caches: cookies, storage and service workers stay.
