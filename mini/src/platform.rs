@@ -17,7 +17,7 @@ use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL};
 use windows::core::{HSTRING, PCWSTR, w};
 use wry::http::{Response, header};
-use wry::{MemoryUsageLevel, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 /// Where WebView2 serves the `qa` protocol.
 const QA_ORIGIN: &str = "http://qa.localhost/";
@@ -35,6 +35,11 @@ pub fn data_dir(qa: bool) -> Result<PathBuf, Box<dyn Error>> {
     }
     let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
     Ok(PathBuf::from(local).join("liquid-taskbar").join("mini"))
+}
+
+/// A builder for the web view that keeps its data in `data`.
+pub fn web_view_builder(context: &mut Option<WebContext>, data: PathBuf) -> WebViewBuilder<'_> {
+    WebViewBuilder::new_with_web_context(context.insert(WebContext::new(Some(data))))
 }
 
 /// Serves the page of a QA run and its clip, and says where.

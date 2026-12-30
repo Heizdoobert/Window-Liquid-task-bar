@@ -285,6 +285,8 @@ Gồm extension `linux/liquid-dock@heizdoobert` (dải ở đáy màn hình chí
 
 `liquid-mini` trên Linux xóa cache HTTP (đĩa và bộ nhớ) của WebKit 5 giây sau khi sang bài mới, chỉ khi cửa sổ đang ẩn; không đụng cookie, localStorage, IndexedDB, service worker, HSTS. Việc này giữ đĩa gọn; **không** thấy giảm RAM.
 
+WebKit của `liquid-mini` trên Linux có giới hạn bộ nhớ 1500 MB (web process qua một phần ba thì bỏ bớt thứ tạo lại được, không bao giờ kết thúc trang). Dữ liệu và cookie vẫn ở đúng thư mục, đúng định dạng cũ. Chưa kiểm việc giữ đăng nhập bằng tài khoản thật.
+
 ### Đã kiểm, chỉ trong container (2026-12-24)
 
 - **Ubuntu 26.04 và 24.04**: build `--locked --release`, clippy `-D warnings`, test `-p liquid-mini` đều exit 0 (12 passed). Job `linux` trên GitHub **chưa chạy lần nào**.
