@@ -1064,19 +1064,23 @@ mod tests {
             0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2] + 0.05
         };
         let rgb = |c: liquid_look::theme::Color| [c.r, c.g, c.b].map(|v| f32::from(v) / 255.0);
-        for dark in [false, true] {
-            let s = Style::new(Theme::default(), dark, GlassMode::Solid, 30, None).framed();
-            let p = s.palette();
-            let amber = liquid_look::theme::Paint { color: p.paused, opacity: PLATE_AMBER };
-            for parchment in [frame::PARCHMENT, frame::PARCHMENT_SHADE] {
-                let [_, r, g, b] = parchment.to_be_bytes();
-                let back = rgb(liquid_look::theme::Color { r, g, b });
-                for face in [p.active, p.hover, amber] {
-                    let c = rgb(face.color);
-                    let under = lum(std::array::from_fn(|n| c[n] * face.opacity + back[n] * (1.0 - face.opacity)));
-                    for ink in [s.text(Fill::Active), p.text_secondary] {
-                        let ink = lum(rgb(ink));
-                        assert!(under.max(ink) / under.min(ink) >= 4.5, "dark {dark}, {parchment:06x}, {face:?}");
+        use liquid_look::sprites::Phase;
+        for phase in [Phase::Morning, Phase::Day, Phase::Dusk, Phase::Night] {
+            for dark in [false, true] {
+                let s = Style::new(Theme::default(), dark, GlassMode::Solid, 30, None).framed(phase);
+                let p = s.palette();
+                let amber = liquid_look::theme::Paint { color: p.paused, opacity: PLATE_AMBER };
+                let col = frame::colours(phase);
+                for parchment in [col.parchment, col.shade] {
+                    let [_, r, g, b] = parchment.to_be_bytes();
+                    let back = rgb(liquid_look::theme::Color { r, g, b });
+                    for face in [p.active, p.hover, amber] {
+                        let c = rgb(face.color);
+                        let under = lum(std::array::from_fn(|n| c[n] * face.opacity + back[n] * (1.0 - face.opacity)));
+                        for ink in [s.text(Fill::Active), p.text_secondary] {
+                            let ink = lum(rgb(ink));
+                            assert!(under.max(ink) / under.min(ink) >= 4.5, "{phase:?}, dark {dark}, {parchment:06x}, {face:?}");
+                        }
                     }
                 }
             }

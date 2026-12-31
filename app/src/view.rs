@@ -391,7 +391,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let inset = edge(app).inset(room);
     let m = metrics(app);
     // The wooden frame draws with its own ink, put back when this is dropped.
-    let framed = m.frame.then(crate::liquid::framed);
+    let framed = m.frame.then(|| crate::liquid::framed(app.status.moment.phase));
     // Under everything, the frame or the glass: live (what is behind the dock) or from the
     // wallpaper.
     match b.behind.as_ref().filter(|x| x.has_frame) {
@@ -652,13 +652,15 @@ fn draw_shelf(app: &mut App, i: usize, l: &Layout, inset: f32) {
     }
 }
 
-/// The wooden frame over the whole dock `at`, made again when the dock's size changes.
+/// The wooden frame over the whole dock `at`, made again when the dock's size or the phase
+/// changes.
 fn draw_frame(app: &mut App, i: usize, at: Rect) {
-    let key = format!("frame:{i}");
+    let phase = app.status.moment.phase;
+    let key = format!("frame:{i}:{phase:?}");
     let (w, h) = (at.w as u32, at.h as u32);
     // (Also gone after the graphics were made again.)
     if app.gfx.raw_size(&key) != Some((w, h)) {
-        app.gfx.put_raw(&key, w, h, &frame::pixels(w, h, sprites::cell(at.h)));
+        app.gfx.put_raw(&key, w, h, &frame::pixels(w, h, sprites::cell(at.h), phase));
     }
     app.gfx.raw(&key, at, 1.0);
 }

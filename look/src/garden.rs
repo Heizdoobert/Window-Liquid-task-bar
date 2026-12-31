@@ -13,21 +13,25 @@ pub const ROWS: u32 = 34;
 const DRAWN: i32 = 954;
 
 const SPRING: &[(&str, i32)] = &[
-    ("tree", 40), ("tulip", 80), ("sprout", 104), ("lantern", 134), ("hen", 182), ("grass2", 220),
-    ("tree", 440), ("tallbloom", 480), ("grass", 504), ("tallbloom", 668), ("tree", 700), ("tallbloom", 1180),
-    ("tree", 1210), ("grass", 1370), ("grass", 1626), ("cat", 1680), ("daisy", 1724), ("fence", 1754),
-    ("tulip", 1786), ("tree", 1846),
+    ("tree", 38), ("bluebell", 74), ("tulip", 96), ("lantern", 134), ("hen", 182), ("sprout", 220),
+    ("tree", 434), ("tallbloom", 468), ("bluebell", 488), ("pot", 710), ("tulip", 742),
+    ("tallbloom", 942), ("tree", 962), ("bluebell", 996), ("tree", 1214), ("tulip", 1250), ("daisy", 1268),
+    ("bluebell", 1458), ("tallbloom", 1480), ("grass", 1622), ("cat", 1678), ("daisy", 1710),
+    ("fence", 1738), ("tulip", 1778), ("bluebell", 1818), ("tree", 1850),
 ];
 const SUMMER: &[(&str, i32)] = &[
-    ("sunflower", 36), ("sunflower", 66), ("melon", 90), ("lantern", 134), ("hen", 182), ("melon", 220),
-    ("berry", 440), ("grass", 476), ("sunflower", 670), ("sunflower", 696), ("melon", 726), ("berry", 1180),
-    ("melon", 1216), ("sunflower", 1370), ("berry", 1626), ("cat", 1680), ("melon", 1724), ("fence", 1762),
-    ("sunflower", 1796), ("berry", 1850),
+    ("sunflower", 38), ("sunflower", 62), ("melon", 86), ("lantern", 134), ("hen", 182), ("pot", 220),
+    ("sunflower", 434), ("grass2", 458), ("berry", 482), ("scarecrow", 706), ("melon", 748),
+    ("berry", 942), ("bluebell", 976), ("pot", 998), ("sunflower", 1214), ("melon", 1240),
+    ("berry", 1450), ("sunflower", 1484), ("pot", 1622), ("cat", 1678), ("melon", 1708),
+    ("fence", 1750), ("sunflower", 1798), ("grass", 1820), ("berry", 1854),
 ];
 const AUTUMN: &[(&str, i32)] = &[
-    ("maple", 40), ("pumpkin", 78), ("lantern", 134), ("hen", 182), ("mushroom", 224), ("maple", 448),
-    ("pumpkin", 486), ("maple", 690), ("mushroom", 728), ("pumpkin", 1180), ("maple", 1220), ("mushroom", 1370),
-    ("pumpkin", 1626), ("cat", 1680), ("mushroom", 1724), ("fence", 1762), ("pumpkin", 1796), ("maple", 1846),
+    ("maple", 38), ("pumpkin", 76), ("lantern", 134), ("hen", 182), ("mushroom", 220),
+    ("scarecrow", 434), ("sheaf", 476), ("grass", 504), ("maple", 718), ("mushroom", 754),
+    ("mushroom", 938), ("maple", 966), ("sheaf", 1004), ("pumpkin", 1214), ("mushroom", 1246),
+    ("maple", 1450), ("sheaf", 1488), ("grass2", 1622), ("cat", 1678), ("mushroom", 1710),
+    ("fence", 1746), ("pumpkin", 1792), ("maple", 1842),
 ];
 const WINTER: &[(&str, i32)] = &[
     ("pine", 40), ("snowman", 82), ("lantern_on", 134), ("pine", 188), ("pine", 450), ("snowman", 690),
@@ -49,6 +53,9 @@ const LEAVES: &[(&str, i32)] = &[
     ("leafr", 616), ("leaf", 1818), ("leafr", 426), ("leafr", 762),
 ];
 
+/// The groups of the middle: the places each starts and ends at.
+const GROUPS: [(i32, i32); 5] = [(434, 504), (706, 754), (938, 1004), (1214, 1268), (1450, 1488)];
+
 /// A sprite in the scene: name, left column and the row just under it.
 #[derive(Debug, PartialEq, Eq)]
 struct Piece {
@@ -56,6 +63,15 @@ struct Piece {
     x: i32,
     floor: i32,
     picture: Picture,
+}
+
+/// The column of a piece drawn at `x`: its group's share of the width, and its own place in the
+/// group at every width.
+fn standing(x: i32, w: i32) -> i32 {
+    match GROUPS.iter().find(|g| (g.0..=g.1).contains(&x)) {
+        Some(&(first, _)) => column(first, w) + (x - first) / 2,
+        None => column(x, w),
+    }
 }
 
 /// The column of the drawing's place `x` on a bar `w` cells wide.
@@ -102,7 +118,7 @@ fn pieces(moment: Moment, w: i32) -> Vec<Piece> {
     let piece = |&(name, at): &(&'static str, i32)| {
         let name = stands(name, at, moment)?;
         let picture = picture(name, moment)?;
-        let x = column(at, w);
+        let x = standing(at, w);
         (x >= 0 && x + picture.w as i32 <= w).then_some((at, Piece { name, x, floor, picture }))
     };
     let mut out = Vec::new();
@@ -185,23 +201,72 @@ fn glow(canvas: &mut Canvas, cx: i32, cy: i32) {
     }
 }
 
+/// Cells to lower column `c` of a picture `w` wide, so that it follows the bar's rounded ends.
+fn curve(c: i32, w: i32) -> i32 {
+    let end = (2 * c + 1).min(2 * w - 2 * c - 1) as f32;
+    if end >= 15.0 { 0 } else { ((15.0 - (225.0 - (15.0 - end).powi(2)).sqrt()) / 2.0).round() as i32 }
+}
+
 /// Snow along the top edge, lower at the rounded ends and over the bar in drips.
 fn snow(canvas: &mut Canvas, phase: Phase) {
     for c in 1..canvas.w - 1 {
         let x = (c + 3) as f32;
-        let end = (2 * c + 1).min(2 * canvas.w - 2 * c - 1) as f32;
-        let curve = if end >= 15.0 { 0 } else { ((15.0 - (225.0 - (15.0 - end).powi(2)).sqrt()) / 2.0).round() as i32 };
+        let curve = curve(c, canvas.w);
         let up = 2 + ((x / 9.0).sin() + (x / 23.0 + 1.0).sin()).round() as i32;
         let drip = if (c + 3) % 29 < 2 { 2 } else { 0 };
         let down = 2 + i32::from((x / 7.0).sin() > 0.55) + drip;
         let (top, bottom) = (ABOVE - up.max(1) + curve, ABOVE + down + curve);
         for y in top..bottom {
-            let rgb = match y {
-                _ if y == bottom - 1 => 0xa9c2e6,
-                _ if y < top + 2 => 0xffffff,
-                _ => 0xe4eefb,
+            // Under side, lit top and body: by day and morning, at dusk and at night. Dusk and
+            // night have their own, soft blue-white, instead of the tint.
+            let (day, dusk, night) = match y {
+                _ if y == bottom - 1 => (0xa9c2e6, 0xa9a8c8, 0x8292bc),
+                _ if y < top + 2 => (0xffffff, 0xfbf2f2, 0xdde6f8),
+                _ => (0xe4eefb, 0xded9ea, 0xbccaea),
             };
-            canvas.dot(c, y, tinted(rgb, phase, false), 255);
+            let own = |rgb: u32| {
+                let [_, r, g, b] = rgb.to_be_bytes();
+                [r, g, b]
+            };
+            let rgb = match phase {
+                Phase::Dusk => own(dusk),
+                Phase::Night => own(night),
+                _ => tinted(day, phase, false),
+            };
+            canvas.dot(c, y, rgb, 255);
+        }
+    }
+}
+
+/// Cells of grass above the soil row at a column: 0 to 2, from fixed waves.
+fn grass_up(c: i32) -> i32 {
+    let x = (c + 3) as f32;
+    if (c + 3) % 17 == 0 || (c + 3) % 23 == 5 {
+        return 2;
+    }
+    let jag = ((c * 7 + c / 3) % 5 - 2) as f32 * 0.3;
+    (0.8 + 0.6 * (x / 11.0).sin() + 0.4 * (x / 3.1 + 2.0).sin() + jag).round().clamp(0.0, 2.0) as i32
+}
+
+/// Grass and soil on the top edge, 1 to 3 cells: only the soil row lies on the bar. On a bar with
+/// `rounded` ends it goes down with them.
+fn ground(canvas: &mut Canvas, moment: Moment, rounded: bool) {
+    let [tip, blade, soil] = match moment.season {
+        Season::Spring => [0xb6dc58, 0x6fa536, 0x6b4527],
+        Season::Summer => [0x86c23e, 0x4a8a2e, 0x5e3b22],
+        Season::Autumn => [0xecc055, 0xbc8430, 0x6b4224],
+        Season::Winter => return,
+    };
+    for c in 3..canvas.w - 3 {
+        let up = grass_up(c);
+        let drop = if rounded { curve(c, canvas.w) } else { 0 };
+        for y in ABOVE - up..=ABOVE {
+            let rgb = match y {
+                ABOVE if up > 0 => soil,
+                _ if y == ABOVE - up && (up > 0 || c % 3 == 0) => tip,
+                _ => blade,
+            };
+            canvas.dot(c, y + drop, tinted(rgb, moment.phase, false), 255);
         }
     }
 }
@@ -209,9 +274,9 @@ fn snow(canvas: &mut Canvas, phase: Phase) {
 /// One cell of morning dew on a plant: its first leaf green from the top, or for one with no
 /// green (the autumn plants and the blossom trees) its first cell inside the outline.
 fn dew(canvas: &mut Canvas, p: &Piece, moment: Moment) {
-    const PLANTS: [&str; 13] = [
+    const PLANTS: [&str; 14] = [
         "grass", "grass2", "sprout", "sunflower", "tulipshut", "daisyshut", "tree", "berry", "melon", "maple",
-        "pumpkin", "mushroom", "bluebell",
+        "pumpkin", "mushroom", "bluebell", "sheaf",
     ];
     if !PLANTS.contains(&p.name) {
         return;
@@ -236,8 +301,9 @@ fn firefly(canvas: &mut Canvas, x: i32, y: i32) {
     }
 }
 
-/// The garden at `moment` for a bar `w` cells wide: `w` by [`ROWS`] cells.
-pub fn scene(moment: Moment, w: u32) -> Picture {
+/// The garden at `moment` for a bar `w` cells wide: `w` by [`ROWS`] cells. `rounded` says that the
+/// bar's ends are round, as they are without the wooden frame.
+pub fn scene(moment: Moment, w: u32, rounded: bool) -> Picture {
     let wide = w as i32;
     let mut canvas = Canvas { w: wide, px: vec![0; (w * ROWS * 4) as usize] };
     let pieces = pieces(moment, wide);
@@ -250,6 +316,7 @@ pub fn scene(moment: Moment, w: u32) -> Picture {
     if season == Season::Winter {
         snow(&mut canvas, phase);
     }
+    ground(&mut canvas, moment, rounded);
     // Petals fall on everything; fallen leaves lie behind what stands there.
     if season == Season::Autumn {
         for &(name, at) in LEAVES {
@@ -265,8 +332,11 @@ pub fn scene(moment: Moment, w: u32) -> Picture {
         }
     }
     if let (Season::Spring, Some(light), Some(dark)) = (season, shade(b'P', moment, false), shade(b'p', moment, false)) {
-        for &(at, up) in PETALS {
-            let (x, y) = (column(at, wide), ABOVE - up / 2);
+        // Most petals lie on the grass; a few of the high ones are still falling.
+        for (n, &(at, up)) in PETALS.iter().enumerate() {
+            let falling = up > 0 && n % 6 == 2;
+            let c = column(at, wide);
+            let (x, y) = (c, if falling { ABOVE - up / 2 } else { ABOVE - grass_up(c) });
             canvas.dot(x, y, light, 255);
             canvas.dot(x + 1, y, light, 255);
             canvas.dot(x, y + 1, dark, 255);
@@ -320,12 +390,12 @@ mod tests {
     fn a_scene_is_34_rows_of_the_asked_width() {
         for moment in moments() {
             for w in [0, 1, 2, 40, 330, DRAWN as u32, 1900] {
-                let p = scene(moment, w);
+                let p = scene(moment, w, false);
                 assert_eq!((p.w, p.h), (w, ROWS));
                 assert_eq!(p.px.len(), (w * ROWS * 4) as usize);
                 assert!(p.px.chunks(4).all(|c| c[..3].iter().all(|&v| v <= c[3])), "premultiplied");
             }
-            assert_eq!(scene(moment, 954), scene(moment, 954));
+            assert_eq!(scene(moment, 954, false), scene(moment, 954, false));
         }
     }
 
@@ -333,6 +403,49 @@ mod tests {
     fn the_drawn_width_keeps_every_piece() {
         for (day, list) in DAYS.into_iter().zip([SPRING, SUMMER, AUTUMN, WINTER]) {
             assert_eq!(names(13, day).len(), list.len(), "{day}");
+        }
+    }
+
+    #[test]
+    fn a_group_keeps_its_spacing_at_any_width() {
+        for w in [700, DRAWN, 1700, 2560] {
+            for (first, last) in GROUPS {
+                assert_eq!(standing(last, w) - standing(first, w), (last - first) / 2, "{w}");
+            }
+        }
+    }
+
+    #[test]
+    fn grass_lies_along_the_edge_except_in_winter() {
+        for (day, green) in [(1, true), (8, true), (15, true), (22, false)] {
+            let p = scene(Moment::at(13, day), 954, false);
+            // The soil row is on the bar's first row, between any two pieces.
+            let soil = (3..951).all(|x| p.px[(ABOVE as usize * 954 + x) * 4 + 3] == 255);
+            if green {
+                assert!(soil, "{day}");
+            } else {
+                // (BGRA.) The tips, blades and soil of the other three seasons.
+                let grass = [0xb6dc58, 0x6fa536, 0x6b4527, 0x86c23e, 0x4a8a2e, 0x5e3b22, 0xecc055, 0xbc8430, 0x6b4224]
+                    .map(|rgb: u32| {
+                        let [_, r, g, b] = rgb.to_be_bytes();
+                        [b, g, r, 255]
+                    });
+                assert!(!p.px.as_chunks::<4>().0.iter().any(|c| grass.contains(c)), "{day}");
+            }
+        }
+    }
+
+    #[test]
+    fn grass_and_soil_follow_rounded_ends() {
+        for day in [1, 8, 15] {
+            let moment = Moment::at(13, day);
+            let (square, round) = (scene(moment, 954, false), scene(moment, 954, true));
+            let alpha = |p: &Picture, x: i32, y: i32| p.px[(y * 954 + x) as usize * 4 + 3];
+            for x in [3, 4, 949, 950] {
+                let top = ABOVE - grass_up(x);
+                assert_eq!((alpha(&square, x, top), alpha(&round, x, top)), (255, 0), "{day} {x}");
+                assert_eq!((alpha(&square, x, ABOVE + 1), alpha(&round, x, ABOVE + 1)), (0, 255), "{day} {x}");
+            }
         }
     }
 
@@ -365,8 +478,18 @@ mod tests {
     fn morning_leaves_dew_on_the_plants() {
         let dew = [0xff, 0xfa, 0xe8, 255];
         for day in [1, 8, 15] {
-            assert!(scene(Moment::at(6, day), 954).px.chunks(4).any(|c| c == dew), "{day}");
-            assert!(!scene(Moment::at(13, day), 954).px.chunks(4).any(|c| c == dew), "{day}");
+            assert!(scene(Moment::at(6, day), 954, false).px.chunks(4).any(|c| c == dew), "{day}");
+            assert!(!scene(Moment::at(13, day), 954, false).px.chunks(4).any(|c| c == dew), "{day}");
+        }
+    }
+
+    #[test]
+    fn snow_stays_white_after_dark() {
+        // (BGRA.) The lit tops of the snow at dusk and night, on the ground and on the snowman.
+        for (hour, lit) in [(18, [0xf2, 0xf2, 0xfb, 255]), (22, [0xf8, 0xe6, 0xdd, 255])] {
+            let moment = Moment::at(hour, 22);
+            assert!(scene(moment, 954, false).px.chunks(4).any(|c| c == lit), "{hour}");
+            assert!(picture("snowman", moment).unwrap().px.chunks(4).any(|c| c == lit), "{hour}");
         }
     }
 
@@ -374,7 +497,7 @@ mod tests {
     fn a_lit_lamp_glows_only_at_dusk_and_night() {
         // The glow is the only warm see-through light: half-clear pixels near the left lantern.
         let glows = |moment| {
-            let p = scene(moment, DRAWN as u32);
+            let p = scene(moment, DRAWN as u32, false);
             (0..ROWS as usize).any(|y| (50..80).any(|x| p.px[(y * DRAWN as usize + x) * 4 + 3] == 105))
         };
         for moment in moments() {

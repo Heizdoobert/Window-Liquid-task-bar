@@ -253,6 +253,9 @@ impl App {
                 crate::log(&format!("decor {:?} {:?}", s.moment.phase, s.moment.season));
                 // Or every phase of every season stays in graphics memory.
                 self.gfx.drop_raws("shelf:");
+                if s.moment.phase != self.status.moment.phase {
+                    self.gfx.drop_raws("frame:");
+                }
             }
             // The open panel shows the volume, which another program may have changed.
             self.popup.dirty = true;

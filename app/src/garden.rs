@@ -20,7 +20,7 @@ pub struct Garden {
     pub window: Option<HWND>,
     /// What the picture was last made for (cells wide, cell size, moment), and whether Windows
     /// took it.
-    key: Option<(u32, u32, Moment)>,
+    key: Option<(u32, u32, Moment, bool)>,
     drawn: bool,
     at: (i32, i32),
     /// The window is on screen, also while it fades.
@@ -73,6 +73,8 @@ pub fn sync(app: &mut App, i: usize) {
     let on = app.store.flag("garden") && crate::view::edge(app) == crate::layout::Edge::Bottom && !crate::liquid::style().high_contrast();
     let moment = app.status.moment;
     let still = app.gfx.away || !crate::glass::motion_allowed(app.gfx.software());
+    let m = crate::view::metrics(app);
+    let rounded = !m.frame && m.radius > 0.0;
     let b = &mut app.bars[i];
     let k = cell(b.h as f32);
     let cells = b.w.max(0) as u32 / k;
@@ -81,9 +83,9 @@ pub fn sync(app: &mut App, i: usize) {
     let g = &mut b.garden;
     let Some(window) = g.window else { return };
     let mut wanted = on && !b.covered && b.shown >= 1.0 && !g.blocked && cells > 0;
-    if wanted && g.key != Some((cells, k, moment)) {
-        g.key = Some((cells, k, moment));
-        let picture = scene(moment, cells);
+    if wanted && g.key != Some((cells, k, moment, rounded)) {
+        g.key = Some((cells, k, moment, rounded));
+        let picture = scene(moment, cells, rounded);
         let size = SIZE { cx: (cells * k) as i32, cy: (ROWS * k) as i32 };
         match show_picture(window, at, size, &enlarge(&picture, k), g.alpha) {
             Ok(()) => {

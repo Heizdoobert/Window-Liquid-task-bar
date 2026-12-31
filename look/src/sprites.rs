@@ -129,6 +129,27 @@ pub(crate) fn tinted(rgb: u32, phase: Phase, bright: bool) -> [u8; 3] {
     [of(r, 0), of(g, 1), of(b, 2)]
 }
 
+/// The snowman's white and its shaded side from dusk on: soft blue-white, as the snow is, and
+/// not the night's tint, which turns white into a water blue.
+fn snowman(c: u8, phase: Phase) -> Option<[u8; 3]> {
+    let rgb = match (phase, c) {
+        (Phase::Dusk, b'X') => 0xfbf2f2,
+        (Phase::Dusk, b'c') => 0xd2cce0,
+        (Phase::Night, b'X') => 0xdde6f8,
+        (Phase::Night, b'c') => 0xacbbe0,
+        _ => return None,
+    };
+    let [_, r, g, b] = u32::to_be_bytes(rgb);
+    Some([r, g, b])
+}
+
+/// `rgb` by night with its hue kept.
+fn dim(rgb: u32) -> [u8; 3] {
+    let [_, r, g, b] = rgb.to_be_bytes();
+    let of = |v: u8, mul: u32, add: u32| (u32::from(v) * mul / 100 + add).min(255) as u8;
+    [of(r, 84, 12), of(g, 80, 10), of(b, 76, 16)]
+}
+
 /// The sprite called `name` at `moment`, outlined and cut to what shows.
 pub fn picture(name: &str, moment: Moment) -> Option<Picture> {
     let grid = SPRITES.iter().find(|s| s.0 == name)?.1;
@@ -138,7 +159,15 @@ pub fn picture(name: &str, moment: Moment) -> Option<Picture> {
     let mut cells = vec![None; w * h];
     for (y, row) in grid.iter().enumerate() {
         for (x, c) in row.bytes().enumerate() {
-            cells[(y + 1) * w + x + 1] = shade(c, moment, bright);
+            // The snowman takes the soft colours of the snow he stands on. The awake cat and the
+            // unlit lantern have nothing lit and little that is pale: the night's blue would
+            // leave them a dull blue-grey, so they keep their own hues, only dimmer.
+            let own = match name {
+                "snowman" => snowman(c, moment.phase),
+                "cat" | "lantern_off" if moment.phase == Phase::Night => colour(c).map(dim),
+                _ => None,
+            };
+            cells[(y + 1) * w + x + 1] = own.or_else(|| shade(c, moment, bright));
         }
     }
     let outline = match name {
@@ -550,6 +579,21 @@ pub const SPRITES: &[(&str, &[&str])] = &[
         "...cXXcccdd...",
         "....ccddd.....",
     ]),
+    ("sheaf", &[
+        "..Y...Y..y....",
+        ".Y.Y..Y.y..y..",
+        "..Y.Y.y.y.y.z.",
+        "..yY.Yyyy.yz..",
+        "...yYYyyyyz...",
+        "....YYyyzz....",
+        "....rrrrrs....",
+        "....YYyyzz....",
+        "...YYzyyzzz...",
+        "...Yyzyyzyz...",
+        "..YYyzyyzyzz..",
+        "..Yyzyyzyyzz..",
+        ".YyyzyyzyyzZz.",
+    ]),
     ("sprout", &[
         ".GG....GG.",
         "GGGg..GGGg",
@@ -816,7 +860,7 @@ mod tests {
             }
             assert!(SPRITES[..i].iter().all(|s| s.0 != *name), "{name}");
         }
-        assert_eq!(SPRITES.len(), 37);
+        assert_eq!(SPRITES.len(), 38);
     }
 
     #[test]
@@ -887,6 +931,17 @@ mod tests {
     }
 
     #[test]
+    fn the_awake_cat_and_the_unlit_lantern_keep_their_hues_at_night() {
+        let has = |name, rgb: [u8; 3]| picture(name, Moment::at(22, 8)).unwrap().px.chunks(4).any(|c| c == [rgb[2], rgb[1], rgb[0], 255]);
+        // The cat's orange and the lantern post's wood stay warm.
+        for (name, c) in [("cat", 0xffad45), ("lantern_off", 0xd99a55)] {
+            let [r, g, b] = dim(c);
+            assert!(r > g && g > b, "{name}");
+            assert!(has(name, [r, g, b]), "{name}");
+        }
+    }
+
+    #[test]
     fn pictures_are_outlined_and_cut_to_what_shows() {
         let noon = Moment::at(13, 8);
         let lantern = picture("lantern", noon).unwrap();
@@ -906,7 +961,8 @@ mod tests {
     #[test]
     fn closed_flowers_and_the_sleeping_cat_are_brighter_at_night() {
         let night = Moment::at(22, 8);
-        for (name, _) in SPRITES {
+        // (The awake cat and the unlit lantern are not tinted: see the test below.)
+        for (name, _) in SPRITES.iter().filter(|s| !["cat", "lantern_off"].contains(&s.0)) {
             let bright = ["tulipshut", "daisyshut", "sunshut", "catsleep"].contains(name);
             let (grid, p) = (SPRITES.iter().find(|s| s.0 == *name).unwrap().1, picture(name, night).unwrap());
             let c = grid.iter().flat_map(|r| r.bytes()).find(|&c| c != b'.' && !b"1234".contains(&c)).unwrap();
