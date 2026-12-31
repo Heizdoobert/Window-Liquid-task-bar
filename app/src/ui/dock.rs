@@ -436,7 +436,7 @@ impl App {
         let full = fg != 0 && !self.qa && (busy || (covers_screen(HWND(fg as *mut _)) && !(over && !game_window(HWND(fg as *mut _)))));
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
         if !self.qa {
-            crate::garden::front_changed(self, fg, overlay);
+            crate::garden::front_changed(self, fg);
         }
         crate::watch_edge(self.main, self.hides());
         for i in 0..self.bars.len() {
@@ -1040,7 +1040,7 @@ fn game_window(h: HWND) -> bool {
     LIBRARIES.iter().any(|l| exe.contains(l)) || crate::platform::known_game(&exe)
 }
 
-fn covers_screen(h: HWND) -> bool {
+pub fn covers_screen(h: HWND) -> bool {
     if shell_overlay(h) {
         return false;
     }

@@ -9,10 +9,10 @@ use liquid_look::sprites::{Moment, cell, enlarge};
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
+use crate::logic::{Front, garden_hidden};
 use crate::ui::App;
 
 #[derive(Default)]
@@ -24,8 +24,8 @@ pub struct Garden {
     drawn: bool,
     at: (i32, i32),
     pub shown: bool,
-    /// The maximized window in front on the dock's screen, 0 for none.
-    maximized: isize,
+    /// The screen's front window is maximized or fills it (`front_changed`).
+    blocked: bool,
 }
 
 /// A failure is logged once; the dock works on without its garden.
@@ -38,6 +38,10 @@ fn failed(what: &str, e: windows::core::Error) {
 }
 
 pub extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // Sized in pixels by `sync`: Windows' own resizing for a new scale would stretch it.
+    if msg == WM_DPICHANGED {
+        return LRESULT(0);
+    }
     // SAFETY: default handling for our own window.
     unsafe { DefWindowProcW(hwnd, msg, w, l) }
 }
@@ -65,7 +69,7 @@ pub fn sync(app: &mut App, i: usize) {
     let at = (b.x, b.y - ABOVE * k as i32);
     let g = &mut b.garden;
     let Some(window) = g.window else { return };
-    let mut wanted = on && !b.covered && b.shown >= 1.0 && g.maximized == 0 && cells > 0;
+    let mut wanted = on && !b.covered && b.shown >= 1.0 && !g.blocked && cells > 0;
     if wanted && g.key != Some((cells, k, moment)) {
         g.key = Some((cells, k, moment));
         let picture = scene(moment, cells);
@@ -108,12 +112,12 @@ pub fn sync(app: &mut App, i: usize) {
     }
 }
 
-/// After dock `i` or its garden went to the top: the open pop-up and launcher go over them again.
+/// After dock `i` or its garden went to the top: the open launcher goes over them again, then its pop-up.
 pub fn under_popups(app: &App, i: usize) {
     if !app.bars[i].garden.shown {
         return;
     }
-    for window in [app.popup.hwnd, app.launcher.hwnd] {
+    for window in [app.launcher.hwnd, app.popup.hwnd] {
         // SAFETY: restacks our own visible window without moving or activating it.
         unsafe {
             if IsWindowVisible(window).as_bool() {
@@ -123,34 +127,45 @@ pub fn under_popups(app: &App, i: usize) {
     }
 }
 
-/// Notes which screen's front window is maximized (`front`, 0 for none), for the next `sync` of
-/// each dock. A window of ours or of the shell's (`ours`) in front changes nothing, and a
-/// screen without the front window keeps its own until that is no longer maximized there.
-pub fn front_changed(app: &mut App, front: isize, ours: bool) {
+/// Notes for each screen whether its front window is maximized or fills it, for the next `sync`
+/// of each dock. The window in front (`front`) speaks for its screen when it is one the dock
+/// lists or fills the screen; else, and for the other screens, the topmost listed window does.
+pub fn front_changed(app: &mut App, front: isize) {
+    let listed = |h: HWND| app.tracker.tasks.iter().any(|t| t.hwnd == h.0 as isize);
+    let at = |h: HWND, pinned| {
+        let screen = crate::glass::screen_of_window(h)?.handle;
+        // SAFETY: reads which window owns this one.
+        let owner = unsafe { GetAncestor(h, GA_ROOTOWNER) };
+        // A dialog keeps its maximized program's garden away.
+        let owner_blocks = owner != h && blocks(owner) && crate::glass::screen_of_window(owner).is_some_and(|s| s.handle == screen);
+        Some(Front { screen, blocks: blocks(h) || owner_blocks, pinned })
+    };
     let front = HWND(front as *mut _);
-    let mut pid = 0;
-    // SAFETY: writes the window's process ID into a local.
-    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
-    // SAFETY: reads this process's ID.
-    let ours = ours || front.is_invalid() || pid == unsafe { GetCurrentProcessId() };
-    let front_screen = crate::glass::screen_of_window(front).map(|s| s.handle);
-    for i in 0..app.bars.len() {
-        let screen = app.bars[i].screen.handle;
-        let was = app.bars[i].garden.maximized;
-        app.bars[i].garden.maximized = if !ours && front_screen == Some(screen) {
-            if maximized(front) { front.0 as isize } else { 0 }
-        } else {
-            let old = HWND(was as *mut _);
-            let still = was != 0 && maximized(old) && crate::glass::screen_of_window(old).map(|s| s.handle) == Some(screen);
-            if still { was } else { 0 }
-        };
+    let mut windows = Vec::new();
+    if !front.is_invalid() && (listed(front) || crate::ui::covers_screen(front)) {
+        windows.extend(at(front, false));
+    }
+    // SAFETY: walks the top-level windows from the top down.
+    let top = unsafe { GetTopWindow(None) }.ok();
+    // SAFETY: the window under one. (Bounded: the order can change during the walk.)
+    let all = std::iter::successors(top, |&h| unsafe { GetWindow(h, GW_HWNDNEXT) }.ok()).take(10_000);
+    for h in all.filter(|&h| listed(h)) {
+        // SAFETY: reads a window's state and style.
+        let (away, ex) = unsafe { (IsIconic(h).as_bool() || !IsWindowVisible(h).as_bool(), GetWindowLongW(h, GWL_EXSTYLE) as u32) };
+        if !away && !crate::tasks::cloaked(h) {
+            windows.extend(at(h, ex & WS_EX_TOPMOST.0 != 0));
+        }
+    }
+    let screens: Vec<isize> = app.bars.iter().map(|b| b.screen.handle).collect();
+    for (b, hidden) in app.bars.iter_mut().zip(garden_hidden(&screens, &windows)) {
+        b.garden.blocked = hidden;
     }
 }
 
-fn maximized(h: HWND) -> bool {
+fn blocks(h: HWND) -> bool {
     // SAFETY: reads a window's state.
-    let shown = unsafe { IsZoomed(h).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
-    shown && !crate::tasks::cloaked(h)
+    let maximized = unsafe { IsZoomed(h).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
+    (maximized && !crate::tasks::cloaked(h)) || crate::ui::covers_screen(h)
 }
 
 /// Gives the layered window its picture (premultiplied BGRA rows, `size`) at `at`.

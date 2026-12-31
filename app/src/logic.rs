@@ -8,6 +8,24 @@ pub fn fit(v: i32, lo: i32, hi: i32) -> i32 {
     v.min(hi).max(lo)
 }
 
+/// A window that may decide whether a screen's garden shows.
+#[derive(Clone, Copy, Debug)]
+pub struct Front {
+    pub screen: isize,
+    /// Maximized or filling its screen, itself or the window that owns it.
+    pub blocks: bool,
+    /// Kept on top without being in front: a small player, say.
+    pub pinned: bool,
+}
+
+/// For each of `screens`, whether its garden hides. `windows` go from front to back, the one in
+/// front of all first: the first on a screen decides for it, but a pinned one only when it
+/// blocks.
+pub fn garden_hidden(screens: &[isize], windows: &[Front]) -> Vec<bool> {
+    let decides = |s: isize| windows.iter().find(|w| w.screen == s && (w.blocks || !w.pinned));
+    screens.iter().map(|&s| decides(s).is_some_and(|w| w.blocks)).collect()
+}
+
 /// Moves `from` to where `to` is in `order`, the order running apps were dragged into. `shown`
 /// is what the dock shows now, in order: apps not dragged before join `order` first. Apps
 /// closed since keep their places for when they open again.
@@ -107,6 +125,18 @@ mod tests {
         assert_eq!(order, keys("bac"));
         reorder(&mut order, &keys("bbbaac"), "b", "b");
         assert_eq!(order, keys("bac"));
+    }
+
+    #[test]
+    fn a_screens_front_window_decides_for_its_garden() {
+        let at = |screen, blocks, pinned| Front { screen, blocks, pinned };
+        let hidden = |w: &[Front]| garden_hidden(&[1, 2], w);
+        assert_eq!(hidden(&[]), [false, false]);
+        assert_eq!(hidden(&[at(1, true, false)]), [true, false]);
+        // A normal window over a maximized one; the other screen has its own.
+        assert_eq!(hidden(&[at(1, false, false), at(1, true, false), at(2, true, false)]), [false, true]);
+        // A small window kept on top is passed over, a filling one is not.
+        assert_eq!(hidden(&[at(2, false, true), at(2, true, false), at(1, true, true)]), [true, true]);
     }
 
     #[test]

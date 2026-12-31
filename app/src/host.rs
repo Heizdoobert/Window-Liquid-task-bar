@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, perf, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
 use crate::messages::*;
@@ -2555,9 +2555,8 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
             return;
         }
         if WATCH_ZOOM.load(Ordering::Relaxed) {
-            // SAFETY: reads a window's state.
-            let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
-            if FRONT_ZOOMED.swap(zoomed, Ordering::Relaxed) != zoomed {
+            let now = maximized_on(hwnd);
+            if FRONT_MAXIMIZED.swap(now, Ordering::Relaxed) != now {
                 post(main, WM_REFRESH, 0);
             }
         }
@@ -2569,9 +2568,15 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         }
         return;
     }
-    // Another window in front: its screen is the one a move is told from.
-    if event == EVENT_SYSTEM_FOREGROUND && WATCH_SCREEN.load(Ordering::Relaxed) {
-        see_front_screen(hwnd);
+    // Another window in front: what a move or a maximize is told from, and whose moves to watch.
+    if event == EVENT_SYSTEM_FOREGROUND {
+        if WATCH_SCREEN.load(Ordering::Relaxed) {
+            see_front_screen(hwnd);
+        }
+        FRONT_MAXIMIZED.store(maximized_on(hwnd), Ordering::Relaxed);
+        if MOVE_HOOK.load(Ordering::Relaxed) != 0 {
+            hook_front(hwnd);
+        }
     }
     if event == EVENT_OBJECT_SHOW {
         let class = tasks::class_of(hwnd);
@@ -2587,18 +2592,48 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
 static FRONT_SCREEN: AtomicIsize = AtomicIsize::new(0);
 /// Whether the hook on windows moving is wanted (`layout::move_watch`).
 static WATCH_SCREEN: AtomicBool = AtomicBool::new(false);
-/// Whether the hook also looks for the window in front being maximized or restored, and
-/// whether it was when last seen.
+/// Whether the hook also looks for the window in front being maximized or restored, and the
+/// screen it was maximized on when last seen (0: it was not).
 static WATCH_ZOOM: AtomicBool = AtomicBool::new(false);
-static FRONT_ZOOMED: AtomicBool = AtomicBool::new(false);
-/// The hook on windows moving.
+static FRONT_MAXIMIZED: AtomicIsize = AtomicIsize::new(0);
+/// The hook on windows moving, and the process whose windows it watches.
 static MOVE_HOOK: AtomicIsize = AtomicIsize::new(0);
+static HOOKED_PID: AtomicU32 = AtomicU32::new(0);
 
 /// Stores the screen `hwnd` is on. Returns (the one stored before, this one).
 fn see_front_screen(hwnd: HWND) -> (isize, isize) {
     // SAFETY: a plain lookup.
     let screen = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) }.0 as isize;
     (FRONT_SCREEN.swap(screen, Ordering::Relaxed), screen)
+}
+
+fn maximized_on(hwnd: HWND) -> isize {
+    // SAFETY: plain lookups.
+    unsafe { if IsZoomed(hwnd).as_bool() { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize } else { 0 } }
+}
+
+/// Sets or drops the hook on windows moving, as wanted: for the process of `front` only, so that
+/// other programs' moves wake nothing. (Only the window in front is looked at.)
+fn hook_front(front: HWND) {
+    let on = WATCH_SCREEN.load(Ordering::Relaxed) || WATCH_ZOOM.load(Ordering::Relaxed);
+    let mut pid = 0;
+    // SAFETY: writes the window's process ID into a local.
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    let hook = MOVE_HOOK.load(Ordering::Relaxed);
+    // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
+    // removed with the handle it gave.
+    unsafe {
+        if hook != 0 && (!on || HOOKED_PID.load(Ordering::Relaxed) != pid) {
+            let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut _));
+            MOVE_HOOK.store(0, Ordering::Relaxed);
+        }
+        if on && MOVE_HOOK.load(Ordering::Relaxed) == 0 {
+            // (`pid` 0, nothing in front: all processes, until a window comes forward.)
+            let h = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            MOVE_HOOK.store(h.0 as isize, Ordering::Relaxed);
+            HOOKED_PID.store(pid, Ordering::Relaxed);
+        }
+    }
 }
 
 /// Watches for the window in front going to another screen (with `windows_on = "same-monitor"`,
@@ -2609,24 +2644,14 @@ pub fn watch_moves(app: &App) {
     let zoom = !app.qa && app.store.config().garden && app.store.config().edge == crate::config::Edge::Bottom;
     WATCH_SCREEN.store(screens, Ordering::Relaxed);
     WATCH_ZOOM.store(zoom, Ordering::Relaxed);
-    let on = screens || zoom;
+    // SAFETY: reads which window is in front.
+    let front = unsafe { GetForegroundWindow() };
     if screens {
         // Again at every call: a new screen layout has new handles.
-        // SAFETY: reads which window is in front.
-        see_front_screen(unsafe { GetForegroundWindow() });
+        see_front_screen(front);
     }
-    let hook = MOVE_HOOK.load(Ordering::Relaxed);
-    // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
-    // removed with the handle it gave.
-    unsafe {
-        if on && hook == 0 {
-            let h = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            MOVE_HOOK.store(h.0 as isize, Ordering::Relaxed);
-        } else if !on && hook != 0 {
-            let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut _));
-            MOVE_HOOK.store(0, Ordering::Relaxed);
-        }
-    }
+    FRONT_MAXIMIZED.store(maximized_on(front), Ordering::Relaxed);
+    hook_front(front);
 }
 
 fn hook_events(qa: bool) {
