@@ -1,13 +1,10 @@
 //! The look in force: theme, light or dark, glass mode, or the system's high-contrast colours.
 //! Drawing code takes every colour from here.
 
-use crate::frame::PARCHMENT;
+use crate::frame;
 use crate::mode::GlassMode;
+use crate::sprites::Phase;
 use crate::theme::{Color, Paint, Palette, Theme};
-
-/// The inks on the wooden frame's parchment.
-const INK: u32 = 0x3b2018;
-const INK_SECOND: u32 = 0x5b3420;
 
 /// Core tint from which secondary text may use its own, weaker colour.
 const DIM_TINT: f32 = 0.78;
@@ -83,10 +80,11 @@ impl Style {
         }
     }
 
-    /// The bar's look on the wooden frame's parchment (`frame.rs`): both palettes replaced, by
-    /// ink on an opaque bar. Panels, menus and the launcher keep `self`. Not for high contrast,
+    /// The bar's look on the wooden frame's parchment (`frame.rs`) at `phase`: both palettes
+    /// replaced, by ink on an opaque bar. Panels, menus and the launcher keep `self`. Not for high contrast,
     /// whose system colours stay.
-    pub fn framed(&self) -> Style {
+    pub fn framed(&self, phase: Phase) -> Style {
+        let c = frame::colours(phase);
         let rgb = |v: u32| {
             let [_, r, g, b] = v.to_be_bytes();
             Color { r, g, b }
@@ -95,14 +93,14 @@ impl Style {
         let mut s = self.clone();
         s.mode = GlassMode::Solid;
         for p in [&mut s.theme.light, &mut s.theme.dark] {
-            p.tint = paint(PARCHMENT, 1.0);
-            p.text_primary = rgb(INK);
-            p.text_secondary = rgb(INK_SECOND);
-            p.hover = paint(INK, 0.10);
-            p.active = paint(INK, 0.20);
-            p.accent = rgb(INK);
-            p.paused = rgb(0x8a3d00);
-            p.error = rgb(0x962624);
+            p.tint = paint(c.parchment, 1.0);
+            p.text_primary = rgb(c.ink);
+            p.text_secondary = rgb(c.ink_second);
+            p.hover = paint(c.ink, 0.10);
+            p.active = paint(c.ink, 0.20);
+            p.accent = rgb(c.ink);
+            p.paused = rgb(c.paused);
+            p.error = rgb(c.error);
         }
         s
     }
@@ -171,7 +169,7 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::{PARCHMENT_SHADE, WOOD};
+    use crate::frame::WOOD;
     use crate::theme::MIN_TINT;
 
     fn channels(c: Color) -> [f32; 3] {
@@ -287,9 +285,9 @@ mod tests {
 
     #[test]
     fn ink_is_readable_on_the_parchment() {
-        for dark in [false, true] {
-            let s = Style::new(Theme::default(), dark, GlassMode::Live, 30, None).framed();
-            for parchment in [PARCHMENT, PARCHMENT_SHADE] {
+        for (dark, phase) in [false, true].into_iter().flat_map(|d| [Phase::Morning, Phase::Day, Phase::Dusk, Phase::Night].map(|p| (d, p))) {
+            let s = Style::new(Theme::default(), dark, GlassMode::Live, 30, None).framed(phase);
+            for parchment in [frame::colours(phase).parchment, frame::colours(phase).shade] {
                 let [_, r, g, b] = parchment.to_be_bytes();
                 let back = channels(Color { r, g, b });
                 for fill in [Fill::None, Fill::Hover, Fill::Active] {
@@ -297,11 +295,11 @@ mod tests {
                     // The secondary colour too, on a button, whatever `text_dim` picks there.
                     for color in [s.text(fill), s.text_dim(fill), s.palette().text_secondary] {
                         let r = ratio(channels(color), under);
-                        assert!(r >= 4.5, "dark {dark}, {fill:?}, {color:?}: {r:.2}");
+                        assert!(r >= 4.5, "{phase:?}, dark {dark}, {fill:?}, {color:?}: {r:.2}");
                     }
                     for color in [s.accent(fill), s.paused(fill), s.error(fill)] {
                         let r = ratio(channels(color), under);
-                        assert!(r >= 3.0, "dark {dark}, {fill:?}, {color:?}: {r:.2}");
+                        assert!(r >= 3.0, "{phase:?}, dark {dark}, {fill:?}, {color:?}: {r:.2}");
                     }
                 }
             }
@@ -313,7 +311,7 @@ mod tests {
         for dark in [false, true] {
             let panels = Style::new(Theme::default(), dark, GlassMode::Wallpaper, 30, None);
             let before = panels.clone();
-            let bar = panels.framed();
+            let bar = panels.framed(Phase::Night);
             assert_eq!(panels, before);
             assert_ne!(bar.palette(), panels.palette());
             // Only the palettes and the mode differ: sizes, radii and motion are the theme's.
