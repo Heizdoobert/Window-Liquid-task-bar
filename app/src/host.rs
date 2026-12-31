@@ -3099,21 +3099,18 @@ fn run_setup(quiet: bool) -> std::process::ExitCode {
     let start = match setup::next(done.fresh, quiet) {
         setup::Next::Nothing => false,
         setup::Next::Start => true,
-        setup::Next::Ask => {
-            let yes = message_box(TITLE, "Glassbar is installed. It is experimental: it hides Windows' taskbar and shows its own dock.\n\nTo get the taskbar back at any time press Ctrl+Alt+Shift+R (left Alt), or right-click the dock and choose Quit Glassbar.\n\nIf you choose Yes, Glassbar also starts every time you sign in. Dock settings > Start with Windows turns that off. If you choose No, it is in the Start menu.\n\nStart it now?", true);
-            if yes {
-                install::set_autostart(setup::autostart(done.fresh, false, true));
-            }
-            yes
-        }
+        setup::Next::Ask => message_box(TITLE, "Glassbar is installed. It is experimental: it hides Windows' taskbar and shows its own dock.\n\nTo get the taskbar back at any time press Ctrl+Alt+Shift+R (left Alt), or right-click the dock and choose Quit Glassbar.\n\nIf you choose Yes, Glassbar also starts every time you sign in. Dock settings > Start with Windows turns that off. If you choose No, it is in the Start menu.\n\nStart it now?", true),
     };
-    if start && !started_and_stayed(&done.target) {
-        if done.fresh {
-            install::set_autostart(false);
+    if start {
+        if !started_and_stayed(&done.target) {
+            taskbar::restore(&store::data_dir());
+            message_box(TITLE, "Glassbar could not stay open. Windows' taskbar should be back; if not, sign out and in.", false);
+            return std::process::ExitCode::FAILURE;
         }
-        taskbar::restore(&store::data_dir());
-        message_box(TITLE, "Glassbar could not stay open. Windows' taskbar should be back; if not, sign out and in.", false);
-        return std::process::ExitCode::FAILURE;
+        // Only now that the dock has proved itself does a first install start with Windows.
+        if done.fresh {
+            install::set_autostart(setup::autostart(done.fresh, false, true));
+        }
     }
     if done.warning.is_some() { std::process::ExitCode::FAILURE } else { std::process::ExitCode::SUCCESS }
 }
