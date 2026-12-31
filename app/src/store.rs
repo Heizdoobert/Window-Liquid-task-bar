@@ -194,6 +194,8 @@ impl Store {
                 "taskbarLabels": c.taskbar_labels,
                 "glassPanels": c.glass_panels,
                 "garden": c.garden,
+                "shelf": c.shelf,
+                "shelfItems": config::shelf_entries(&c.shelf_items),
             },
             "pins": pins,
             "recent": self.recent,

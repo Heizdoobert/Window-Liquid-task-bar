@@ -4,6 +4,7 @@
 
 use crate::draw::{Align, Color, Fit, Rect};
 use crate::glass;
+use liquid_look::sprites;
 use crate::icons::icon;
 use crate::liquid::Shape;
 use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, MENU_PAD, MENU_ROW, MENU_SEP, Metrics, Progress, Target};
@@ -396,6 +397,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
     if let Some(art) = l.art {
         draw_art_ends(app, art, inset);
     }
+    draw_shelf(app, i, &l, inset);
     let m = metrics(app);
     let round = m.button_radius * s;
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
@@ -440,6 +442,57 @@ pub fn draw_bar(app: &mut App, i: usize) {
     }
     let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).collect();
     uia::publish(app.bars[i].hwnd, "Taskbar", elements);
+}
+
+/// The shelf's items with room on dock `i`, laid out as `l`: the name and where it stands
+/// (dock pixels). None when the shelf is off or in high contrast.
+pub fn shelf_spots(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Rect)> {
+    let c = app.store.config();
+    let Some(b) = app.bars.get(i).filter(|_| c.shelf && !crate::liquid::style().high_contrast()) else { return Vec::new() };
+    let (w, h) = (b.w as f32, b.h as f32);
+    let k = sprites::cell(h);
+    let moment = app.status.moment;
+    let (names, items): (Vec<&'static str>, Vec<(u32, (u32, u32))>) = c
+        .shelf_items
+        .iter()
+        .filter_map(|(name, at)| {
+            let name = sprites::SHELF.iter().find(|s| s.0 == name)?.0;
+            let p = sprites::picture(sprites::shelf_sprite(name, moment.phase), moment)?;
+            Some((name, (*at, (p.w, p.h))))
+        })
+        .unzip();
+    layout::shelf(l, &items, w, h, k, 0.0).into_iter().map(|(n, r)| (names[n], r)).collect()
+}
+
+/// A shelf item's picture at the moment, `k` pixels to a cell, inside `r` (which fits it).
+pub fn draw_shelf_item(app: &mut App, name: &str, k: u32, r: Rect, opacity: f32) {
+    let moment = app.status.moment;
+    let sprite = sprites::shelf_sprite(name, moment.phase);
+    let key = format!("shelf:{name}:{k}:{:?}:{:?}", moment.phase, moment.season);
+    // Gone after the graphics were made again, or with the last moment.
+    if !app.gfx.has_raw(&key) {
+        let Some(p) = sprites::picture(sprite, moment) else { return };
+        app.gfx.put_raw(&key, p.w * k, p.h * k, &sprites::enlarge(&p, k));
+    }
+    app.gfx.raw(&key, r, opacity);
+}
+
+/// The shelf: each item on the glass bar stands on a little wooden ledge.
+fn draw_shelf(app: &mut App, i: usize, l: &Layout, inset: f32) {
+    let spots = shelf_spots(app, i, l);
+    let Some(b) = app.bars.get(i) else { return };
+    let (w, k) = (b.w as f32, sprites::cell(b.h as f32));
+    let cell = k as f32;
+    for (_, r) in &spots {
+        // Two cells wider than the item on both sides: ledges that touch become one.
+        let (from, to) = ((r.x - 2.0 * cell).max(0.0), (r.right() + 2.0 * cell).min(w));
+        for (row, colour) in [(0.0, 0xd99a55), (1.0, 0x74431f)] {
+            app.gfx.fill(Rect::new(from, r.bottom() + inset + row * cell, to - from, cell), Color::hex(colour), 0.0);
+        }
+    }
+    for (name, r) in spots {
+        draw_shelf_item(app, name, k, Rect::new(r.x, r.y + inset, r.w, r.h), 1.0);
+    }
 }
 
 /// The pixel art at the dock's two ends, one picture pixel to a screen pixel.

@@ -188,6 +188,33 @@ pub fn cell(bar_px: f32) -> u32 {
     ((bar_px / 24.0) as u32).max(1)
 }
 
+/// What can stand on the shelf: the sprite's name (as `config.toml` has it) and its label.
+pub const SHELF: [(&str, &str); 12] = [
+    ("pot", "Plant pot"),
+    ("cactus", "Cactus"),
+    ("chest", "Chest"),
+    ("tank", "Fish tank"),
+    ("crops", "Vegetables"),
+    ("scarecrow", "Scarecrow"),
+    ("lantern", "Lantern"),
+    ("cat", "Cat"),
+    ("hen", "Hen"),
+    ("can", "Watering can"),
+    ("mushroom", "Mushroom"),
+    ("pumpkin", "Pumpkin"),
+];
+
+/// The sprite a shelf item is drawn with at `phase`: the lantern is lit from dusk and the cat
+/// sleeps at night.
+pub fn shelf_sprite(name: &str, phase: Phase) -> &str {
+    match (name, phase) {
+        ("lantern", Phase::Dusk | Phase::Night) => "lantern_on",
+        ("lantern", _) => "lantern_off",
+        ("cat", Phase::Night) => "catsleep",
+        _ => name,
+    }
+}
+
 /// Every sprite by name.
 pub const SPRITES: &[(&str, &[&str])] = &[
     ("grass", &[
@@ -749,6 +776,19 @@ mod tests {
     fn hex(c: u8, hour: u32) -> String {
         let [r, g, b] = shade(c, Moment::at(hour, 8), false).unwrap();
         format!("{r:02x}{g:02x}{b:02x}")
+    }
+
+    #[test]
+    fn every_shelf_item_has_a_picture_at_every_moment_no_taller_than_the_shelf() {
+        for (name, _) in SHELF {
+            for hour in HOURS {
+                let m = Moment::at(hour, 1);
+                let p = picture(shelf_sprite(name, m.phase), m).unwrap();
+                assert!(p.h <= 21, "{name}: {}", p.h);
+            }
+        }
+        assert_eq!(shelf_sprite("cat", Phase::Night), "catsleep");
+        assert_eq!((shelf_sprite("lantern", Phase::Dusk), shelf_sprite("lantern", Phase::Day)), ("lantern_on", "lantern_off"));
     }
 
     #[test]

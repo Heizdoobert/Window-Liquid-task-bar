@@ -4,6 +4,7 @@
 
 use crate::pins::Pin;
 pub use liquid_look::mode::GlassMode;
+use liquid_look::sprites;
 use serde_json::Value as Json;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
@@ -63,6 +64,10 @@ pub struct Config {
     pub docked: bool,
     /// Pixel art standing on the dock's top edge.
     pub garden: bool,
+    /// Small things standing in the dock's free space: the switch, and each one's sprite and
+    /// place (0 to 1000 along the dock).
+    pub shelf: bool,
+    pub shelf_items: Vec<(String, u32)>,
     /// A file name, never a path.
     pub theme: String,
     pub glass_mode: GlassMode,
@@ -91,6 +96,8 @@ impl Default for Config {
             size: Size::Standard,
             docked: false,
             garden: true,
+            shelf: true,
+            shelf_items: [("chest", 26), ("crops", 138), ("can", 286), ("pumpkin", 684)].map(|(n, at)| (n.to_owned(), at)).into(),
             theme: "default".into(),
             // Not `Live` until its known faults are fixed (HANDOVER.md, C5 to C8).
             glass_mode: GlassMode::Wallpaper,
@@ -120,6 +127,8 @@ clock_format = ""           # such as "HH:mm" or "h:mm:ss tt"; "" follows Window
 size = "standard"           # "standard", "compact" or "touch"
 docked = false              # true: attached to the screen edge, not floating
 garden = true               # pixel art on the dock's top edge, by season and time of day
+shelf = true                # small things standing in the bar's free space
+shelf_items = ["chest 26", "crops 138", "can 286", "pumpkin 684"] # a name and a place, 0 to 1000 along the bar
 theme = "default"           # a theme's file name, not a path
 
 [glass]
@@ -181,6 +190,8 @@ fn read(doc: &DocumentMut) -> Result<Config, String> {
             "size" => c.size = Size::read(key, item)?,
             "docked" => c.docked = flag(key, item)?,
             "garden" => c.garden = flag(key, item)?,
+            "shelf" => c.shelf = flag(key, item)?,
+            "shelf_items" => c.shelf_items = shelf_items(key, item)?,
             "theme" => c.theme = checked(key, item, file_name)?,
             "glass" => {
                 for (k, item) in table(key, item)?.iter() {
@@ -237,6 +248,27 @@ fn flag(key: &str, item: &Item) -> Result<bool, String> {
 fn number(key: &str, item: &Item, min: u32, max: u32) -> Result<u32, String> {
     let n = item.as_integer().ok_or_else(|| wrong(key, item, "a whole number"))?;
     u32::try_from(n).ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| format!("`{key}` is {n}, but must be from {min} to {max}"))
+}
+
+/// The most entries `shelf_items` may hold.
+pub const SHELF_MAX: usize = 24;
+
+fn shelf_items(key: &str, item: &Item) -> Result<Vec<(String, u32)>, String> {
+    let list = item.as_array().ok_or_else(|| wrong(key, item, "a list of texts"))?;
+    if list.len() > SHELF_MAX {
+        return Err(format!("`{key}` may hold at most {SHELF_MAX} entries"));
+    }
+    let entry = |v: &Value| {
+        let (name, at) = v.as_str()?.split_once(' ')?;
+        let at = at.parse().ok().filter(|n| *n <= 1000)?;
+        sprites::SHELF.iter().any(|s| s.0 == name).then(|| (name.to_owned(), at))
+    };
+    list.iter().map(|v| entry(v).ok_or_else(|| format!("`{key}` has {}, but an entry is a name of {} and a place from 0 to 1000, such as \"pot 20\"", v.to_string().trim(), sprites::SHELF.map(|s| s.0).join(", ")))).collect()
+}
+
+/// `shelf_items` as the file has them.
+pub fn shelf_entries(items: &[(String, u32)]) -> Vec<String> {
+    items.iter().map(|(name, at)| format!("{name} {at}")).collect()
 }
 
 fn table<'a>(key: &str, item: &'a Item) -> Result<&'a dyn TableLike, String> {
@@ -340,6 +372,7 @@ fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
         Json::Bool(b) => (*b).into(),
         Json::String(s) => s.as_str().into(),
         Json::Number(n) if n.is_i64() => n.as_i64().unwrap_or(0).into(),
+        Json::Array(a) if a.iter().all(Json::is_string) => Value::Array(a.iter().filter_map(Json::as_str).collect::<Array>()),
         _ => return Err(format!("`{key}` can't be set to {v}")),
     };
     let (table, leaf) = match key.split_once('.') {
@@ -562,6 +595,24 @@ mod tests {
             let (text, c, _) = import(&format!("{{\"settings\":{{\"glassPanels\":{on}}}}}")).unwrap();
             assert_eq!((c.glass_panels, asks_for_panels(&text)), (on, false));
         }
+    }
+
+    #[test]
+    fn the_shelf_keeps_its_items_through_the_switch_and_takes_only_known_ones() {
+        let c = parse("edge = \"top\"").unwrap();
+        assert_eq!((c.shelf, shelf_entries(&c.shelf_items)), (true, ["chest 26", "crops 138", "can 286", "pumpkin 684"].map(String::from).to_vec()));
+        let (text, c) = edit("shelf = true # s\nshelf_items = [\"pot 0\"] # mine\n", &Edit::Set("shelf".into(), json!(false))).unwrap();
+        assert_eq!((c.shelf, c.shelf_items.len()), (false, 1));
+        let (text, c) = edit(&text, &Edit::Set("shelf_items".into(), json!(["cat 1000", "hen 5"]))).unwrap();
+        assert_eq!(text, "shelf = false # s\nshelf_items = [\"cat 1000\", \"hen 5\"] # mine\n");
+        assert_eq!(c.shelf_items, [("cat".to_owned(), 1000), ("hen".to_owned(), 5)]);
+        assert_eq!(parse("shelf_items = []").unwrap().shelf_items, []);
+        for bad in ["\"pot\"", "\"pot 1001\"", "\"pot -1\"", "\"dog 5\"", "\"pot  5\"", "5"] {
+            let e = parse(&format!("shelf_items = [{bad}]")).unwrap_err();
+            assert!(e.contains("`shelf_items`") && e.contains(bad), "{e}");
+        }
+        assert!(parse(&format!("shelf_items = [{}]", "\"pot 1\",".repeat(25))).is_err());
+        assert!(parse("shelf_items = \"pot 1\"").is_err() && parse("shelf = []").is_err());
     }
 
     #[test]

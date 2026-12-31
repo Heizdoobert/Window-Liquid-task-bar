@@ -234,6 +234,8 @@ impl App {
         if s != self.status {
             if s.moment != self.status.moment {
                 crate::log(&format!("decor {:?} {:?}", s.moment.phase, s.moment.season));
+                // Or every phase of every season stays in graphics memory.
+                self.gfx.drop_raws("shelf:");
             }
             // The open panel shows the volume, which another program may have changed.
             self.popup.dirty = true;
@@ -320,7 +322,13 @@ impl App {
         }
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
+        // The shelf's items standing on the first dock: name and rect.
+        let shelf: Vec<Value> = if self.bars.is_empty() { Vec::new() } else {
+            let l = crate::view::bar_layout(self, 0);
+            crate::view::shelf_spots(self, 0, &l).into_iter().map(|(name, r)| json!([name, r.x, r.y, r.w, r.h])).collect()
+        };
         json!({
+            "shelf": shelf,
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),

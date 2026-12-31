@@ -248,6 +248,37 @@ fn with_art(i: &Input) -> Option<Layout> {
     Some(l)
 }
 
+/// Where the shelf's items stand on a finished layout: `(index, rect)` of those with room.
+/// `items` are each one's place (0 to 1000 along the dock of width `w`) and size in cells of `k`
+/// pixels. They stand 3 cells above a bar's bottom (`h`), each with a cell of air on both sides,
+/// clear of the buttons, the end art and the items before; `ends` pixels at both ends are taken.
+pub fn shelf(l: &Layout, items: &[(u32, (u32, u32))], w: f32, h: f32, k: u32, ends: f32) -> Vec<(usize, Rect)> {
+    let cell = k as f32;
+    let mut taken: Vec<(f32, f32)> = l.places.iter().map(|p| (p.rect.x, p.rect.right())).collect();
+    taken.extend(l.art.iter().flat_map(|a| [a.left, a.right]).map(|r| (r.x, r.right())));
+    let mut out = Vec::new();
+    for (n, &(at, (cw, ch))) in items.iter().enumerate() {
+        let x = (at as f32 * w / 1000.0 / cell).floor() * cell;
+        let r = Rect::new(x, h - ((ch + 3) * k) as f32, (cw * k) as f32, (ch * k) as f32);
+        let (from, to) = (r.x - cell, r.right() + cell);
+        if k > 0 && from >= ends && to <= w - ends && taken.iter().all(|&(a, b)| to <= a || from >= b) {
+            taken.push((r.x, r.right()));
+            out.push((n, r));
+        }
+    }
+    out
+}
+
+/// The first place from the left where one more item of `size` cells has room beside `items`.
+pub fn shelf_free(l: &Layout, items: &[(u32, (u32, u32))], size: (u32, u32), w: f32, h: f32, k: u32, ends: f32) -> Option<u32> {
+    let mut all = items.to_vec();
+    all.push((0, size));
+    (0..=1000).find(|&at| {
+        all[items.len()].0 = at;
+        shelf(l, &all, w, h, k, ends).last().is_some_and(|p| p.0 == items.len())
+    })
+}
+
 /// Places the buttons, `inner` pixels in from the dock's two ends.
 fn place(i: &Input, inner: f32) -> Layout {
     let m = &i.metrics;
@@ -868,6 +899,7 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use liquid_look::sprites;
     use crate::taskgroup;
 
     const START: [Target; 3] = [Target::Start, Target::Search, Target::TaskView];
@@ -910,6 +942,79 @@ mod tests {
         // One dock lists every window: no screen to follow.
         assert!(!move_watch(SameMonitor, 1));
         assert!(move_watch(SameMonitor, 2));
+    }
+
+    fn sizes(names: &[(&str, u32)]) -> Vec<(u32, (u32, u32))> {
+        let m = sprites::Moment::at(13, 15);
+        names.iter().map(|&(n, at)| (at, sprites::picture(sprites::shelf_sprite(n, m.phase), m).map(|p| (p.w, p.h)).unwrap())).collect()
+    }
+
+    /// A layout of nothing but buttons at these places (left, width).
+    fn buttons(at: &[(f32, f32)]) -> Layout {
+        let place = |&(x, w): &(f32, f32)| Place { target: Target::Start, rect: Rect::new(x, 4.0, w, 40.0), hit: Rect::new(x, 0.0, w, 48.0), label: false };
+        Layout { places: at.iter().map(place).collect(), ..Layout::default() }
+    }
+
+    fn standing(l: &Layout, items: &[(u32, (u32, u32))], w: f32) -> Vec<usize> {
+        shelf(l, items, w, 48.0, 2, 0.0).into_iter().map(|p| p.0).collect()
+    }
+
+    #[test]
+    fn a_shelf_item_stands_on_a_whole_cell_above_the_floor_or_not_at_all() {
+        let ten = |at| (at, (10, 10));
+        let none = Layout::default();
+        assert_eq!(shelf(&none, &[ten(101)], 1000.0, 48.0, 2, 0.0), [(0, Rect::new(100.0, 22.0, 20.0, 20.0))]);
+        // Off the dock with its air, at either end.
+        assert_eq!(standing(&none, &[ten(0), ten(980), ten(1000)], 1000.0), Vec::<usize>::new());
+        assert_eq!(standing(&none, &[ten(2), ten(978)], 1000.0), [0, 1]);
+        // Two at one place: the first stays. A cell of air between two is enough.
+        assert_eq!(standing(&none, &[ten(100), ten(100), ten(120), ten(122)], 1000.0), [0, 3]);
+        // No gap, one gap, and over a button.
+        assert_eq!(standing(&buttons(&[(0.0, 1000.0)]), &[ten(100), ten(500)], 1000.0), Vec::<usize>::new());
+        let one_gap = buttons(&[(0.0, 400.0), (424.0, 576.0)]);
+        assert_eq!(standing(&one_gap, &[ten(100), ten(402), ten(800)], 1000.0), [1]);
+        assert_eq!(standing(&one_gap, &[ten(400)], 1000.0), Vec::<usize>::new());
+        // The frame's posts, and the end art.
+        assert_eq!(shelf(&none, &[ten(2), ten(100)], 1000.0, 48.0, 2, 24.0).len(), 1);
+        let art = Layout { art: Some(Art { left: Rect::new(0.0, 0.0, 120.0, 40.0), right: Rect::new(880.0, 0.0, 120.0, 40.0), scale: 1 }), ..Layout::default() };
+        assert_eq!(standing(&art, &[ten(100), ten(122)], 1000.0), [1]);
+    }
+
+    #[test]
+    fn shelf_items_never_overlap_on_any_dock_and_an_added_one_takes_the_first_free_place() {
+        let items = sizes(&[("chest", 26), ("crops", 138), ("can", 286), ("pumpkin", 684)]);
+        for metrics in [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH] {
+            for width in [600.0, 1024.0, 1366.0, 1920.0, 3840.0] {
+                for n in [0, 5, 40] {
+                    let c = Case { metrics, ..Case::new(width, 1.0, n) };
+                    let (l, bar) = (c.run(), c.frame().bar);
+                    let k = sprites::cell(bar.h);
+                    let on = shelf(&l, &items, bar.w, bar.h, k, 0.0);
+                    for (i, (_, r)) in on.iter().enumerate() {
+                        assert!(r.x >= 0.0 && r.right() <= bar.w && r.y >= 0.0 && r.bottom() <= bar.h);
+                        assert!(l.places.iter().all(|p| r.right() <= p.rect.x || r.x >= p.rect.right()));
+                        assert!(on[..i].iter().all(|(_, o)| r.right() < o.x || r.x > o.right()));
+                    }
+                    if let Some(at) = shelf_free(&l, &items, (10, 10), bar.w, bar.h, k, 0.0) {
+                        let mut more = items.clone();
+                        more.push((at, (10, 10)));
+                        assert_eq!(shelf(&l, &more, bar.w, bar.h, k, 0.0).last().map(|p| p.0), Some(items.len()));
+                    }
+                }
+            }
+        }
+        let none = Layout::default();
+        assert_eq!(shelf_free(&none, &[], (10, 10), 1000.0, 48.0, 2, 0.0), Some(2));
+        assert_eq!(shelf_free(&none, &[(2, (10, 10))], (10, 10), 1000.0, 48.0, 2, 0.0), Some(24));
+        assert_eq!(shelf_free(&buttons(&[(0.0, 1000.0)]), &[], (10, 10), 1000.0, 48.0, 2, 0.0), None);
+    }
+
+    #[test]
+    fn every_default_item_stands_on_an_empty_wide_dock() {
+        let c = Case::new(1920.0, 1.0, 0);
+        let (l, bar) = (c.run(), c.frame().bar);
+        let items: Vec<(&str, u32)> = crate::config::Config::default().shelf_items.iter().map(|(n, at)| (sprites::SHELF.iter().find(|s| s.0 == n).unwrap().0, *at)).collect();
+        assert_eq!(shelf(&l, &sizes(&items), bar.w, bar.h, sprites::cell(bar.h), 0.0).len(), 4);
     }
 
     #[test]
