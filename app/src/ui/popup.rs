@@ -858,6 +858,8 @@ impl App {
     /// its edge by the dock where it is.
     pub(super) fn go_page(&mut self, kind: PopupKind) {
         crate::perf_paging();
+        // Win+A turns the decor page into quick settings in mid-drag too.
+        self.shelf_cancel();
         self.load_page(&kind);
         crate::log(&format!("panel {kind:?}"));
         self.popup.kind = Some(kind);
@@ -1055,6 +1057,9 @@ impl App {
             self.hide_popup();
             return;
         };
+        if kind != PopupKind::Decor {
+            self.shelf_cancel();
+        }
         let (w, h) = crate::view::popup_size(self, &kind, s);
         let edge = crate::view::edge(self);
         let at = spot.map(|sp| self.spot_screen(bar, sp));
@@ -1212,6 +1217,7 @@ impl App {
     }
 
     fn close_popup(&mut self, at_once: bool) {
+        self.shelf_cancel();
         if self.popup.kind.is_none() {
             if at_once {
                 self.finish_close();

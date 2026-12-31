@@ -78,7 +78,7 @@ messages! {
     /// Esc with a panel or menu open. Carries nothing.
     WM_ESCAPE = 51;
 
-    // QA only (`WM_QA_WIN..=WM_QA_POINT` is ignored outside a QA run). qa.ps1 has these numbers.
+    // QA only (`WM_QA_WIN..=WM_QA_SHELF` is ignored outside a QA run). qa.ps1 has these numbers.
     WM_QA_WIN = 60;
     WM_QA_CLICK = 61;
     WM_QA_HOVER = 62;
@@ -92,6 +92,9 @@ messages! {
     WM_QA_DESKTOP = 70;
     /// A button held down on the first dock (w = 1) or let go (w = 0): the liquid drop squashes.
     WM_QA_POINT = 71;
+    /// Dragging on the shelf: w = 0 press the page's l-th tile, 1 press the l-th item standing on
+    /// the first dock, 2 move, 3 let go (l = x, y in that dock's pixels), 4 the capture is lost.
+    WM_QA_SHELF = 72;
 
     /// Stand-in programs: their tray icon's callback, and "flash now".
     WM_STANDIN_TRAY = 80;
@@ -453,7 +456,7 @@ mod tests {
     fn no_two_messages_share_a_number() {
         for (i, (name, n)) in ALL.iter().enumerate() {
             assert!((APP..0xC000).contains(n), "{name} is outside WM_APP's range");
-            assert_eq!((WM_QA_WIN..=WM_QA_POINT).contains(n), name.starts_with("WM_QA_"), "{name}");
+            assert_eq!((WM_QA_WIN..=WM_QA_SHELF).contains(n), name.starts_with("WM_QA_"), "{name}");
             for (other, m) in &ALL[i + 1..] {
                 assert_ne!(n, m, "{name} and {other}");
             }

@@ -168,6 +168,35 @@ fn blocks(h: HWND) -> bool {
     (maximized && !crate::tasks::cloaked(h)) || crate::ui::covers_screen(h)
 }
 
+/// The picture under the pointer while a shelf item is dragged: a window like the garden's, on
+/// top of everything, that the mouse passes through. Moved without drawing again.
+pub fn ghost(class: PCWSTR, at: (i32, i32), size: (i32, i32), pixels: &[u8]) -> Option<HWND> {
+    let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    // SAFETY: creates a popup of a class registered at the start.
+    let window = unsafe {
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        CreateWindowExW(ex, class, w!("shelf-drag"), WS_POPUP, 0, 0, 1, 1, None, None, Some(inst.into()), None)
+    };
+    let window = window.map_err(|e| failed("drag window", e)).ok()?;
+    if let Err(e) = show_picture(window, at, SIZE { cx: size.0, cy: size.1 }, pixels) {
+        failed("drag picture", e);
+        drop_ghost(window);
+        return None;
+    }
+    move_ghost(window, at);
+    Some(window)
+}
+
+pub fn move_ghost(window: HWND, at: (i32, i32)) {
+    // SAFETY: moves and shows our own window without activating it.
+    let _ = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), at.0, at.1, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW) };
+}
+
+pub fn drop_ghost(window: HWND) {
+    // SAFETY: destroys our own window.
+    let _ = unsafe { DestroyWindow(window) };
+}
+
 /// Gives the layered window its picture (premultiplied BGRA rows, `size`) at `at`.
 fn show_picture(window: HWND, at: (i32, i32), size: SIZE, pixels: &[u8]) -> Result<()> {
     let info = BITMAPINFO {

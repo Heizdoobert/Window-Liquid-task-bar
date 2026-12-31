@@ -9,6 +9,7 @@ mod dock;
 mod launcher;
 mod popup;
 mod reach;
+mod shelfdrag;
 
 use crate::apps::{self, Entry, IconSource, Icons, Launch, Pin};
 use crate::draw::Rect;
@@ -82,6 +83,10 @@ pub struct App {
     pub press: Option<(usize, Spot, i32)>,
     /// The button being dragged, and on which dock.
     pub drag: Option<(usize, ButtonId)>,
+    /// A shelf item pressed or dragged, with the decor page open.
+    pub shelf_drag: Option<shelfdrag::ShelfDrag>,
+    /// A shelf drag was cancelled with the button down: the next release does nothing.
+    pub shelf_swallow: bool,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
     pub loose: Vec<String>,
     pub menu: Vec<MenuLine>,
@@ -333,6 +338,7 @@ impl App {
         };
         json!({
             "shelf": shelf,
+            "shelfDrag": self.shelf_drag_state(),
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),

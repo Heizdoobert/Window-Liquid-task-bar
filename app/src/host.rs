@@ -28,6 +28,8 @@ pub const MAIN_CLASS: PCWSTR = w!("Glassbar");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// The left button in a mouse message's wparam.
+const MK_LEFT: usize = 0x0001;
 
 const T_REFRESH: usize = 1;
 const T_STATUS: usize = 2;
@@ -1221,6 +1223,11 @@ struct Classes {
     tray: PCWSTR,
 }
 
+/// The class of the layered windows the mouse passes through.
+pub fn garden_class(qa: bool) -> PCWSTR {
+    classes(qa).garden
+}
+
 fn classes(qa: bool) -> Classes {
     if qa {
         Classes { main: w!("GlassbarQA"), bar: w!("GlassbarBarQA"), launcher: w!("GlassbarLauncherQA"), popup: w!("GlassbarPopupQA"), edge: w!("GlassbarEdgeQA"), garden: w!("GlassbarGardenQA"), tray: w!("GlassbarQATray") }
@@ -1274,6 +1281,7 @@ fn remake_bars(app: &mut App) {
     // control center stays: its own switches remake the docks.
     app.press = None;
     app.drag = None;
+    app.shelf_cancel();
     if !app.popup.kind.as_ref().is_some_and(PopupKind::page) {
         app.hide_popup_now();
     }
@@ -1669,7 +1677,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         return Some(LRESULT(0));
     }
     // QA messages drive only a QA run: any program on the desktop can post to our window.
-    if !app.qa && (WM_QA_WIN..=WM_QA_POINT).contains(&msg) {
+    if !app.qa && (WM_QA_WIN..=WM_QA_SHELF).contains(&msg) {
         return Some(LRESULT(0));
     }
     match msg {
@@ -1979,7 +1987,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_ESCAPE => {
-            app.close_sticky();
+            // Esc in mid-drag ends the drag only; the next one closes the page.
+            if !app.shelf_escape() {
+                app.close_sticky();
+            }
             Some(LRESULT(0))
         }
         WM_PANELS => {
@@ -2048,6 +2059,29 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         WM_QA_POINT => {
             app.press = (w.0 == 1).then(|| (0, app.hover.map_or(Spot::Launcher, |(_, sp)| sp), 0));
             app.dirty_bars();
+            Some(LRESULT(0))
+        }
+        WM_QA_SHELF => {
+            let (x, y) = xy(l);
+            match w.0 {
+                0 => {
+                    let at = app.popup.hits.iter().find(|(s, _)| *s == ui::PopupSpot::Item(l.0 as usize)).map(|(_, r)| (app.popup.x + (r.x + r.w / 2.0) as i32, app.popup.y + (r.y + r.h / 2.0) as i32));
+                    if let Some(at) = at {
+                        app.shelf_press_tile(l.0 as usize, at);
+                    }
+                }
+                1 => {
+                    let lay = view::bar_layout(app, 0);
+                    if let Some((_, r)) = view::shelf_spots(app, 0, &lay).get(l.0 as usize) {
+                        app.shelf_press_dock(0, (r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32);
+                    }
+                }
+                2 => app.shelf_move(app.dock_point(0, x, y)),
+                3 => {
+                    app.shelf_release(app.dock_point(0, x, y));
+                }
+                _ => app.shelf_cancel(),
+            }
             Some(LRESULT(0))
         }
         WM_QA_HOVER => {
@@ -2137,12 +2171,26 @@ fn qa_state(app: &App, _msg: u32) {
     let _ = app;
 }
 
+/// How far the dock sits below its window's top (the room for its shadow).
+fn dock_inset(app: &App, i: usize) -> i32 {
+    view::edge(app).inset(app.bars[i].room as f32) as i32
+}
+
 fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let (x, y) = xy(l);
     let s = app.scale(i);
     match msg {
         WM_MOUSEMOVE => {
             track_leave(hwnd);
+            if app.shelf_drag.is_some() {
+                if w.0 & MK_LEFT == 0 {
+                    // The release went elsewhere (a lost capture that came while we were busy).
+                    app.shelf_cancel();
+                } else {
+                    app.shelf_move(app.dock_point(i, x, y - dock_inset(app, i)));
+                }
+                return Some(LRESULT(0));
+            }
             let spot = app.spot_at(i, x as f32, y as f32);
             if let Some((pb, Spot::Item(n), px)) = app.press
                 && pb == i
@@ -2201,12 +2249,23 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             Some(LRESULT(0))
         }
         WM_LBUTTONDOWN => {
+            app.shelf_new_press();
             if let Some(spot) = app.spot_at(i, x as f32, y as f32) {
                 app.press = Some((i, spot, x));
                 // SAFETY: captures the pointer for our own window until the button is let go.
                 unsafe { SetCapture(hwnd) };
                 app.dirty_bars();
+            } else if app.shelf_press_dock(i, x, y - dock_inset(app, i)) {
+                // A fast drag off the page and dock must not look like a click beside them.
+                PANEL_DOWN.set(true);
+                // SAFETY: captures the pointer for our own window until the button is let go.
+                unsafe { SetCapture(hwnd) };
             }
+            Some(LRESULT(0))
+        }
+        // The pointer was taken from a dragged item: no button-up follows.
+        WM_CAPTURECHANGED => {
+            app.shelf_cancel();
             Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
@@ -2214,7 +2273,15 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             unsafe {
                 let _ = ReleaseCapture();
             }
+            if app.shelf_drag.is_some() {
+                app.shelf_release(app.dock_point(i, x, y - dock_inset(app, i)));
+                return Some(LRESULT(0));
+            }
             let pressed = app.press.take();
+            if std::mem::take(&mut app.shelf_swallow) {
+                app.dirty_bars();
+                return Some(LRESULT(0));
+            }
             if let Some((bar, id)) = app.drag.take() {
                 if app.item(bar, &id).and_then(|d| app.items.get(d)).is_some_and(|it| it.pin.is_some()) {
                     app.save_pins();
@@ -2379,6 +2446,7 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
     // Window coordinates to the panel's, which `hits` are in.
     let ((x, y), (dx, dy)) = (xy(l), app.popup.inset());
     let (x, y) = (x - dx, y - dy);
+    let on_screen = (app.popup.x + x, app.popup.y + y);
     let spot_at = |app: &App| app.popup.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
     // Where a slider's pointer is, as a fraction of the slider's track.
     let slide_to = |app: &mut App, n: u8| {
@@ -2394,6 +2462,14 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
                 slide_to(app, n);
                 return Some(LRESULT(0));
             }
+            if app.shelf_drag.is_some() {
+                if w.0 & MK_LEFT == 0 {
+                    app.shelf_cancel();
+                } else {
+                    app.shelf_move(on_screen);
+                }
+                return Some(LRESULT(0));
+            }
             let h = spot_at(app);
             if h != app.popup.hover {
                 app.popup.hover = h;
@@ -2401,8 +2477,16 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             }
             Some(LRESULT(0))
         }
-        WM_LBUTTONDOWN => {
-            if let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            app.shelf_new_press();
+            if let Some(ui::PopupSpot::Item(n)) = spot_at(app)
+                && app.shelf_press_tile(n, on_screen)
+            {
+                PANEL_DOWN.set(true);
+                // SAFETY: captures the pointer for our own window while the item is dragged.
+                unsafe { SetCapture(hwnd) };
+            }
+            if msg == WM_LBUTTONDOWN && let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
                 app.popup.slide = Some(n);
                 // SAFETY: captures the pointer for our own window while the slider is dragged.
                 unsafe { SetCapture(hwnd) };
@@ -2420,6 +2504,20 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
                 app.popup.dirty = true;
                 return Some(LRESULT(0));
             }
+            if std::mem::take(&mut app.shelf_swallow) {
+                return Some(LRESULT(0));
+            }
+            if app.shelf_drag.is_some() {
+                let dragged = app.shelf_release(on_screen);
+                // SAFETY: lets go of the capture taken on the press.
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                // A press that did not move is the click it always was, below.
+                if dragged {
+                    return Some(LRESULT(0));
+                }
+            }
             if let Some(s) = spot_at(app) {
                 app.popup_click(s, tray::Press::Left);
             }
@@ -2427,6 +2525,7 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
         }
         // The pointer was taken from a held slider: no button-up follows.
         WM_CAPTURECHANGED => {
+            app.shelf_cancel();
             if app.end_slide() {
                 perf_motion_end(Motion::Drag);
                 app.popup.dirty = true;
@@ -3068,6 +3167,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         hover: None,
         press: None,
         drag: None,
+        shelf_drag: None,
+        shelf_swallow: false,
         loose: Vec::new(),
         menu: Vec::new(),
         menu_on: None,

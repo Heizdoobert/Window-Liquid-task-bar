@@ -487,6 +487,9 @@ impl App {
         if moving || (b.shown > 0.0) != show {
             crate::log(&format!("dock {i} {} (launcher {}, covered {}, out {})", if show { "up" } else { "down" }, self.launcher.open, b.covered, b.out));
         }
+        if !show {
+            self.shelf_cancel();
+        }
         let b = &self.bars[i];
         let r = crate::view::bar_frame(self, &b.screen).edge_window(show);
         // (A QA run's dock is not at the screen's edge.)
@@ -635,7 +638,7 @@ impl App {
             let near = edge.keeps_out(bar, p.x as f32, p.y as f32, 8.0) || self.on_dock(i, p);
             let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
             let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
-            if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || (i == 0 && self.pad.is_some()) {
+            if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || self.shelf_drag.is_some() || (i == 0 && self.pad.is_some()) {
                 any = true;
                 continue;
             }

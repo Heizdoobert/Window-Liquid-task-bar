@@ -406,6 +406,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         draw_art_ends(app, art, inset);
     }
     draw_shelf(app, i, &l, inset);
+    draw_shelf_target(app, i, inset);
     let round = m.button_radius * s;
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     for p in &l.places {
@@ -475,10 +476,12 @@ fn shelf_input(app: &App, i: usize) -> Option<ShelfInput> {
     let k = sprites::cell(h);
     // The frame's posts are taken; its bottom rail is where the items stand.
     let ends = if metrics(app).frame { (k * frame::POST) as f32 } else { 0.0 };
-    let (names, items) = app
-        .store
-        .config()
-        .shelf_items
+    // What is being dragged stands nowhere: the others are as letting go would leave them.
+    let all = &app.store.config().shelf_items;
+    let lifted = app.shelf_drag.as_ref().filter(|d| d.lifted()).map(|d| layout::shelf_without(all, d.name, d.from));
+    let (names, items) = lifted
+        .as_ref()
+        .unwrap_or(all)
         .iter()
         .filter_map(|(name, at)| {
             let name = sprites::SHELF.iter().find(|s| s.0 == name)?.0;
@@ -491,9 +494,48 @@ fn shelf_input(app: &App, i: usize) -> Option<ShelfInput> {
 /// The shelf's items with room on dock `i`, laid out as `l`: the name and where it stands
 /// (dock pixels). None when the shelf is off or in high contrast.
 pub fn shelf_spots(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Rect)> {
-    let on = app.store.config().shelf && !crate::liquid::style().high_contrast();
-    let Some(s) = shelf_input(app, i).filter(|_| on) else { return Vec::new() };
+    let Some(s) = shelf_input(app, i).filter(|_| shelf_on(app)) else { return Vec::new() };
     layout::shelf(l, &s.items, s.w, s.h, s.k, s.ends).into_iter().map(|(n, r)| (s.names[n], r)).collect()
+}
+
+fn shelf_on(app: &App) -> bool {
+    app.store.config().shelf && !crate::liquid::style().high_contrast()
+}
+
+/// The item standing at `x`, `y` of dock `i` (dock pixels): its name and place.
+pub fn shelf_entry(app: &App, i: usize, l: &Layout, x: f32, y: f32) -> Option<(&'static str, u32)> {
+    let s = shelf_input(app, i).filter(|_| shelf_on(app))?;
+    let spots = layout::shelf(l, &s.items, s.w, s.h, s.k, s.ends);
+    let (n, _) = spots.into_iter().find(|(_, r)| x >= r.x && x < r.right() && y >= r.y && y < r.bottom())?;
+    Some((s.names[n], s.items[n].0))
+}
+
+/// Where a dragged `name` with its middle at `x` of dock `i` would stand: the place for
+/// `shelf_items` and the rect. None when it is taken, or the shelf is off or full.
+pub fn shelf_drop(app: &App, i: usize, l: &Layout, name: &str, x: f32) -> Option<(u32, Rect)> {
+    let s = shelf_input(app, i).filter(|s| shelf_on(app) && s.items.len() < crate::config::SHELF_MAX)?;
+    let size = sprites::shelf_cells(name)?;
+    layout::shelf_target(l, &s.items, size, x - (size.0 * s.k) as f32 / 2.0, s.w, s.h, s.k, s.ends)
+}
+
+/// The dashed outline where letting go puts the dragged item, a cell of its sprites wide.
+fn draw_shelf_target(app: &mut App, i: usize, inset: f32) {
+    let Some((_, _, r)) = app.shelf_drag.as_ref().and_then(|d| d.target).filter(|t| t.0 == i) else { return };
+    let cell = app.bars.get(i).map_or(1, |b| sprites::cell(b.h as f32)) as f32;
+    let colour = Color::hex(0xffe27a);
+    let (top, bottom) = (r.y + inset, r.bottom() + inset - cell);
+    // Dashes of two cells, one cell apart.
+    let dashes = |length: f32| (0..(length / (3.0 * cell)).ceil() as u32).map(move |n| (n as f32 * 3.0 * cell, (2.0 * cell).min(length - n as f32 * 3.0 * cell)));
+    for (at, len) in dashes(r.w) {
+        for y in [top, bottom] {
+            app.gfx.fill(Rect::new(r.x + at, y, len, cell), colour, 0.0);
+        }
+    }
+    for (at, len) in dashes(r.h) {
+        for x in [r.x, r.right() - cell] {
+            app.gfx.fill(Rect::new(x, top + at, cell, len), colour, 0.0);
+        }
+    }
 }
 
 /// Where a `name` added to the shelf would stand on dock `i`, laid out as `l`: the first place

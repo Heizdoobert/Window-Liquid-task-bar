@@ -281,10 +281,38 @@ pub fn shelf(l: &Layout, items: &[(u32, (u32, u32))], w: f32, h: f32, k: u32, en
 
 /// The first place from the left where one more item of `size` cells has room beside `items`.
 pub fn shelf_free(l: &Layout, items: &[(u32, (u32, u32))], size: (u32, u32), w: f32, h: f32, k: u32, ends: f32) -> Option<u32> {
-    // The items standing there take their room like buttons; the new one comes after them all.
+    let with = beside(l, items, w, h, k, ends);
+    (0..=1000).find(|&at| !shelf(&with, &[(at, size)], w, h, k, ends).is_empty())
+}
+
+/// The layout with the items standing there taking their room like buttons: one more item comes
+/// after them all.
+fn beside(l: &Layout, items: &[(u32, (u32, u32))], w: f32, h: f32, k: u32, ends: f32) -> Layout {
     let mut with = l.clone();
     with.places.extend(shelf(l, items, w, h, k, ends).into_iter().map(|(_, rect)| Place { target: Target::Start, rect, hit: rect, label: false }));
-    (0..=1000).find(|&at| !shelf(&with, &[(at, size)], w, h, k, ends).is_empty())
+    with
+}
+
+/// Where an item of `size` cells dragged to have its left edge at `x` would stand beside `items`
+/// (the others): the free place nearest to `x`, and its rect. None when the nearest is more than
+/// half the item's width away: the place under the pointer is taken, or there is none.
+#[allow(clippy::too_many_arguments)]
+pub fn shelf_target(l: &Layout, items: &[(u32, (u32, u32))], size: (u32, u32), x: f32, w: f32, h: f32, k: u32, ends: f32) -> Option<(u32, Rect)> {
+    let with = beside(l, items, w, h, k, ends);
+    (0..=1000)
+        .filter_map(|at| shelf(&with, &[(at, size)], w, h, k, ends).pop().map(|(_, r)| (at, r)))
+        .min_by(|a, b| (a.1.x - x).abs().total_cmp(&(b.1.x - x).abs()))
+        .filter(|(_, r)| (r.x - x).abs() <= (size.0 * k) as f32 / 2.0)
+}
+
+/// `items` without what is being dragged: the one entry `name` at `from` when taken from a dock,
+/// the first `name` when brought from the page.
+pub fn shelf_without(items: &[(String, u32)], name: &str, from: Option<u32>) -> Vec<(String, u32)> {
+    let mut out = items.to_vec();
+    if let Some(n) = out.iter().position(|(i, a)| i == name && from.is_none_or(|at| *a == at)) {
+        out.remove(n);
+    }
+    out
 }
 
 /// Places the buttons, `inner` pixels in from the dock's two ends.
@@ -1015,6 +1043,37 @@ mod tests {
         assert_eq!(shelf_free(&none, &[], (10, 10), 1000.0, 48.0, 2, 0.0), Some(2));
         assert_eq!(shelf_free(&none, &[(2, (10, 10))], (10, 10), 1000.0, 48.0, 2, 0.0), Some(24));
         assert_eq!(shelf_free(&buttons(&[(0.0, 1000.0)]), &[], (10, 10), 1000.0, 48.0, 2, 0.0), None);
+    }
+
+    #[test]
+    fn a_dragged_item_goes_to_the_nearest_free_place_under_the_pointer_or_nowhere() {
+        let none = Layout::default();
+        let to = |l: &Layout, items: &[(u32, (u32, u32))], x: f32| shelf_target(l, items, (10, 10), x, 1000.0, 48.0, 2, 0.0);
+        // A whole cell, and the place gives the same rect again when read back.
+        let (at, r) = to(&none, &[], 101.0).unwrap();
+        assert_eq!(r, Rect::new(100.0, 22.0, 20.0, 20.0));
+        assert_eq!(shelf(&none, &[(at, (10, 10))], 1000.0, 48.0, 2, 0.0), [(0, r)]);
+        // Just into a neighbour: beside it, a cell of air between. Well inside it: nowhere.
+        assert_eq!(to(&none, &[(100, (10, 10))], 116.0).map(|t| t.1.x), Some(122.0));
+        assert_eq!(to(&none, &[(100, (10, 10))], 86.0).map(|t| t.1.x), Some(78.0));
+        assert_eq!(to(&none, &[(100, (30, 10))], 120.0), None);
+        // Past the dock's end it stops at the last place; far past it, nowhere.
+        assert_eq!(to(&none, &[], -8.0).map(|t| t.1.x), Some(2.0));
+        assert_eq!(to(&none, &[], -30.0), None);
+        // Over a button, and no room at all, and between the frame's posts only.
+        assert_eq!(to(&buttons(&[(300.0, 200.0)]), &[], 390.0), None);
+        assert_eq!(to(&buttons(&[(0.0, 1000.0)]), &[], 100.0), None);
+        assert_eq!(shelf_target(&none, &[], (10, 10), 20.0, 1000.0, 48.0, 2, 24.0).map(|t| t.1.x), Some(26.0));
+        assert_eq!(shelf_target(&none, &[], (10, 10), 20.0, 1000.0, 48.0, 0, 0.0), None);
+    }
+
+    #[test]
+    fn what_is_dragged_leaves_the_others() {
+        let items: Vec<(String, u32)> = [("pot", 1), ("cat", 2), ("pot", 3)].map(|(n, a)| (n.to_owned(), a)).into();
+        let left = |from| shelf_without(&items, "pot", from).into_iter().map(|i| i.1).collect::<Vec<_>>();
+        assert_eq!(left(Some(3)), [1, 2]);
+        assert_eq!(left(None), [2, 3]);
+        assert_eq!(shelf_without(&items, "hen", None), items);
     }
 
     #[test]

@@ -492,6 +492,7 @@ pub fn draw_decor(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect
     let hover = app.popup.hover;
     let p = PAD * s;
     let mut y = draw_head(app, "Decor", true, w, s, hits);
+    app.gfx.text("Drag items onto the dock", p, 22.0 * s, w - 2.0 * p, 12.0 * s, 400, paint::dim(Fill::None), Align::Right, 1, 0.0);
     for (n, key, label) in DECOR_SWITCHES {
         let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
         let hovered = hover == Some(PopupSpot::Setting(n));
