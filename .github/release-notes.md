@@ -18,9 +18,9 @@ It **replaces the original Glassbar** if you have it.
 
 1. Double-click `Glassbar-Setup-@VERSION@.exe`. It is not signed.
 2. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**.
-3. On a first install, setup asks one question. **Yes** starts the dock now and at every sign-in
-   (Dock settings > Start with Windows turns that off). **No** starts nothing; Glassbar is in the
-   Start menu.
+3. On a first install, setup asks one question. **Yes** starts the dock. If it is still open after
+   10 seconds, it also starts at every sign-in from then on (Dock settings > Start with Windows
+   turns that off). **No**, the default, starts nothing; Glassbar is in the Start menu.
 
 Where **Smart App Control** is on, Windows blocks the file and this program cannot run there.
 
