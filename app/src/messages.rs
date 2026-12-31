@@ -75,6 +75,8 @@ messages! {
     /// The `frames` thread: the compositor has a new frame, the docks' slide takes a step.
     /// Carries nothing; with no slide running it does nothing.
     WM_FRAME = 50;
+    /// Esc with a panel or menu open. Carries nothing.
+    WM_ESCAPE = 51;
 
     // QA only (`WM_QA_WIN..=WM_QA_POINT` is ignored outside a QA run). qa.ps1 has these numbers.
     WM_QA_WIN = 60;

@@ -9,6 +9,8 @@
 //!   would act on them.
 //! - Win+A and Win+N are Windows' own quick settings and calendar. With `set_panels(true)` they
 //!   open Glassbar's panels instead.
+//! - Esc alone, while a panel or menu is open, closes it and goes no further: those windows never
+//!   take the keyboard, so it would reach the program behind.
 //! - Ctrl+Alt+Shift+R (the left Alt) gives Windows' taskbar back and quits, without the UI thread. It is a
 //!   registered hotkey as well, in case Windows dropped the hook.
 //! - Every other key passes through untouched, and none is ever recorded.
@@ -16,10 +18,11 @@
 //! The hook only posts messages to the UI thread: it must answer Windows within a few hundred
 //! milliseconds, whatever the UI is doing. Input Glassbar sends itself (`GLASSBAR_MARK`) passes
 //! untouched. Windows does not call the hook for keys going to a program run as administrator;
-//! there the Start menu opens, and `startwatch` puts the launcher in its place when it is on.
+//! there the Start menu opens, and `startwatch` puts the launcher in its place when it is on, and
+//! Esc closes no panel.
 
 use crate::keys::{Action, Keys, Mods};
-use crate::messages::{WM_DOCKFOCUS, WM_PANELS, WM_REARM, WM_WINKEY, WM_WINNUM};
+use crate::messages::{WM_DOCKFOCUS, WM_ESCAPE, WM_PANELS, WM_REARM, WM_WINKEY, WM_WINNUM};
 use crate::platform::GLASSBAR_MARK;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -42,6 +45,7 @@ static TARGET: AtomicIsize = AtomicIsize::new(0);
 static THREAD: AtomicU32 = AtomicU32::new(0);
 static OWN_LAUNCHER: AtomicBool = AtomicBool::new(false);
 static PANELS: AtomicBool = AtomicBool::new(false);
+static STICKY: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     /// The hook runs on one thread only.
@@ -61,6 +65,13 @@ pub fn own_launcher() -> bool {
 /// Whether Win+A and Win+N open Glassbar's panels rather than Windows'. Off until set.
 pub fn set_panels(on: bool) {
     PANELS.store(on, Ordering::SeqCst);
+}
+
+/// Whether a panel or menu that stays until put away is open: then plain Esc is for it. The UI
+/// thread says so after every message; the hook takes it back when it takes an Esc, so a UI
+/// thread that hangs costs the other programs one Esc at most.
+pub fn set_sticky(on: bool) {
+    STICKY.store(on, Ordering::SeqCst);
 }
 
 fn post(msg: u32, w: usize) {
@@ -88,7 +99,7 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
             let held = |v: VIRTUAL_KEY| unsafe { GetAsyncKeyState(v.0 as i32) } < 0;
             let mods = || Mods { shift: held(VK_SHIFT), ctrl: held(VK_CONTROL), alt: held(VK_MENU), right_alt: held(VK_RMENU), win: held(VK_LWIN) || held(VK_RWIN) };
             let mut keys = KEYS.get();
-            let action = keys.decide(k.vkCode as u16, down, k.time, own_launcher(), PANELS.load(Ordering::SeqCst), mods);
+            let action = keys.decide(k.vkCode as u16, down, k.time, own_launcher(), PANELS.load(Ordering::SeqCst), STICKY.load(Ordering::SeqCst), mods);
             KEYS.set(keys);
             match action {
                 Action::Pass => {}
@@ -106,6 +117,10 @@ unsafe extern "system" fn hook(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
                         Action::FocusTray => post(WM_DOCKFOCUS, FOCUS_TRAY),
                         Action::Panel { calendar } => post(WM_PANELS, usize::from(calendar)),
                         Action::Panic => crate::taskbar::panic_restore(TARGET.load(Ordering::SeqCst)),
+                        Action::ClosePanel => {
+                            set_sticky(false);
+                            post(WM_ESCAPE, 0);
+                        }
                         Action::Pass | Action::Mask { .. } | Action::Drop => {}
                     }
                     return LRESULT(1);

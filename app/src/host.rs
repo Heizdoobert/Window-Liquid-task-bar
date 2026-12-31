@@ -1527,6 +1527,8 @@ fn handle(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
                 None
             }
         };
+        // Here, after every message, so that no way of closing a pop-up can leave Esc taken.
+        winkey::set_sticky(app.popup.kind.as_ref().is_some_and(PopupKind::sticky));
         if app.quit {
             // SAFETY: ends the message loop.
             unsafe { PostQuitMessage(0) };
@@ -1903,6 +1905,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 }
             }
             qa_state(app, msg);
+            Some(LRESULT(0))
+        }
+        WM_ESCAPE => {
+            app.close_sticky();
             Some(LRESULT(0))
         }
         WM_PANELS => {

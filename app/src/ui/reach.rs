@@ -94,17 +94,23 @@ impl App {
         self.keys_check();
     }
 
+    /// Esc on a panel or menu that stays until put away. False when none is open.
+    pub fn close_sticky(&mut self) -> bool {
+        let open = self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
+        if open {
+            self.hide_popup();
+            self.dirty_bars();
+        }
+        open
+    }
+
     /// A key while the dock has the keyboard. True when it was the dock's. (`system`: held with
     /// Alt, or F10, which Windows sends the same way.)
     pub fn dock_key(&mut self, vk: u16, shift: bool, system: bool) -> bool {
         let key = match VIRTUAL_KEY(vk) {
             VK_F10 if shift => Key::Menu,
             _ if system => return false,
-            VK_ESCAPE if self.popup.kind.as_ref().is_some_and(PopupKind::sticky) => {
-                self.hide_popup();
-                self.dirty_bars();
-                return true;
-            }
+            VK_ESCAPE if self.close_sticky() => return true,
             VK_RETURN | VK_UP | VK_DOWN | VK_TAB if self.popup.kind == Some(PopupKind::Menu) => {
                 self.menu_key(vk);
                 self.keys_check();
