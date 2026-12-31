@@ -75,9 +75,46 @@ pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_
     !qa && !in_front && front_thread != 0 && front_thread != me && !button_down && !off
 }
 
+/// Wheel turns made into whole notches (120 each): the many small ones of a precise touchpad
+/// add up, and another target or direction starts the sum over.
+pub struct Notches<T> {
+    on: Option<T>,
+    sum: i32,
+}
+
+impl<T> Default for Notches<T> {
+    fn default() -> Self {
+        Notches { on: None, sum: 0 }
+    }
+}
+
+impl<T: PartialEq> Notches<T> {
+    /// `delta` on `on`: the notches it completes, up positive.
+    pub fn add(&mut self, on: T, delta: i32) -> i32 {
+        if self.on.as_ref() != Some(&on) || self.sum.signum() * delta.signum() < 0 {
+            self.sum = 0;
+        }
+        self.on = Some(on);
+        self.sum += delta;
+        let n = self.sum / 120;
+        self.sum %= 120;
+        n
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_wheel_steps_add_up_to_a_notch() {
+        let mut w = Notches::default();
+        assert_eq!((w.add('a', 120), w.add('a', -240)), (1, -2));
+        assert_eq!((w.add('a', 50), w.add('a', 50), w.add('a', 50)), (0, 0, 1));
+        // 30 are left over; the other way, or another target, starts from nothing.
+        assert_eq!((w.add('a', -100), w.add('a', -20)), (0, -1));
+        assert_eq!((w.add('a', 100), w.add('b', 100), w.add('b', 20)), (0, 0, 1));
+    }
 
     #[test]
     fn a_program_beside_ours_is_offered_only_when_it_is_there() {

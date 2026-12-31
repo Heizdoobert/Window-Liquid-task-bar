@@ -514,6 +514,9 @@ Check 'C17 the sound panel stands alone: no back arrow' ($null -ne $s.popup.soun
 Mark; Main-Post $M.Popup 60 $PopupAs.Slider 300
 $s = State
 Check 'C24 the sound panel has the volume slider too' ((Logged 'action set-volume 60') -and $s.popup.sound.volume -eq 60) "$($s.popup.sound.volume)"
+Mark; Main-Post $M.Wheel 100000 120
+$s = State
+Check 'C25 the wheel over a panel''s slider moves it' ((Logged 'action set-volume 62') -and $s.popup.sound.volume -eq 62) "$($s.popup.sound.volume)"
 # The network panel: wired adapters and Wi-Fi networks, switched here.
 Main-Post $M.Click $Spot.Net $Press.Left 500
 $s = State
@@ -648,10 +651,18 @@ Mark; Main-Post $M.Click $Spot.MediaPlay $Press.Left 300
 Check 'C12 the dock''s play button plays and pauses' (Logged 'action media toggle')
 Mark; Main-Post $M.Wheel $Spot.Volume 120
 Check 'B3 the wheel over volume changes it' (Logged 'action volume \+')
+$s = State
+Check 'B17 the tooltip then says the new volume' ($s.popup.label -match 'Volume \d+%') "$($s.popup.label)"
 Mark; Main-Post $M.Wheel $Spot.Media 120
 Check 'B15 the wheel up over what is playing turns that app up' ((Logged 'action app-volume Spotify \+2$') -and -not (Logged 'action volume '))
 Mark; Main-Post $M.Wheel $Spot.Media -120
 Check 'B16 the wheel down over what is playing turns that app down' ((Logged 'action app-volume Spotify -2$') -and -not (Logged 'action volume '))
+$s = State
+Check 'B18 the tooltip then names the app and its level' ($s.popup.label -match '^Spotify .+ Volume 50%$') "$($s.popup.label)"
+Mark; Main-Post $M.Wheel $Spot.Volume 60
+$half = Logged 'action volume '
+Main-Post $M.Wheel $Spot.Volume 60
+Check 'B19 two half notches make one' ((-not $half) -and (Logged 'action volume \+2$'))
 $s = State
 Check 'B4 the dock begins with Start, Search and Task View' ((@($s.spots | Select-Object -First 3) -join ',') -eq "$($Spot.Launcher),$($Spot.Search),$($Spot.TaskView)") "$(@($s.spots) -join ',')"
 Main-Post $M.Click $Spot.Launcher $Press.Left 600

@@ -143,13 +143,19 @@ fn volume_of(ep: &IAudioEndpointVolume) -> Option<(u32, bool)> {
 }
 
 /// Changes the volume by `step` points (the mouse wheel over the volume icon). Returns what it
-/// will be.
-pub fn nudge_volume(step: i32) -> Option<(u32, bool)> {
+/// will be (a QA run works it out from `now`).
+pub fn nudge_volume(step: i32, now: Option<(u32, bool)>) -> Option<(u32, bool)> {
     if crate::qa() {
         crate::log(&format!("action volume {step:+}"));
-        return None;
+        return now.map(|v| stepped(v, step));
     }
     ask(Cmd::Step(step))
+}
+
+/// A volume `step` points on: it unmutes above 0.
+fn stepped((level, muted): (u32, bool), step: i32) -> (u32, bool) {
+    let to = (level as i32 + step).clamp(0, 100) as u32;
+    (to, muted && to == 0)
 }
 
 /// Sets the volume (the control center's slider), unmuting above 0.
@@ -315,10 +321,7 @@ impl Board {
         {
             match cmd {
                 Cmd::Volume(p) => *v = (p, p == 0),
-                Cmd::Step(step) => {
-                    let to = (v.0 as i32 + step).clamp(0, 100) as u32;
-                    *v = (to, v.1 && to == 0);
-                }
+                Cmd::Step(step) => *v = stepped(*v, step),
                 Cmd::Mute(m) => v.1 = m,
                 _ => {}
             }

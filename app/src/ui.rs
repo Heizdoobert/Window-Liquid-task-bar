@@ -110,6 +110,9 @@ pub struct App {
     /// The window that had the keyboard before the dock took it (Win+T, Win+B); 0: none.
     pub keys_from: isize,
     pub mixer_at: std::time::Instant,
+    /// The wheel's small steps not yet a notch, and the dock spot it last turned.
+    pub notches: logic::Notches<WheelOn>,
+    pub wheeled: (usize, Spot),
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
     pub sofa_windows: Vec<isize>,

@@ -77,6 +77,9 @@ messages! {
     WM_FRAME = 50;
     /// Esc with a panel or menu open. Carries nothing.
     WM_ESCAPE = 51;
+    /// The wheel over what is playing changed that app's volume (`mixer::take_stepped`).
+    /// Carries nothing.
+    WM_APP_VOLUME = 52;
 
     // QA only (`WM_QA_WIN..=WM_QA_SHELF` is ignored outside a QA run). qa.ps1 has these numbers.
     WM_QA_WIN = 60;

@@ -250,6 +250,15 @@ impl Popup {
     }
 }
 
+/// What the wheel last turned, for adding up its small steps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WheelOn {
+    Volume,
+    Media,
+    /// A pop-up's slider.
+    Slider(u8),
+}
+
 /// What a menu was opened on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuOn {
@@ -595,12 +604,14 @@ impl App {
 
     // ---------- Pop-ups ----------
 
+    /// Nothing is open or dragged that a tooltip or previews would replace.
+    pub(super) fn tooltip_allowed(&self) -> bool {
+        self.drag.is_none() && !self.launcher.open && !self.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky())
+    }
+
     /// The pointer rested on a dock spot: its windows' previews, or its name.
     pub fn hover_popup(&mut self, bar: usize, spot: Spot) {
-        if self.drag.is_some() || self.launcher.open {
-            return;
-        }
-        if self.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky()) {
+        if !self.tooltip_allowed() {
             return;
         }
         match spot {
@@ -756,6 +767,29 @@ impl App {
             }
         }
         self.popup.dirty = true;
+    }
+
+    /// The wheel over the pop-up, on `at`: a slider moves 2 points a notch (not while one is
+    /// dragged), and a list or menu scrolls.
+    pub fn popup_wheel(&mut self, at: Option<PopupSpot>, delta: i32) {
+        if self.popup.slide.is_some() {
+            return;
+        }
+        match at {
+            Some(PopupSpot::Slider(which)) => {
+                let step = 2 * self.notches.add(WheelOn::Slider(which), delta);
+                let level = match which {
+                    slider::VOLUME => self.status.volume.map(|v| v.0),
+                    n if n >= slider::APP => self.mixer.apps.get((n - slider::APP) as usize).map(|a| a.volume),
+                    _ => self.controls.brightness,
+                };
+                if let Some(level) = level.filter(|_| step != 0) {
+                    self.slide(which, (level as i32 + step) as f32 / 100.0);
+                }
+            }
+            _ if matches!(self.popup.kind, Some(PopupKind::Menu | PopupKind::Previews { .. })) => crate::view::scroll_popup(self, delta),
+            _ => {}
+        }
     }
 
     /// Lets go of a held slider; false when none was. The volume `status_tick` held back under
@@ -1018,7 +1052,7 @@ impl App {
         }
     }
 
-    fn show_label(&mut self, bar: usize, spot: Spot, text: String) {
+    pub(super) fn show_label(&mut self, bar: usize, spot: Spot, text: String) {
         self.popup.bar = bar;
         self.set_popup(Some(PopupKind::Label(text)), Some(spot));
     }

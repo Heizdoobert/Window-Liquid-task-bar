@@ -896,21 +896,41 @@ impl App {
         }
     }
 
-    pub fn wheel(&mut self, spot: Spot, delta: i32) {
-        let step = if delta > 0 { 2 } else { -2 };
-        match spot {
-            Spot::Volume => {
-                if let Some(v) = status::nudge_volume(step) {
-                    self.status.volume = Some(v);
-                    self.dirty_bars();
-                }
+    /// The wheel over dock `bar`'s `spot`: the volume, or that of what is playing, 2 points a
+    /// notch, and the tooltip says what it is now.
+    pub fn wheel(&mut self, bar: usize, spot: Spot, delta: i32) {
+        let on = match spot {
+            Spot::Volume => WheelOn::Volume,
+            Spot::Media | Spot::MediaPlay => WheelOn::Media,
+            _ => return,
+        };
+        // A slider being dragged wins.
+        let step = 2 * self.notches.add(on, delta);
+        if step == 0 || self.popup.slide.is_some() {
+            return;
+        }
+        // (A resting pointer's tooltip must not come over the answer.)
+        crate::stop_hover_timer(self.main);
+        self.wheeled = (bar, spot);
+        if spot == Spot::Volume {
+            if let Some(v) = status::nudge_volume(step, self.status.volume) {
+                self.status.volume = Some(v);
+                self.popup.dirty = true;
+                self.dirty_bars();
+                self.hover_popup(bar, spot);
             }
-            Spot::Media | Spot::MediaPlay => {
-                if let Some(p) = &self.playing {
-                    crate::mixer::nudge_app_volume(&p.app, step);
-                }
-            }
-            _ => {}
+        } else if let Some(p) = &self.playing {
+            crate::mixer::nudge_app_volume(&p.app, step, self.main.0 as isize);
+        }
+    }
+
+    /// The level of what is playing came back from the wheel (`WM_APP_VOLUME`).
+    pub fn app_volume_stepped(&mut self) {
+        if let Some((name, level)) = crate::mixer::take_stepped()
+            && self.tooltip_allowed()
+        {
+            let (bar, spot) = self.wheeled;
+            self.show_label(bar, spot, format!("{name}  ·  Volume {level}%"));
         }
     }
 
