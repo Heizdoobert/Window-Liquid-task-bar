@@ -25,14 +25,23 @@ expected() {
     done
 }
 
+# The check's script reaches `bash -s` on stdin, which its children inherit: one that reads it
+# leaves bash to end early with 0. So a check passes only when its last PASS line was printed.
+must_print() {
+    local want=$1
+    shift
+    "$@" | awk -v want="$want" '{ print; fflush() } index($0, want) == 1 { seen = 1 }
+        END { if (!seen) { print "FAIL ended before: " want; exit 1 } }'
+}
+
 install_check() {
     echo "== install on ubuntu:$1"
-    docker run --rm -i --name "$name" -e DEBIAN_FRONTEND=noninteractive \
+    must_print 'PASS install' docker run --rm -i --name "$name" -e DEBIAN_FRONTEND=noninteractive \
         -e EXPECTED="$(expected | LC_ALL=C sort)" -v "$deb:/liquid.deb:ro" "ubuntu:$1" bash -s <<'INSIDE'
 set -euo pipefail
-apt-get update -q
-apt-get install -y -q --no-install-recommends /liquid.deb
-apt-get install -y -q --no-install-recommends desktop-file-utils lintian
+apt-get update -q </dev/null
+apt-get install -y -q --no-install-recommends /liquid.deb </dev/null
+apt-get install -y -q --no-install-recommends desktop-file-utils lintian </dev/null
 
 diff <(echo "$EXPECTED") <(dpkg -L liquid-taskbar | while read -r p; do
     [ -d "$p" ] || echo "$p"; done | LC_ALL=C sort)
@@ -46,7 +55,7 @@ desktop-file-validate /usr/share/applications/liquid-mini.desktop \
 lintian --allow-root --fail-on error \
     --suppress-tags copyright-not-using-common-license-for-apache2,no-changelog /liquid.deb
 
-apt-get remove -y -q liquid-taskbar
+apt-get remove -y -q liquid-taskbar </dev/null
 conffile=/etc/xdg/autostart/liquid-dock-enable.desktop
 while read -r p; do
     if [ "$p" = "$conffile" ]; then [ -e "$p" ] || { echo "conffile gone: $p"; exit 1; }
@@ -61,11 +70,12 @@ gnome_check() {
     echo "== liquid-dock-enable in headless GNOME Shell"
     docker build -q -t liquid-dock-test:deb "$here"
     # The image's user has no root: install as root, run GNOME as that user.
-    docker run --rm -i --name "$name" --user root -e DEBIAN_FRONTEND=noninteractive \
+    must_print 'PASS no JavaScript error from the dock' \
+        docker run --rm -i --name "$name" --user root -e DEBIAN_FRONTEND=noninteractive \
         -v "$deb:/liquid.deb:ro" -v "$here:/test:ro" liquid-dock-test:deb bash -s <<'INSIDE'
 set -euo pipefail
-apt-get update -q
-apt-get install -y -q --no-install-recommends /liquid.deb
+apt-get update -q </dev/null
+apt-get install -y -q --no-install-recommends /liquid.deb </dev/null
 setcap -r /usr/bin/gnome-shell 2>/dev/null || true
 cat > /tmp/check.py <<'PY'
 import os
