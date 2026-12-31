@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Liquid dock first run
+Comment=Turns the Liquid dock extension on once
+Exec=/usr/libexec/liquid-dock-enable
+TryExec=/usr/libexec/liquid-dock-enable
+OnlyShowIn=GNOME;
+NoDisplay=true
+Terminal=false
