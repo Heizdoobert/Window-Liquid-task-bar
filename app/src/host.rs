@@ -3067,10 +3067,20 @@ fn retry_box(title: &str, text: &str) -> bool {
     unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_RETRYCANCEL | MB_ICONWARNING) == IDRETRY }
 }
 
+/// One setup or uninstall at a time: two would stop each other's dock and write the same files.
+/// False when another has it. Held until the process ends (never closed). Not the dock's mutex.
+fn only_setup() -> bool {
+    // SAFETY: a named mutex; the last error is read right after it is made.
+    unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\GlassbarSetup")).is_ok() && GetLastError() != ERROR_ALREADY_EXISTS }
+}
+
 /// The setup file: installs, then asks (a first install), starts the dock and watches it.
 /// `quiet` (for CI) shows no box and starts nothing.
 fn run_setup(quiet: bool) -> std::process::ExitCode {
     const TITLE: &str = "Glassbar setup";
+    if !only_setup() {
+        return std::process::ExitCode::FAILURE;
+    }
     let done = loop {
         match install::install(VERSION, install::autostart()) {
             Ok(done) => break done,
@@ -3151,6 +3161,9 @@ pub fn main() -> std::process::ExitCode {
     }
     if has("--uninstall") {
         let quiet = has("--quiet");
+        if !only_setup() {
+            return std::process::ExitCode::FAILURE;
+        }
         if !quiet && !message_box("Uninstall Glassbar", "Remove Glassbar from this PC? Windows' own taskbar comes back. Your pinned apps, settings and the mini player's sign-in stay in case you install it again.", true) {
             return std::process::ExitCode::SUCCESS;
         }
