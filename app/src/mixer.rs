@@ -282,16 +282,18 @@ fn each_volume(key: &str, set: impl Fn(&ISimpleAudioVolume)) {
     }
 }
 
-pub fn set_app_volume(key: &str, pct: u32) {
-    ask(Cmd::AppVolume(key.to_owned(), pct.min(100)));
+/// `unmute`: a level above 0 also unmutes. False for a turn down, which must never make sound:
+/// some of a program's sessions can be muted while others play.
+pub fn set_app_volume(key: &str, pct: u32, unmute: bool) {
+    ask(Cmd::AppVolume(key.to_owned(), pct.min(100), unmute));
 }
 
-pub(crate) fn apply_app_volume(key: &str, pct: u32) {
+pub(crate) fn apply_app_volume(key: &str, pct: u32, unmute: bool) {
     let level = pct.min(100) as f32 / 100.0;
     // SAFETY: plain setters; null event context.
     each_volume(key, |v| unsafe {
         let _ = v.SetMasterVolume(level, std::ptr::null());
-        if level > 0.0 {
+        if unmute && level > 0.0 {
             let _ = v.SetMute(false, std::ptr::null());
         }
     });
@@ -363,7 +365,7 @@ pub(crate) fn apply_app_step(app: &str, step: i32) {
         Some((_, _, muted)) if crate::logic::hushed(muted, step) => stepped(app, None),
         Some((key, now, _)) => {
             let to = (now + step).clamp(0, 100) as u32;
-            apply_app_volume(key, to);
+            apply_app_volume(key, to, step > 0);
             stepped(app, Some(to));
         }
         None => crate::log(&format!("no sound session for {app}: volume unchanged")),

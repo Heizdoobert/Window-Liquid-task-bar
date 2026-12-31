@@ -266,8 +266,8 @@ pub(crate) enum Cmd {
     Volume(u32),
     Step(i32),
     Mute(bool),
-    /// By the session's key (`mixer::AppSound::key`).
-    AppVolume(String, u32),
+    /// By the session's key (`mixer::AppSound::key`); true: a level above 0 unmutes.
+    AppVolume(String, u32, bool),
     /// By the player's name (`mixer::playing_key`).
     AppStep(String, i32),
     AppMute(String, bool),
@@ -281,7 +281,8 @@ impl Cmd {
     fn replaces(&self, earlier: &Cmd) -> bool {
         match (self, earlier) {
             (Cmd::Volume(_), Cmd::Volume(_)) | (Cmd::ReadMixer, Cmd::ReadMixer) => true,
-            (Cmd::AppVolume(a, _), Cmd::AppVolume(b, _)) => a == b,
+            // (A set that does not unmute leaves the unmuting of an earlier one to be done.)
+            (Cmd::AppVolume(a, _, later), Cmd::AppVolume(b, _, earlier)) => a == b && (*later || !*earlier),
             _ => false,
         }
     }
@@ -333,10 +334,10 @@ impl Board {
         }
         if let Ok(mut m) = self.mixer.lock() {
             match &cmd {
-                Cmd::AppVolume(key, p) => {
+                Cmd::AppVolume(key, p, unmute) => {
                     if let Some(a) = m.apps.iter_mut().find(|a| a.key == *key) {
                         a.volume = *p;
-                        a.muted &= *p == 0;
+                        a.muted &= !*unmute || *p == 0;
                     }
                 }
                 Cmd::AppMute(key, muted) => {
@@ -580,7 +581,7 @@ impl Audio for Sound {
                     }
                 }
             }
-            Cmd::AppVolume(key, pct) => mixer::apply_app_volume(key, *pct),
+            Cmd::AppVolume(key, pct, unmute) => mixer::apply_app_volume(key, *pct, *unmute),
             Cmd::AppStep(app, step) => mixer::apply_app_step(app, *step),
             Cmd::AppMute(key, muted) => mixer::apply_app_mute(key, *muted),
             Cmd::Output(id) => {
@@ -799,7 +800,7 @@ mod tests {
             self.log.push(format!("{cmd:?}"));
             match cmd {
                 Cmd::Volume(p) => self.output = self.output.map(|_| (*p, *p == 0)),
-                Cmd::AppVolume(key, p) => {
+                Cmd::AppVolume(key, p, _) => {
                     if let Some(a) = self.app.as_mut().filter(|a| a.key == *key) {
                         a.volume = *p;
                     }
@@ -828,10 +829,24 @@ mod tests {
 
     #[test]
     fn the_last_set_for_a_target_wins() {
-        let a = |p| Cmd::AppVolume("a".into(), p);
-        let b = |p| Cmd::AppVolume("b".into(), p);
+        let a = |p| Cmd::AppVolume("a".into(), p, true);
+        let b = |p| Cmd::AppVolume("b".into(), p, true);
         assert_eq!(merge(vec![Cmd::Volume(1), a(2), Cmd::ReadMixer, Cmd::Volume(3), b(4), a(5), Cmd::ReadMixer]), [Cmd::Volume(3), b(4), a(5), Cmd::ReadMixer]);
         assert!(merge(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_turn_down_neither_unmutes_nor_drops_an_unmute() {
+        let set = |p, unmute| Cmd::AppVolume("a".into(), p, unmute);
+        assert_eq!(merge(vec![set(50, true), set(48, false)]), [set(50, true), set(48, false)]);
+        assert_eq!(merge(vec![set(50, false), set(48, false), set(52, true)]), [set(52, true)]);
+        let (tx, _rx) = channel();
+        let b = board(None);
+        b.mixer.lock().unwrap().apps.push(AppSound { muted: true, ..app(80) });
+        b.send(&tx, set(70, false));
+        assert!(b.mixer.lock().unwrap().apps[0].muted);
+        b.send(&tx, set(72, true));
+        assert!(!b.mixer.lock().unwrap().apps[0].muted);
     }
 
     #[test]
@@ -886,7 +901,7 @@ mod tests {
         let mut audio = Fake { app: Some(app(80)), ..Fake::default() };
         assert!(turn(&[Event::Cmd(Cmd::ReadMixer)], false, &mut audio, &b).mixer);
         audio.app = None;
-        b.send(&tx, Cmd::AppVolume("a".into(), 30));
+        b.send(&tx, Cmd::AppVolume("a".into(), 30, true));
         assert_eq!(b.mixer.lock().unwrap().apps[0].volume, 30);
         b.send(&tx, Cmd::ReadMixer);
         assert!(turn(&rx.try_iter().collect::<Vec<_>>(), false, &mut audio, &b).mixer);

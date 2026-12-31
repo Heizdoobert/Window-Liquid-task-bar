@@ -745,6 +745,11 @@ impl App {
     /// A slider moved to `frac` (0 to 1) of its width. A step that leaves what is shown as it
     /// was draws nothing.
     pub fn slide(&mut self, which: u8, frac: f32) {
+        self.set_slider(which, frac, true);
+    }
+
+    /// `slide`; `unmute` false (the wheel turned down): an app's muted sessions stay muted.
+    fn set_slider(&mut self, which: u8, frac: f32, unmute: bool) {
         let v = (frac.clamp(0.0, 1.0) * 100.0).round() as u32;
         match which {
             slider::VOLUME => {
@@ -761,11 +766,11 @@ impl App {
                 if self.qa {
                     crate::log(&format!("action app-volume {} {v}", a.name));
                 } else {
-                    crate::mixer::set_app_volume(&a.key, v);
+                    crate::mixer::set_app_volume(&a.key, v, unmute);
                 }
                 let was = (a.volume, a.muted);
                 a.volume = v;
-                if v > 0 {
+                if unmute && v > 0 {
                     a.muted = false;
                 }
                 if was == (a.volume, a.muted) {
@@ -800,7 +805,7 @@ impl App {
                 };
                 // (A muted slider draws at 0: turning it down changes nothing.)
                 if let Some((level, _)) = level.filter(|(_, muted)| step != 0 && !crate::logic::hushed(*muted, step)) {
-                    self.slide(which, (level as i32 + step) as f32 / 100.0);
+                    self.set_slider(which, (level as i32 + step) as f32 / 100.0, step > 0);
                 }
             }
             _ if matches!(self.popup.kind, Some(PopupKind::Menu | PopupKind::Previews { .. })) => crate::view::scroll_popup(self, delta),
