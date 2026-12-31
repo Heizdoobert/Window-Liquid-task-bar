@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, perf, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
+use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, perf, platform, setup, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
 use crate::messages::*;
 use crate::draw::Rect;
 use crate::ui::{App, Bar, Launcher, LSpot, Popup, PopupKind, Spot, size};
@@ -3055,16 +3055,74 @@ fn set_window_app_id(hwnd: HWND, id: &str) {
     }
 }
 
-fn message_box(title: &str, text: &str, question: bool) -> bool {
-    // A question is asked in front: a box with no owner and no dock button can open behind other windows.
-    let flags = if question { MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST } else { MB_OK | MB_ICONINFORMATION };
+/// Every box is put in front: one with no owner and no dock button can open behind other windows.
+fn front_box(title: &str, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     // SAFETY: a plain modal box.
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), flags) == IDYES }
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), style | MB_SETFOREGROUND | MB_TOPMOST) }
+}
+
+fn message_box(title: &str, text: &str, question: bool) -> bool {
+    let style = if question { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+    front_box(title, text, style) == IDYES
 }
 
 fn retry_box(title: &str, text: &str) -> bool {
-    // SAFETY: a plain modal box.
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_RETRYCANCEL | MB_ICONWARNING) == IDRETRY }
+    front_box(title, text, MB_RETRYCANCEL | MB_ICONWARNING) == IDRETRY
+}
+
+/// One setup or uninstall at a time: two would stop each other's dock and write the same files.
+/// False when another has it. Held until the process ends (never closed). Not the dock's mutex.
+fn only_setup() -> bool {
+    // SAFETY: a named mutex; the last error is read right after it is made.
+    unsafe { windows::Win32::System::Threading::CreateMutexW(None, true, w!("Local\\GlassbarSetup")).is_ok() && GetLastError() != ERROR_ALREADY_EXISTS }
+}
+
+/// The setup file: installs, then asks (a first install), starts the dock and watches it.
+/// `quiet` (for CI) shows no box and starts nothing.
+fn run_setup(quiet: bool) -> std::process::ExitCode {
+    const TITLE: &str = "Glassbar setup";
+    if !only_setup() {
+        return std::process::ExitCode::FAILURE;
+    }
+    let done = loop {
+        match install::install(VERSION, install::autostart()) {
+            Ok(done) => break done,
+            Err(install::Failure::StillOpen) if !quiet && retry_box(TITLE, "Glassbar is still open, and this setup can't close it (it was probably started as administrator). Quit Glassbar from its menu, then choose Retry.") => continue,
+            Err(e) => {
+                if !quiet && let install::Failure::Error(e) = e {
+                    message_box(TITLE, &e, false);
+                }
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    };
+    if !quiet && let Some(warning) = &done.warning {
+        message_box(TITLE, warning, false);
+    }
+    let start = match setup::next(done.fresh, quiet) {
+        setup::Next::Nothing => false,
+        setup::Next::Start => true,
+        setup::Next::Ask => front_box(TITLE, "Glassbar is installed. It is experimental: it hides Windows' taskbar and shows its own dock.\n\nTo get the taskbar back at any time press Ctrl+Alt+Shift+R (left Alt), or right-click the dock and choose Quit Glassbar.\n\nIf you choose Yes, Glassbar also starts every time you sign in. Dock settings > Start with Windows turns that off. If you choose No, it is in the Start menu.\n\nStart it now?", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES,
+    };
+    if start {
+        match start_and_watch(&done.target) {
+            // Only now that the dock has proved itself does a first install start with Windows.
+            setup::Watched::Running if done.fresh => install::set_autostart(setup::autostart(done.fresh, false, true)),
+            setup::Watched::Running | setup::Watched::Quit => {}
+            setup::Watched::Failed => {
+                taskbar::restore(&store::data_dir());
+                message_box(TITLE, "Glassbar could not stay open. Windows' taskbar should be back; if not, sign out and in.", false);
+                return std::process::ExitCode::FAILURE;
+            }
+        }
+    }
+    if done.warning.is_some() { std::process::ExitCode::FAILURE } else { std::process::ExitCode::SUCCESS }
+}
+
+/// Starts the installed dock and watches it for ten seconds. One that did not start has failed.
+fn start_and_watch(target: &std::path::Path) -> setup::Watched {
+    let Ok(mut dock) = std::process::Command::new(target).spawn() else { return setup::Watched::Failed };
+    setup::watch(50, std::time::Duration::from_millis(200), || dock.try_wait().ok().flatten().map(|status| status.success()))
 }
 
 pub fn main() -> std::process::ExitCode {
@@ -3103,7 +3161,10 @@ pub fn main() -> std::process::ExitCode {
     }
     if has("--uninstall") {
         let quiet = has("--quiet");
-        if !quiet && !message_box("Uninstall Glassbar", "Remove Glassbar from this PC? Windows' own taskbar comes back. Your pinned apps and settings stay in case you install it again.", true) {
+        if !only_setup() {
+            return std::process::ExitCode::FAILURE;
+        }
+        if !quiet && !message_box("Uninstall Glassbar", "Remove Glassbar from this PC? Windows' own taskbar comes back. Your pinned apps, settings and the mini player's sign-in stay in case you install it again.", true) {
             return std::process::ExitCode::SUCCESS;
         }
         loop {
@@ -3120,25 +3181,12 @@ pub fn main() -> std::process::ExitCode {
         }
         taskbar::restore(&store::data_dir());
         if !quiet {
-            message_box("Glassbar", "Glassbar was removed. Windows' taskbar is back.", false);
+            message_box("Glassbar", &setup::removed(&install::install_dir()), false);
         }
         return std::process::ExitCode::SUCCESS;
     }
     if install::is_setup() && !qa_run {
-        loop {
-            match install::install(VERSION, install::autostart()) {
-                Ok(target) => {
-                    let _ = std::process::Command::new(&target).spawn();
-                    return std::process::ExitCode::SUCCESS;
-                }
-                Err(install::Failure::StillOpen) if retry_box("Glassbar setup", "Glassbar is still open, and this setup can't close it (it was probably started as administrator). Quit Glassbar from its menu, then choose Retry.") => continue,
-                Err(install::Failure::Error(e)) => {
-                    message_box("Glassbar setup", &e, false);
-                    return std::process::ExitCode::FAILURE;
-                }
-                Err(_) => return std::process::ExitCode::FAILURE,
-            }
-        }
+        return run_setup(has("--quiet"));
     }
     let signin = has("--signin");
     if signin && install::switched_off() {

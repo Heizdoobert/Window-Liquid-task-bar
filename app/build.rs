@@ -1,8 +1,12 @@
 //! Gives Glassbar.exe its icon, version details and manifest: a Windows resource compiled with
 //! `zig rc` (there when cross-building with cargo-zigbuild), or else windres. With neither the
 //! build still works, with a warning and Windows' default icon.
+//!
+//! `LIQUID_BUNDLE`, the folder with `liquid-mini.exe` and `WebView2Loader.dll` (best absolute),
+//! builds those and the licence texts into the program for setup to install. With it set, a
+//! missing file or resource compiler fails the build.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
@@ -16,6 +20,12 @@ fn main() {
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap_or_default());
     let here = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    let bundled = bundle(&here, &out);
+    // A release must not go out without its icon, version details and manifest.
+    let give_up = |why: &str| {
+        assert!(!bundled, "{why}");
+        println!("cargo:warning={why}");
+    };
     let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".into());
     let mut parts: Vec<u32> = version.split(['.', '-']).filter_map(|p| p.parse().ok()).collect();
     parts.resize(4, 0);
@@ -31,7 +41,7 @@ BEGIN
   BEGIN
     BLOCK "040904b0"
     BEGIN
-      VALUE "CompanyName", "AGregDev"
+      VALUE "CompanyName", "Heizdoobert"
       VALUE "FileDescription", "Glassbar"
       VALUE "FileVersion", "{version}"
       VALUE "InternalName", "Glassbar"
@@ -54,7 +64,7 @@ END
         && std::fs::copy(here.join("glassbar.manifest"), out.join("glassbar.manifest")).is_ok()
         && std::fs::write(out.join("glassbar.rc"), rc).is_ok();
     if !ready {
-        println!("cargo:warning=could not prepare the icon and manifest resource");
+        give_up("could not prepare the icon and manifest resource");
         return;
     }
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
@@ -64,8 +74,36 @@ END
     } else if run("windres", &["glassbar.rc", "-O", "coff", "-o", "glassbar-res.o"]) {
         "glassbar-res.o"
     } else {
-        println!("cargo:warning=zig rc and windres both missing or failed: Glassbar.exe gets no icon and no manifest");
+        give_up("zig rc and windres both missing or failed: Glassbar.exe gets no icon and no manifest");
         return;
     };
     println!("cargo:rustc-link-arg-bins={}", out.join(made).display());
+}
+
+/// Writes `OUT_DIR/bundle.rs`, the list `install.rs` includes: empty without `LIQUID_BUNDLE`.
+/// True when the variable is set.
+fn bundle(here: &Path, out: &Path) -> bool {
+    println!("cargo:rerun-if-env-changed=LIQUID_BUNDLE");
+    let from = std::env::var_os("LIQUID_BUNDLE").filter(|v| !v.is_empty()).map(PathBuf::from);
+    let mut list = String::from("pub const BUNDLE: &[(&str, &[u8])] = &[\n");
+    if let Some(from) = &from {
+        let root = here.join("..");
+        for path in [
+            from.join("liquid-mini.exe"),
+            from.join("WebView2Loader.dll"),
+            root.join("LICENSE"),
+            root.join("THIRD-PARTY-NOTICES.md"),
+            root.join("licenses/crates-windows.txt"),
+        ] {
+            println!("cargo:rerun-if-changed={}", path.display());
+            assert!(path.is_file(), "LIQUID_BUNDLE is set, but {} is missing", path.display());
+            let full = std::path::absolute(&path).expect("no current directory");
+            let name = path.file_name().and_then(|n| n.to_str()).expect("a file name");
+            let full = full.to_str().expect("a path that is not Unicode");
+            list += &format!("    ({name:?}, include_bytes!({full:?})),\n");
+        }
+    }
+    list += "];\n";
+    std::fs::write(out.join("bundle.rs"), list).expect("cannot write bundle.rs");
+    from.is_some()
 }

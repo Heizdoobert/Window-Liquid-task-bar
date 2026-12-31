@@ -14,6 +14,7 @@ pub mod perf;
 pub mod pins;
 pub mod rescue;
 pub mod search;
+pub mod setup;
 pub mod store;
 pub mod taskgroup;
 pub mod traydata;
