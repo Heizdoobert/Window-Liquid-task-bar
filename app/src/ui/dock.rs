@@ -630,7 +630,8 @@ impl App {
         }
     }
 
-    /// One step of the docks' slides (about 150 ms each way). True while any still moves.
+    /// One step of the docks' slides (about 150 ms each way) and the gardens' fades. True while
+    /// any still moves.
     pub fn slide_step(&mut self) -> bool {
         let t = now();
         let mut moving = false;
@@ -655,7 +656,12 @@ impl App {
         if stepped {
             crate::perf_frame(crate::Motion::Slide);
         }
-        moving
+        for i in 0..self.bars.len() {
+            if self.bars[i].garden.fading {
+                crate::garden::sync(self, i);
+            }
+        }
+        moving || self.bars.iter().any(|b| b.garden.fading)
     }
 
     /// Ends the docks' slides where they were going, each exactly shown or hidden: the session
@@ -670,7 +676,11 @@ impl App {
                 self.move_bar(i);
             }
         }
+        // Before the fades: one of them may need the frames again.
         crate::stop_slide(self.main);
+        for i in 0..self.bars.len() {
+            crate::garden::finish_fade(self, i);
+        }
     }
 
     /// The pointer reached the dock's edge of an auto-hidden dock's screen.
