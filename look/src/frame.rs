@@ -75,7 +75,7 @@ const NIGHT: Colours = Colours {
     iron: 0x7f869c,
     iron_dark: 0x4e5370,
     ink_second: 0x432416,
-    paused: 0x6a2e00,
+    paused: 0x793400,
     error: 0x7e1c1c,
     ..DAY
 };

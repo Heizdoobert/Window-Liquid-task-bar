@@ -659,7 +659,7 @@ fn draw_all(app: &mut App) {
         if view::metrics(app).frame {
             drop_bar_glass(app, i);
         } else {
-            app.gfx.drop_raw(&format!("frame:{i}"));
+            app.gfx.drop_raws(&format!("frame:{i}:"));
             make_liquid(app, i);
         }
         if app.bars[i].surface.is_none() {

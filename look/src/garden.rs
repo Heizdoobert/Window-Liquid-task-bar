@@ -201,12 +201,17 @@ fn glow(canvas: &mut Canvas, cx: i32, cy: i32) {
     }
 }
 
+/// Cells to lower column `c` of a picture `w` wide, so that it follows the bar's rounded ends.
+fn curve(c: i32, w: i32) -> i32 {
+    let end = (2 * c + 1).min(2 * w - 2 * c - 1) as f32;
+    if end >= 15.0 { 0 } else { ((15.0 - (225.0 - (15.0 - end).powi(2)).sqrt()) / 2.0).round() as i32 }
+}
+
 /// Snow along the top edge, lower at the rounded ends and over the bar in drips.
 fn snow(canvas: &mut Canvas, phase: Phase) {
     for c in 1..canvas.w - 1 {
         let x = (c + 3) as f32;
-        let end = (2 * c + 1).min(2 * canvas.w - 2 * c - 1) as f32;
-        let curve = if end >= 15.0 { 0 } else { ((15.0 - (225.0 - (15.0 - end).powi(2)).sqrt()) / 2.0).round() as i32 };
+        let curve = curve(c, canvas.w);
         let up = 2 + ((x / 9.0).sin() + (x / 23.0 + 1.0).sin()).round() as i32;
         let drip = if (c + 3) % 29 < 2 { 2 } else { 0 };
         let down = 2 + i32::from((x / 7.0).sin() > 0.55) + drip;
@@ -243,8 +248,9 @@ fn grass_up(c: i32) -> i32 {
     (0.8 + 0.6 * (x / 11.0).sin() + 0.4 * (x / 3.1 + 2.0).sin() + jag).round().clamp(0.0, 2.0) as i32
 }
 
-/// Grass and soil on the top edge, 1 to 3 cells: only the soil row lies on the bar.
-fn ground(canvas: &mut Canvas, moment: Moment) {
+/// Grass and soil on the top edge, 1 to 3 cells: only the soil row lies on the bar. On a bar with
+/// `rounded` ends it goes down with them.
+fn ground(canvas: &mut Canvas, moment: Moment, rounded: bool) {
     let [tip, blade, soil] = match moment.season {
         Season::Spring => [0xb6dc58, 0x6fa536, 0x6b4527],
         Season::Summer => [0x86c23e, 0x4a8a2e, 0x5e3b22],
@@ -253,13 +259,14 @@ fn ground(canvas: &mut Canvas, moment: Moment) {
     };
     for c in 3..canvas.w - 3 {
         let up = grass_up(c);
+        let drop = if rounded { curve(c, canvas.w) } else { 0 };
         for y in ABOVE - up..=ABOVE {
             let rgb = match y {
                 ABOVE if up > 0 => soil,
                 _ if y == ABOVE - up && (up > 0 || c % 3 == 0) => tip,
                 _ => blade,
             };
-            canvas.dot(c, y, tinted(rgb, moment.phase, false), 255);
+            canvas.dot(c, y + drop, tinted(rgb, moment.phase, false), 255);
         }
     }
 }
@@ -294,8 +301,9 @@ fn firefly(canvas: &mut Canvas, x: i32, y: i32) {
     }
 }
 
-/// The garden at `moment` for a bar `w` cells wide: `w` by [`ROWS`] cells.
-pub fn scene(moment: Moment, w: u32) -> Picture {
+/// The garden at `moment` for a bar `w` cells wide: `w` by [`ROWS`] cells. `rounded` says that the
+/// bar's ends are round, as they are without the wooden frame.
+pub fn scene(moment: Moment, w: u32, rounded: bool) -> Picture {
     let wide = w as i32;
     let mut canvas = Canvas { w: wide, px: vec![0; (w * ROWS * 4) as usize] };
     let pieces = pieces(moment, wide);
@@ -308,7 +316,7 @@ pub fn scene(moment: Moment, w: u32) -> Picture {
     if season == Season::Winter {
         snow(&mut canvas, phase);
     }
-    ground(&mut canvas, moment);
+    ground(&mut canvas, moment, rounded);
     // Petals fall on everything; fallen leaves lie behind what stands there.
     if season == Season::Autumn {
         for &(name, at) in LEAVES {
@@ -382,12 +390,12 @@ mod tests {
     fn a_scene_is_34_rows_of_the_asked_width() {
         for moment in moments() {
             for w in [0, 1, 2, 40, 330, DRAWN as u32, 1900] {
-                let p = scene(moment, w);
+                let p = scene(moment, w, false);
                 assert_eq!((p.w, p.h), (w, ROWS));
                 assert_eq!(p.px.len(), (w * ROWS * 4) as usize);
                 assert!(p.px.chunks(4).all(|c| c[..3].iter().all(|&v| v <= c[3])), "premultiplied");
             }
-            assert_eq!(scene(moment, 954), scene(moment, 954));
+            assert_eq!(scene(moment, 954, false), scene(moment, 954, false));
         }
     }
 
@@ -410,11 +418,34 @@ mod tests {
     #[test]
     fn grass_lies_along_the_edge_except_in_winter() {
         for (day, green) in [(1, true), (8, true), (15, true), (22, false)] {
-            let p = scene(Moment::at(13, day), 954);
+            let p = scene(Moment::at(13, day), 954, false);
             // The soil row is on the bar's first row, between any two pieces.
             let soil = (3..951).all(|x| p.px[(ABOVE as usize * 954 + x) * 4 + 3] == 255);
-            assert!(soil || !green, "{day}");
-            assert!((0..6).all(|up| (0..954).all(|x| grass_up(x) <= 2 + up)));
+            if green {
+                assert!(soil, "{day}");
+            } else {
+                // (BGRA.) The tips, blades and soil of the other three seasons.
+                let grass = [0xb6dc58, 0x6fa536, 0x6b4527, 0x86c23e, 0x4a8a2e, 0x5e3b22, 0xecc055, 0xbc8430, 0x6b4224]
+                    .map(|rgb: u32| {
+                        let [_, r, g, b] = rgb.to_be_bytes();
+                        [b, g, r, 255]
+                    });
+                assert!(!p.px.as_chunks::<4>().0.iter().any(|c| grass.contains(c)), "{day}");
+            }
+        }
+    }
+
+    #[test]
+    fn grass_and_soil_follow_rounded_ends() {
+        for day in [1, 8, 15] {
+            let moment = Moment::at(13, day);
+            let (square, round) = (scene(moment, 954, false), scene(moment, 954, true));
+            let alpha = |p: &Picture, x: i32, y: i32| p.px[(y * 954 + x) as usize * 4 + 3];
+            for x in [3, 4, 949, 950] {
+                let top = ABOVE - grass_up(x);
+                assert_eq!((alpha(&square, x, top), alpha(&round, x, top)), (255, 0), "{day} {x}");
+                assert_eq!((alpha(&square, x, ABOVE + 1), alpha(&round, x, ABOVE + 1)), (0, 255), "{day} {x}");
+            }
         }
     }
 
@@ -447,8 +478,8 @@ mod tests {
     fn morning_leaves_dew_on_the_plants() {
         let dew = [0xff, 0xfa, 0xe8, 255];
         for day in [1, 8, 15] {
-            assert!(scene(Moment::at(6, day), 954).px.chunks(4).any(|c| c == dew), "{day}");
-            assert!(!scene(Moment::at(13, day), 954).px.chunks(4).any(|c| c == dew), "{day}");
+            assert!(scene(Moment::at(6, day), 954, false).px.chunks(4).any(|c| c == dew), "{day}");
+            assert!(!scene(Moment::at(13, day), 954, false).px.chunks(4).any(|c| c == dew), "{day}");
         }
     }
 
@@ -457,7 +488,7 @@ mod tests {
         // (BGRA.) The lit tops of the snow at dusk and night, on the ground and on the snowman.
         for (hour, lit) in [(18, [0xf2, 0xf2, 0xfb, 255]), (22, [0xf8, 0xe6, 0xdd, 255])] {
             let moment = Moment::at(hour, 22);
-            assert!(scene(moment, 954).px.chunks(4).any(|c| c == lit), "{hour}");
+            assert!(scene(moment, 954, false).px.chunks(4).any(|c| c == lit), "{hour}");
             assert!(picture("snowman", moment).unwrap().px.chunks(4).any(|c| c == lit), "{hour}");
         }
     }
@@ -466,7 +497,7 @@ mod tests {
     fn a_lit_lamp_glows_only_at_dusk_and_night() {
         // The glow is the only warm see-through light: half-clear pixels near the left lantern.
         let glows = |moment| {
-            let p = scene(moment, DRAWN as u32);
+            let p = scene(moment, DRAWN as u32, false);
             (0..ROWS as usize).any(|y| (50..80).any(|x| p.px[(y * DRAWN as usize + x) * 4 + 3] == 105))
         };
         for moment in moments() {
