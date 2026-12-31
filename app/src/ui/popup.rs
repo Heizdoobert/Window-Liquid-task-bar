@@ -728,14 +728,18 @@ impl App {
         self.move_popup();
     }
 
-    /// A slider moved to `frac` (0 to 1) of its width.
+    /// A slider moved to `frac` (0 to 1) of its width. A step that leaves what is shown as it
+    /// was draws nothing.
     pub fn slide(&mut self, which: u8, frac: f32) {
         let v = (frac.clamp(0.0, 1.0) * 100.0).round() as u32;
         match which {
             slider::VOLUME => {
-                if let Some(now) = status::set_volume(v) {
-                    self.status.volume = Some(now);
+                let Some(now) = status::set_volume(v) else { return };
+                if self.status.volume == Some(now) {
+                    return;
                 }
+                self.status.volume = Some(now);
+                // Every screen's dock shows the volume.
                 self.dirty_bars();
             }
             n if n >= slider::APP => {
@@ -745,12 +749,19 @@ impl App {
                 } else {
                     crate::mixer::set_app_volume(&a.key, v);
                 }
+                let was = (a.volume, a.muted);
                 a.volume = v;
                 if v > 0 {
                     a.muted = false;
                 }
+                if was == (a.volume, a.muted) {
+                    return;
+                }
             }
             _ => {
+                if self.controls.brightness == Some(v) {
+                    return;
+                }
                 crate::controls::set_brightness(v, self.main.0 as isize);
                 self.controls.brightness = Some(v);
             }

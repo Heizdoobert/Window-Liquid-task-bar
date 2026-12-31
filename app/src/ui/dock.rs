@@ -451,6 +451,21 @@ impl App {
         self.check_covered();
     }
 
+    /// The pointer is on another spot: only the dock it left and the one it came to look
+    /// different. False when it is where it was.
+    pub fn set_hover(&mut self, on: Option<(usize, Spot)>) -> bool {
+        if on == self.hover {
+            return false;
+        }
+        for (bar, _) in self.hover.into_iter().chain(on) {
+            if let Some(b) = self.bars.get_mut(bar) {
+                b.dirty = true;
+            }
+        }
+        self.hover = on;
+        true
+    }
+
     pub fn dirty_bars(&mut self) {
         for b in &mut self.bars {
             b.dirty = true;

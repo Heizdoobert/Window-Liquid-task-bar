@@ -2100,13 +2100,16 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_QA_HOVER => {
             if let Some(spot) = Spot::from_code(w.0, &app.tray) {
-                app.hover = Some((0, spot));
+                app.set_hover(Some((0, spot)));
                 app.hover_popup(0, spot);
             } else {
-                app.hover = None;
+                app.set_hover(None);
+                // A button can show that its pop-up is open.
+                if app.popup.kind.is_some() {
+                    app.dirty_bars();
+                }
                 app.hide_popup();
             }
-            app.dirty_bars();
             Some(LRESULT(0))
         }
         WM_QA_CMD => {
@@ -2229,9 +2232,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 return Some(LRESULT(0));
             }
             let now_on = spot.map(|sp| (i, sp));
-            if now_on != app.hover {
-                app.hover = now_on;
-                app.dirty_bars();
+            if app.set_hover(now_on) {
                 match spot {
                     // Moving along the dock with previews up: follow at once.
                     Some(sp @ Spot::Item(_)) if matches!(app.popup.kind, Some(PopupKind::Previews { .. } | PopupKind::Label(_))) => app.hover_popup(i, sp),
@@ -2258,9 +2259,8 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 return Some(LRESULT(0));
             }
             if app.press.is_none() {
-                app.hover = None;
+                app.set_hover(None);
                 kill_timer(app.main, T_HOVER);
-                app.dirty_bars();
             }
             Some(LRESULT(0))
         }
@@ -2504,6 +2504,8 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             }
             if msg == WM_LBUTTONDOWN && let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
                 app.popup.slide = Some(n);
+                // The knob shows that it is held, even when the value stays.
+                app.popup.dirty = true;
                 // SAFETY: captures the pointer for our own window while the slider is dragged.
                 unsafe { SetCapture(hwnd) };
                 slide_to(app, n);
