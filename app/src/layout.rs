@@ -851,6 +851,18 @@ pub const DOCK_REACH: f32 = {
     (if menu > previews { menu } else { previews }) + SHADOW_ROOM + BLUR_REACH + MENU_SEP
 };
 
+/// The rows of the screen (top, bottom) the dock's wallpaper strip must hold for a dock at `y`,
+/// `h` tall: a little past it, cut to the screen.
+pub fn dock_need(y: i32, h: i32, screen_top: i32, screen_bottom: i32, scale: f32) -> (i32, i32) {
+    let margin = (36.0 * scale) as i32;
+    ((y - margin).max(screen_top), (y + h + margin).min(screen_bottom))
+}
+
+/// Whether a strip from `top` to `bottom` holds `need` (`dock_need`).
+pub fn spans(need: (i32, i32), top: i32, bottom: i32) -> bool {
+    top <= need.0 && need.1 <= bottom
+}
+
 /// The screen a pop-up's glass in `win` needs behind it.
 pub fn popup_need(win: Rect, screen: Rect, scale: f32) -> Rect {
     let m = (BLUR_REACH * scale).round();
@@ -1643,6 +1655,16 @@ mod tests {
         let (x, y) = edge.popup_at(bar, (screen.x + px(cx)) as i32, (w as i32, h as i32), px(10.0) as i32, px(8.0) as i32, screen);
         let panel = Rect::new(x as f32, y as f32, w, h);
         (panel, popup_window(panel, px(20.0), screen, Some((edge, bar))), bar)
+    }
+
+    #[test]
+    fn a_dock_strip_serves_until_the_dock_leaves_it() {
+        let need = dock_need(1000, 60, 0, 1080, 1.0);
+        assert_eq!(need, (964, 1080));
+        assert!(spans(need, 700, 1080));
+        // The dock moved above the strip, or grew past it.
+        assert!(!spans(dock_need(600, 60, 0, 1080, 1.0), 700, 1080));
+        assert!(!spans(dock_need(720, 400, 0, 1080, 1.0), 700, 1080));
     }
 
     #[test]
