@@ -2,10 +2,11 @@
 //! also has the acrylic of `glass.rs`). One accent (amber) marks state only: a window asking for attention. Lucide line
 //! icons at 1.5 px, Figtree for text.
 
-use crate::draw::{Align, Color, Fit, Rect, line_stroke};
+use crate::draw::{Align, Color, Fit, Rect, battery_level, line_stroke};
 use crate::glass;
 use liquid_look::{frame, sprites};
 use crate::icons::icon;
+use crate::logic::clock_room;
 use crate::liquid::Shape;
 use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, MENU_PAD, MENU_ROW, MENU_SEP, Metrics, Progress, Target};
 use crate::status::Net;
@@ -191,7 +192,7 @@ fn with_input<R>(app: &mut App, i: usize, items: &[ItemIn], extras: &[(Target, f
     }
 
     let (time, date) = (app.status.time.clone(), app.status.date.clone());
-    let clock = app.gfx.measure(&time, TIME_TEXT * s, 600).0.max(app.gfx.measure(&date, DATE_TEXT * s, 400).0) + 16.0 * s;
+    let clock = app.gfx.measure(&clock_room(&time), TIME_TEXT * s, 600).0.max(app.gfx.measure(&date, DATE_TEXT * s, 400).0) + 16.0 * s;
     let mut end: Vec<(Target, f32)> = Vec::new();
     if input_language(app).is_some() {
         end.push((Target::Input, (m.button * s).round()));
@@ -746,9 +747,8 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
             let Some((pct, charging)) = app.status.battery else { return };
             let b = centered(r, small * 1.1);
             draw_icon(app, "battery", b, paint::text(on), s);
-            // The level inside the outline (the outline is 16 x 10 of 24, from x 2, y 7).
             let u = b.w / 24.0;
-            let inner = Rect::new(b.x + 3.5 * u, b.y + 8.5 * u, 13.0 * u * (pct as f32 / 100.0).clamp(0.08, 1.0), 7.0 * u);
+            let inner = battery_level(b, s, pct as f32);
             let c = if pct <= 15 && !charging { paint::attention(on) } else { paint::text(on) };
             app.gfx.fill(inner, c, 1.0 * u);
             if charging {

@@ -75,9 +75,33 @@ pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_
     !qa && !in_front && front_thread != 0 && front_thread != me && !button_down && !off
 }
 
+/// What the dock keeps free for the clock's time, so that its column does not change width (and
+/// shift the icons beside it) as the time passes: every digit as Figtree's widest, 0, a two-digit
+/// hour, and AM, which is wider than PM.
+pub fn clock_room(time: &str) -> String {
+    let mut room: String = time.chars().map(|c| if c.is_ascii_digit() { '0' } else { c }).collect();
+    if let Some(hour) = room.find('0')
+        && !room[hour + 1..].starts_with('0')
+    {
+        room.insert(hour, '0');
+    }
+    room.replace("PM", "AM")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_clocks_room_is_the_same_all_day() {
+        for time in ["9:59 AM", "10:00 AM", "12:59 PM", "1:00 PM"] {
+            assert_eq!(clock_room(time), "00:00 AM", "{time}");
+        }
+        // 24 hours: the same length, no wider than it has to be.
+        assert_eq!(clock_room("21:47"), "00:00");
+        assert_eq!(clock_room("9:05:07"), "00:00:00");
+        assert_eq!(clock_room(""), "");
+    }
 
     #[test]
     fn a_program_beside_ours_is_offered_only_when_it_is_there() {

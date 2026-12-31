@@ -1602,7 +1602,7 @@ impl Gfx {
                         let focal = if let Fit::CoverAt(f) = fit { f } else { 0.5 };
                         let s = (r.w / bw).max(r.h / bh);
                         let (sw, sh) = (r.w / s, r.h / s);
-                        (Rect::new((bw - sw) / 2.0, (bh - sh) * focal, sw, sh), r)
+                        (Rect::new(((bw - sw) / 2.0).round(), ((bh - sh) * focal).round(), sw, sh), r)
                     }
                     Fit::Contain | Fit::ContainLeftBottom => {
                         let s = (r.w / bw).min(r.h / bh);
