@@ -310,8 +310,11 @@ pub fn install(version: &str, autostart: bool) -> std::result::Result<Installed,
         staged = setup::stage(&dir, &files);
     }
     staged.map_err(|e| Failure::Error(format!("Couldn't copy Glassbar: {e}. Nothing was changed.")))?;
-    // A mini player that stays open shows below, as a file that cannot be replaced.
-    stop_mini(&dir);
+    // Before the dock is stopped: a mini player that stays open holds files that are to be replaced.
+    if !stop_mini(&dir) {
+        setup::discard(&dir, &names);
+        return Err(Failure::Error("The mini player is still open, and this setup can't stop it. Close the mini player, then run setup again. Nothing was changed.".into()));
+    }
     // A running Glassbar holds its file: stop it. One started as administrator cannot be
     // stopped from here; the person quits it and tries again.
     if !stop_others(|| !held(&target)) {
