@@ -85,6 +85,8 @@ pub struct App {
     pub drag: Option<(usize, ButtonId)>,
     /// A shelf item pressed or dragged, with the decor page open.
     pub shelf_drag: Option<shelfdrag::ShelfDrag>,
+    /// The shelf's items a click changed, until the next time of day. Not saved.
+    pub shelf_flipped: Vec<&'static str>,
     /// A shelf drag was cancelled with the button down: the next release does nothing.
     pub shelf_swallow: bool,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
@@ -237,6 +239,10 @@ impl App {
             s.volume = self.status.volume;
         }
         if s != self.status {
+            if s.moment.phase != self.status.moment.phase {
+                // The hour decides again.
+                self.shelf_flipped.clear();
+            }
             if s.moment != self.status.moment {
                 crate::log(&format!("decor {:?} {:?}", s.moment.phase, s.moment.season));
                 // Or every phase of every season stays in graphics memory.
@@ -339,6 +345,7 @@ impl App {
         json!({
             "shelf": shelf,
             "shelfDrag": self.shelf_drag_state(),
+            "shelfFlipped": self.shelf_flipped,
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),

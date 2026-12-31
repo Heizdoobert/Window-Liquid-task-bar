@@ -312,6 +312,22 @@ pub const PLATE_ATTENTION: (f32, f32) = (0.25, 0.47);
 /// How strong the amber face of a button asking for attention is.
 pub const PLATE_AMBER: f32 = 0.13;
 
+/// The shelf's items a click changes.
+pub const CLICKABLE: [&str; 2] = ["cat", "lantern"];
+
+/// The sprite a shelf item is drawn with: the hour's (`sprites::shelf_sprite`), or with `flipped`
+/// the other one of a clickable item.
+pub fn shelf_form(name: &str, phase: sprites::Phase, flipped: bool) -> &str {
+    let hour = sprites::shelf_sprite(name, phase);
+    match hour {
+        "cat" if flipped => "catsleep",
+        "catsleep" if flipped => "cat",
+        "lantern_on" if flipped => "lantern_off",
+        "lantern_off" if flipped => "lantern_on",
+        _ => hour,
+    }
+}
+
 /// Where the shelf's items stand on a finished layout: `(index, rect)` of those with room.
 /// `items` are each one's place (0 to 1000 along the dock of width `w`) and size in cells of `k`
 /// pixels. They stand 3 cells above a bar's bottom (`h`), each with a cell of air on both sides,
@@ -988,6 +1004,20 @@ impl Frame {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_click_gives_the_hours_other_form() {
+        use sprites::Phase::*;
+        for phase in [Morning, Day, Dusk, Night] {
+            for (name, forms) in [("cat", ["cat", "catsleep"]), ("lantern", ["lantern_on", "lantern_off"])] {
+                let (was, now) = (shelf_form(name, phase, false), shelf_form(name, phase, true));
+                assert!(was != now && forms.contains(&was) && forms.contains(&now), "{name} {phase:?}");
+            }
+            for (name, _) in sprites::SHELF {
+                assert_eq!(shelf_form(name, phase, true) != shelf_form(name, phase, false), CLICKABLE.contains(&name), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn a_plate_has_stepped_corners_and_no_overlap() {
         for c in [1.0, 2.0, 3.0] {

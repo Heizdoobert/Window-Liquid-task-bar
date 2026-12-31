@@ -7,6 +7,7 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 
 use super::{App, PopupKind};
+use crate::layout::CLICKABLE;
 
 pub struct ShelfDrag {
     pub name: &'static str,
@@ -56,20 +57,20 @@ impl App {
         self.shelf_press(name, None, at)
     }
 
-    /// The button went down at `x`, `y` of dock `i` (dock pixels): true on a shelf item with the
-    /// page open. Else items take no press.
+    /// The button went down at `x`, `y` of dock `i` (dock pixels). With the decor page open any
+    /// item is taken, to be dragged; else only one that a click changes.
     pub fn shelf_press_dock(&mut self, i: usize, x: i32, y: i32) -> bool {
-        if self.popup.kind != Some(PopupKind::Decor) {
-            return false;
-        }
         let l = crate::view::bar_layout(self, i);
         let Some((name, from)) = crate::view::shelf_entry(self, i, &l, x as f32, y as f32) else { return false };
+        if self.popup.kind != Some(PopupKind::Decor) && !CLICKABLE.contains(&name) {
+            return false;
+        }
         let at = self.dock_point(i, x, y);
         self.shelf_press(name, Some(from), at)
     }
 
     fn shelf_press(&mut self, name: &'static str, from: Option<u32>, at: (i32, i32)) -> bool {
-        if self.popup.kind != Some(PopupKind::Decor) {
+        if from.is_none() && self.popup.kind != Some(PopupKind::Decor) {
             return false;
         }
         self.shelf_new_press();
@@ -87,6 +88,11 @@ impl App {
         let slack = 6.0 * self.scale(self.popup.bar);
         let Some(d) = &mut self.shelf_drag else { return };
         if d.dead || d.pointer == p || (!d.moved && (p.0 - d.start.0).abs().max((p.1 - d.start.1).abs()) as f32 <= slack) {
+            return;
+        }
+        if self.popup.kind != Some(PopupKind::Decor) {
+            // No dragging with the page closed: the press is just no click any more.
+            (d.moved, d.dead) = (true, true);
             return;
         }
         let (name, came, before) = (d.name, !d.moved, d.target);
@@ -111,9 +117,8 @@ impl App {
     fn shelf_ghost(&mut self, name: &str) -> Option<(HWND, i32, i32)> {
         let d = self.shelf_drag.as_ref()?;
         let p = d.pointer;
-        let moment = self.status.moment;
-        // As on the dock: summer's greens, and centred like it in the width it takes there.
-        let picture = sprites::shelf_picture(name, moment)?;
+        // As on the dock, and centred like it in the width it takes there.
+        let picture = crate::view::shelf_picture(self, name)?;
         let k = sprites::cell(self.bars.get(self.popup.bar)?.h as f32);
         let (w, h) = ((picture.w * k) as i32, (picture.h * k) as i32);
         let window = crate::garden::ghost(crate::garden_class(self.qa), ghost_at(p, w, h), (w, h), &sprites::enlarge(&picture, k))?;
@@ -136,6 +141,23 @@ impl App {
         Some((i, at, r))
     }
 
+    /// Wakes the cat or puts it to sleep, lights the lantern or puts it out.
+    pub fn shelf_flip(&mut self, name: &'static str) {
+        if !CLICKABLE.contains(&name) {
+            return;
+        }
+        match self.shelf_flipped.iter().position(|n| *n == name) {
+            Some(n) => {
+                self.shelf_flipped.remove(n);
+            }
+            None => self.shelf_flipped.push(name),
+        }
+        crate::log(&format!("action shelf click {name}"));
+        // The page's tile shows the same.
+        self.popup.dirty |= self.popup.kind == Some(PopupKind::Decor);
+        self.dirty_bars();
+    }
+
     /// The button was let go at `p`. False when the pointer never moved: that press is a click.
     pub fn shelf_release(&mut self, p: (i32, i32)) -> bool {
         self.shelf_move(p);
@@ -146,6 +168,10 @@ impl App {
         };
         let Some(d) = self.shelf_drag.take() else { return false };
         if !d.moved {
+            // A click on an item of a dock; the page's tiles have their own.
+            if d.from.is_some() {
+                self.shelf_flip(d.name);
+            }
             return false;
         }
         drop_ghost(&d);

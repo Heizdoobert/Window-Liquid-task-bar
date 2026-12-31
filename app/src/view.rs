@@ -474,7 +474,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
         }
     }
     drop(framed);
-    let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).collect();
+    let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).chain(shelf_elements(app, i, &l).into_iter().map(|(_, e)| e)).collect();
     uia::publish(app.bars[i].hwnd, "Taskbar", elements);
 }
 
@@ -582,14 +582,48 @@ pub fn shelf_room(app: &App, i: usize, l: &Layout, name: &str) -> Option<u32> {
     layout::shelf_free(l, &s.items, sprites::shelf_cells(name)?, s.w, s.h, s.k, s.ends)
 }
 
+/// The sprite shelf item `name` shows now: the hour's, unless a click changed it.
+fn form<'a>(app: &App, name: &'a str) -> &'a str {
+    layout::shelf_form(name, app.status.moment.phase, app.shelf_flipped.contains(&name))
+}
+
+/// `name`'s picture now, shaded for the time of day; its greens stay summer's all year.
+pub fn shelf_picture(app: &App, name: &str) -> Option<sprites::Picture> {
+    sprites::picture(form(app, name), sprites::Moment { season: sprites::Season::Summer, ..app.status.moment })
+}
+
+/// The shelf's items that a click changes, as assistive programs see them on dock `i`.
+fn shelf_elements(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Element)> {
+    let Some(b) = app.bars.get(i) else { return Vec::new() };
+    let mut out: Vec<(&'static str, Element)> = Vec::new();
+    for (name, r) in shelf_spots(app, i, l) {
+        let (label, status) = match (name, form(app, name)) {
+            ("cat", "catsleep") => ("Cat", "asleep"),
+            ("cat", _) => ("Cat", "awake"),
+            ("lantern", "lantern_on") => ("Lantern", "lit"),
+            ("lantern", _) => ("Lantern", "unlit"),
+            _ => continue,
+        };
+        let id = free_id(&format!("shelf:{name}"), out.iter().map(|(_, e)| e.id));
+        let rect = Rect::new(b.x as f32 + r.x, (b.y + b.slide_y) as f32 + r.y + edge(app).inset(b.room as f32), r.w, r.h);
+        out.push((name, Element { id, name: format!("{label}, {status}"), status: status.into(), role: Role::Button, rect, focused: false }));
+    }
+    out
+}
+
+/// The shelf item on dock `i` an assistive program means.
+pub fn shelf_by_id(app: &mut App, i: usize, id: i32) -> Option<&'static str> {
+    let l = bar_layout(app, i);
+    shelf_elements(app, i, &l).into_iter().find(|(_, e)| e.id == id).map(|(n, _)| n)
+}
+
 /// A shelf item's picture at the moment, `k` pixels to a cell, standing in the middle of the
 /// foot of `r` (which fits it).
 pub fn draw_shelf_item(app: &mut App, name: &str, k: u32, r: Rect, opacity: f32) {
-    let moment = app.status.moment;
-    let key = format!("shelf:{name}:{k}:{:?}", moment.phase);
+    let key = format!("shelf:{name}:{k}:{:?}:{}", app.status.moment.phase, form(app, name));
     // Gone after the graphics were made again, or with the last moment.
     if !app.gfx.has_raw(&key) {
-        let Some(p) = sprites::shelf_picture(name, moment) else { return };
+        let Some(p) = shelf_picture(app, name) else { return };
         app.gfx.put_raw(&key, p.w * k, p.h * k, &sprites::enlarge(&p, k));
     }
     let Some((w, h)) = app.gfx.raw_size(&key) else { return };

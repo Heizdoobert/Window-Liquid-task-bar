@@ -2070,10 +2070,15 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         app.shelf_press_tile(l.0 as usize, at);
                     }
                 }
-                1 => {
+                // 5 presses and lets go: a click.
+                1 | 5 => {
                     let lay = view::bar_layout(app, 0);
                     if let Some((_, r)) = view::shelf_spots(app, 0, &lay).get(l.0 as usize) {
-                        app.shelf_press_dock(0, (r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32);
+                        let (x, y) = ((r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32);
+                        app.shelf_press_dock(0, x, y);
+                        if w.0 == 5 {
+                            app.shelf_release(app.dock_point(0, x, y));
+                        }
                     }
                 }
                 2 => app.shelf_move(app.dock_point(0, x, y)),
@@ -3168,6 +3173,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         press: None,
         drag: None,
         shelf_drag: None,
+        shelf_flipped: Vec::new(),
         shelf_swallow: false,
         loose: Vec::new(),
         menu: Vec::new(),
