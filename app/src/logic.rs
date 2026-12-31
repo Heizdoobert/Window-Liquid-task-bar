@@ -1,6 +1,9 @@
 //! Decisions that need nothing from Windows, so their tests run on any system.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use liquid_look::sprites::Phase;
 
 use liquid_look::motion::{Animated, Curve};
 
@@ -64,6 +67,15 @@ pub fn reorder(order: &mut Vec<String>, shown: &[String], from: &str, to: &str) 
 /// Where `key` comes in `order`; one never dragged comes after all that were.
 pub fn place(order: &[String], key: &str) -> usize {
     order.iter().position(|o| o == key).unwrap_or(usize::MAX)
+}
+
+/// Whether a click on a shelf item, made at `then` in phase `was`, is over at `now` in phase
+/// `is`. The hour decides again with the next phase; the time covers a sleep or a hidden dock
+/// that ends in the same phase of a later day (a phase lasts 10 hours at most, and 14 lie between
+/// two of a kind). A clock set back counts the same way, so a small correction drops nothing.
+pub fn flip_over(was: Phase, is: Phase, then: SystemTime, now: SystemTime) -> bool {
+    let apart = now.duration_since(then).unwrap_or_else(|e| e.duration());
+    was != is || apart >= Duration::from_secs(10 * 3600)
 }
 
 /// The file `name` in the folder of the program `exe`, if it is there.
@@ -176,6 +188,23 @@ impl<T: PartialEq> Notches<T> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_click_on_the_shelf_lasts_its_phase_only() {
+        use super::{Duration, Phase, SystemTime, flip_over};
+        let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let hours = |h: u64| Duration::from_secs(h * 3600);
+        let over = |is, now| flip_over(Phase::Day, is, then, now);
+        assert!(!over(Phase::Day, then));
+        assert!(over(Phase::Dusk, then + hours(1)));
+        assert!(!over(Phase::Day, then + hours(9)));
+        assert!(over(Phase::Day, then + hours(10)));
+        // 16:00, and awake again at 09:00 the next day.
+        assert!(over(Phase::Day, then + hours(17)));
+        // The clock set back: a little keeps the click, a day does not.
+        assert!(!over(Phase::Day, then - Duration::from_secs(2)));
+        assert!(over(Phase::Day, then - hours(24)));
+    }
+
     use super::*;
 
     #[test]
