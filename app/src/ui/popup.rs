@@ -759,10 +759,11 @@ impl App {
                 }
             }
             _ => {
+                // Always sent: the value shown is one screen's, and it is set on every screen.
+                crate::controls::set_brightness(v, self.main.0 as isize);
                 if self.controls.brightness == Some(v) {
                     return;
                 }
-                crate::controls::set_brightness(v, self.main.0 as isize);
                 self.controls.brightness = Some(v);
             }
         }
@@ -1260,6 +1261,10 @@ impl App {
             crate::autohide_soon(self.main);
         }
         let Some(kind) = was else { return };
+        // A button can show that its panel or menu is open; not for a label or previews.
+        if !matches!(kind, PopupKind::Label(_) | PopupKind::Previews { .. }) {
+            self.dirty_bars();
+        }
         let covered = self.bars.get(self.popup.bar).is_some_and(|b| b.covered);
         let ms = crate::liquid::style().theme.motion.flyout_out;
         let now = crate::now();

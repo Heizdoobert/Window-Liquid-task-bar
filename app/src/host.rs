@@ -244,12 +244,13 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     }
 }
 
-/// Reads the windows again in 30 ms. A timer already running is left alone: restarted on each
-/// event, a steady stream of them would put the read off without end.
+/// Reads the windows again 30 ms after the last event, so what it reports has settled, but no
+/// later than `logic::refresh_since` allows.
 fn refresh_soon(main: HWND) {
-    if !REFRESH_DUE.get() {
-        // SAFETY: a timer on our own window.
-        REFRESH_DUE.set(unsafe { SetTimer(Some(main), T_REFRESH, 30, None) } != 0);
+    let Some(since) = crate::logic::refresh_since(REFRESH_SINCE.get(), now()) else { return };
+    // SAFETY: a timer on our own window.
+    if unsafe { SetTimer(Some(main), T_REFRESH, 30, None) } != 0 {
+        REFRESH_SINCE.set(Some(since));
     }
 }
 
@@ -512,6 +513,11 @@ fn recover(app: &mut App) {
         return set_timer(app.main, T_REDRAW, 1000);
     }
     log(&format!("graphics made again{}", if app.gfx.software() { " (software)" } else { "" }));
+    // A lost device fails every picture: none of that says an icon file is bad. (`rebuild`
+    // dropped the pictures that failed.)
+    app.bad_icons.clear();
+    app.icon_files.retain(|_, s| *s != ui::IconState::Failed);
+    post(app.main.0 as isize, WM_REFRESH, 0);
     app.badges.sync(&mut app.gfx);
     app.tray_changed();
     restyle(app);
@@ -1694,7 +1700,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             match w.0 {
                 T_REFRESH => {
                     kill_timer(app.main, T_REFRESH);
-                    REFRESH_DUE.set(false);
+                    REFRESH_SINCE.set(None);
                     app.windows_changed();
                 }
                 T_STATUS => clock_tick(app),
@@ -2104,10 +2110,6 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 app.hover_popup(0, spot);
             } else {
                 app.set_hover(None);
-                // A button can show that its pop-up is open.
-                if app.popup.kind.is_some() {
-                    app.dirty_bars();
-                }
                 app.hide_popup();
             }
             Some(LRESULT(0))
@@ -2180,8 +2182,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
 
 thread_local! {
     static EXPLORER: Cell<isize> = const { Cell::new(0) };
-    /// The `T_REFRESH` timer is running.
-    static REFRESH_DUE: Cell<bool> = const { Cell::new(false) };
+    /// When the first event the running `T_REFRESH` timer waits for came; None: not running.
+    static REFRESH_SINCE: Cell<Option<f64>> = const { Cell::new(None) };
     /// A mouse button was down at the panel timer's last look (a press counts once).
     static PANEL_DOWN: Cell<bool> = const { Cell::new(true) };
 }

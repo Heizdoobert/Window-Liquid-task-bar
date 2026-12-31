@@ -324,6 +324,8 @@ impl App {
             }
             if !self.bad_icons.contains(png) && png.exists() {
                 self.icon_files.insert(it.icon_key.clone(), IconState::Ready(png.clone()));
+                // The rebuild alone may change no button, and so draw none.
+                self.dirty_bars();
                 return;
             }
         }
@@ -334,6 +336,7 @@ impl App {
         // One saved for a process number may be another program's, from an earlier run.
         if !self.bad_icons.contains(&saved) && saved.exists() && !it.icon_key.starts_with("pid:") {
             self.icon_files.insert(it.icon_key.clone(), IconState::Ready(saved));
+            self.dirty_bars();
             return;
         }
         let mut sources = Vec::new();
@@ -369,8 +372,9 @@ impl App {
     pub fn icons_ready(&mut self) {
         for s in self.icons.take() {
             if s.window_gone {
-                // Asked again at the next rebuild, with a window that is there.
+                // Asked again with a window that is there: the closed one is not listed by then.
                 self.icon_files.remove(&s.key);
+                crate::post(self.main.0 as isize, crate::messages::WM_REFRESH, 0);
                 continue;
             }
             if s.file.is_some() {
