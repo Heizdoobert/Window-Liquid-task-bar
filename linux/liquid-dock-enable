@@ -1,0 +1,6 @@
+#!/bin/sh
+# Turns the dock on at the first sign-in after the install, once: switched off later, it stays off.
+# A failure leaves no mark, so it is tried again at the next sign-in, and only then.
+state="${XDG_STATE_HOME:-$HOME/.local/state}/liquid-taskbar"
+[ -e "$state/dock-enabled" ] && exit 0
+gnome-extensions enable liquid-dock@heizdoobert && mkdir -p "$state" && : > "$state/dock-enabled"
