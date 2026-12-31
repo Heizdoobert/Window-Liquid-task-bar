@@ -3105,24 +3105,24 @@ fn run_setup(quiet: bool) -> std::process::ExitCode {
         setup::Next::Ask => front_box(TITLE, "Glassbar is installed. It is experimental: it hides Windows' taskbar and shows its own dock.\n\nTo get the taskbar back at any time press Ctrl+Alt+Shift+R (left Alt), or right-click the dock and choose Quit Glassbar.\n\nIf you choose Yes, Glassbar also starts every time you sign in. Dock settings > Start with Windows turns that off. If you choose No, it is in the Start menu.\n\nStart it now?", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES,
     };
     if start {
-        if !started_and_stayed(&done.target) {
-            taskbar::restore(&store::data_dir());
-            message_box(TITLE, "Glassbar could not stay open. Windows' taskbar should be back; if not, sign out and in.", false);
-            return std::process::ExitCode::FAILURE;
-        }
-        // Only now that the dock has proved itself does a first install start with Windows.
-        if done.fresh {
-            install::set_autostart(setup::autostart(done.fresh, false, true));
+        match start_and_watch(&done.target) {
+            // Only now that the dock has proved itself does a first install start with Windows.
+            setup::Watched::Running if done.fresh => install::set_autostart(setup::autostart(done.fresh, false, true)),
+            setup::Watched::Running | setup::Watched::Quit => {}
+            setup::Watched::Failed => {
+                taskbar::restore(&store::data_dir());
+                message_box(TITLE, "Glassbar could not stay open. Windows' taskbar should be back; if not, sign out and in.", false);
+                return std::process::ExitCode::FAILURE;
+            }
         }
     }
     if done.warning.is_some() { std::process::ExitCode::FAILURE } else { std::process::ExitCode::SUCCESS }
 }
 
-/// Starts the installed dock and watches it for ten seconds: false when it did not start or ended
-/// with an error.
-fn started_and_stayed(target: &std::path::Path) -> bool {
-    let Ok(mut dock) = std::process::Command::new(target).spawn() else { return false };
-    setup::stays_up(50, std::time::Duration::from_millis(200), || dock.try_wait().ok().flatten().map(|status| status.success()))
+/// Starts the installed dock and watches it for ten seconds. One that did not start has failed.
+fn start_and_watch(target: &std::path::Path) -> setup::Watched {
+    let Ok(mut dock) = std::process::Command::new(target).spawn() else { return setup::Watched::Failed };
+    setup::watch(50, std::time::Duration::from_millis(200), || dock.try_wait().ok().flatten().map(|status| status.success()))
 }
 
 pub fn main() -> std::process::ExitCode {
