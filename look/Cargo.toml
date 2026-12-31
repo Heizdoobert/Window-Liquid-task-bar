@@ -1,6 +1,6 @@
 [package]
 name = "liquid-look"
-version = "0.1.0"
+version.workspace = true
 edition = "2021"
 license = "MIT"
 description = "Platform-free visual logic: theme, glass maps, wallpaper glass, motion, glass mode. Builds and tests on any system."

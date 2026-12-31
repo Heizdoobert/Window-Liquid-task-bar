@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "glassbar"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "liquid-look",
  "liquid-taskband",
@@ -1438,7 +1438,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "liquid-look"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "serde",
  "toml",
@@ -1446,7 +1446,7 @@ dependencies = [
 
 [[package]]
 name = "liquid-mini"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "gtk",
  "javascriptcore-rs",
@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "liquid-taskband"
-version = "0.1.0"
+version = "1.1.0"
 dependencies = [
  "windows",
 ]
