@@ -40,9 +40,9 @@ pub fn style() -> Rc<Style> {
 /// alone: panels, menus and the launcher draw with the look kept here.
 pub struct Framed(Rc<Style>);
 
-pub fn framed() -> Framed {
+pub fn framed(phase: liquid_look::sprites::Phase) -> Framed {
     let kept = style();
-    STYLE.with_borrow_mut(|s| *s = Some(Rc::new(kept.framed())));
+    STYLE.with_borrow_mut(|s| *s = Some(Rc::new(kept.framed(phase))));
     Framed(kept)
 }
 

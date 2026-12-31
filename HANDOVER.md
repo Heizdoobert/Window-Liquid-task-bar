@@ -4,11 +4,11 @@ Tài liệu này dành cho người (hoặc coding agent) tiếp tục dự án 
 
 **Điều quan trọng nhất: phiên bản này chưa từng chạy thường trên Windows 11 thật.** Code chủ yếu được viết trên Linux và cross-build sang Windows; trên Windows mới build, chạy unit test và chạy ở chế độ `--qa` (người dùng thử tay một lần; `qa\qa.ps1`, kết quả ở phần 7).
 
-**`main` đã có toàn bộ phần việc của branch `integrate`.** Việc hiện tại nằm trên branch `perf/smooth-panels`, chồng lên `main` (phần 2).
+**`main` đã có toàn bộ phần việc của branch `integrate`.** Việc hiện tại là đợt polish trên branch `feature/polish`, chồng lên `main`, chưa merge (phần 2).
 
 Việc tiếp theo, theo thứ tự:
 
-1. Thử `perf/smooth-panels` trên Windows 11 theo phần 8 (đường lui trước), ghi kết quả vào đó.
+1. Thử `feature/polish` trên Windows 11 theo phần 8 (đường lui trước), ghi kết quả vào đó.
 2. Sửa những gì hỏng.
 3. Làm các mục còn mở ở phần 6.
 
@@ -33,10 +33,13 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
 - **Gộp `wip/fix-glass`, `wip/monitor-trigger`, `wip/fix-overflow`, `wip/docs` vào `integrate`**, rồi dựng lại dock thì bỏ lần nhấn, lần kéo và pop-up đang mở (menu overflow cũng đóng khi dock của nó chưa được vẽ): sau mỗi lần gộp và sau sửa, `cargo build --locked --release`, `cargo clippy --locked --workspace --all-targets -- -D warnings` và `cargo test --locked --workspace` đều exit 0. Cuối cùng: 132 passed, 1 ignored (app) + 31 (`liquid-look`) + 6 (`liquid-taskband`). App và `qa\*.ps1` không được chạy trong lượt này. Chưa kiểm trên Windows.
 
 - **Gộp `feat/media-wheel`, `feat/pixel-theme`, `feat/mini-player` và thêm mục menu "Mini player"** (chi tiết ở phần 6a): kết quả gate và QA ở phần 7.
-- **Branch `perf/smooth-panels` có ba phần trên `main`, chưa phần nào chạy trên Windows thật:**
-  1. **Panel liquid glass** (branch `feat/liquid-panels`, từ `35bfb2d` đến `2a08e88`; cũng là PR #11): kính mặc định là biến thể B (dock dùng cùng vật liệu), pop-up tự vẽ kính, góc và bóng; `glass_panels` mặc định bật, Win+A và Win+N mở panel của app; ẩn taskbar sớm hơn lúc đăng nhập và ẩn lại sau khi đổi màn hình; lần cài đầu bật khởi động cùng Windows (phần 6).
-  2. **Độ mượt của panel và dock** (phần 6, "Panel và dock mượt hơn").
-  3. **Bộ nhớ của mini player khi ẩn** (phần 6a).
+- **Đã merge vào `main`, chưa phần nào chạy trên Windows thật:**
+  1. **Panel liquid glass** (branch `feat/liquid-panels`, từ `35bfb2d` đến `2a08e88`; PR #11, vào `main` cùng `perf/smooth-panels` ở PR #12): kính mặc định là biến thể B (dock dùng cùng vật liệu), pop-up tự vẽ kính, góc và bóng; `glass_panels` mặc định bật, Win+A và Win+N mở panel của app; ẩn taskbar sớm hơn lúc đăng nhập và ẩn lại sau khi đổi màn hình; lần cài đầu bật khởi động cùng Windows (phần 6).
+  2. **Độ mượt của panel và dock** (PR #12; phần 6, "Panel và dock mượt hơn").
+  3. **Bộ nhớ của mini player khi ẩn** (PR #12 và #13; phần 6a).
+  4. **Esc đóng panel và menu** (PR #14).
+  5. **Decor: tranh pixel trên dock** (branch `feature/decor`, PR #15; phần 6c).
+- **Đợt polish, trên branch `feature/polish`: chưa merge vào `main`, chưa chạy trên Windows 11.** Sửa lỗi và làm dock phản hồi nhanh hơn (phần 6, "Đợt polish"; mục cần thử ở phần 8).
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -258,11 +261,26 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 Lý do: panel hiện và tắt trong một khung hình, wallpaper và âm thanh được đọc trên UI thread, dock trượt theo timer 10 ms.
 
 - **Chuyển động pop-up**: compositor của Windows (DirectComposition) trượt 8 DIP từ phía dock và mờ dần, 250 ms vào, 167 ms ra. Cửa sổ đã ở chỗ cuối nên nhận click từ khung đầu. Trạng thái đóng ngay; cửa sổ đang mờ không nhận click và được timer ẩn sau khoảng 187 ms. Ẩn ngay, không chuyển động: đổi màn hình, tỉ lệ, thiết bị đồ họa, theme, khóa máy, sleep, chương trình che màn hình, chụp màn hình, mở app (`ShellExecuteExW` chặn UI thread), thoát. Trang khác của panel đang mở không trượt lại; nhãn và preview không chuyển động. Tắt "Animation effects", Remote Desktop hoặc không có GPU: hiện và ẩn như cũ. Icon đến trễ giờ hiện đủ đậm (bỏ fade icon).
-- **Wallpaper**: thread `wallpaper` đọc trước vùng cho control center, lịch, mạng, âm thanh sau khi dock được vẽ (chỉ ở chế độ wallpaper), và khi pop-up cần vùng chưa có; trong lúc chờ pop-up chỉ có tint. Dock tạo lại trên cùng màn hình giữ ảnh đã đọc, nên bật tắt auto-hide không đọc lại (đổi `edge` thì đọc lại).
+- **Wallpaper**: thread `wallpaper` đọc trước vùng cho control center, lịch, mạng, âm thanh sau khi dock được vẽ (chỉ ở chế độ wallpaper), và khi pop-up cần vùng chưa có; trong lúc chờ pop-up chỉ có tint. Dock tạo lại trên cùng màn hình giữ ảnh đã đọc, nên bật tắt auto-hide không đọc lại (đổi `edge` thì đọc lại). Dải wallpaper của chính dock cũng đọc trên thread `wallpaper`: kính cũ giữ đến khi có dải mới; lúc khởi động chỉ có tint; đọc hỏng thì tint, chỉ hỏi lại khi wallpaper, look hoặc vị trí dock đổi.
 - **Kính nhanh hơn, byte giống hệt** (bản cũ giữ dưới `cfg(test)` để so): trên Linux, compose 400x430 còn khoảng 40 % thời gian cũ, blur còn 54 đến 69 %. **Chưa đo trên Windows.**
 - **Âm thanh**: mọi lời gọi chạy trên thread `status`; UI chỉ gửi lệnh, hiện giá trị mong muốn và không chờ; nhiều lệnh đặt cùng đích được gộp. Thanh âm lượng đang giữ không bị kéo ngược. Audio service khởi động lại thì thiết bị được lấy lại.
 - **Dock trượt**: thread `frames` chờ `DwmFlush` rồi post `WM_FRAME`, mỗi khung hình một bước, chỉ sống khi dock đang chạy; chờ hỏng ba lần liền thì ngủ 8 ms; quá 500 ms thì đặt dock vào đích. Progress "busy" vẽ mỗi 33 ms.
 - **Đo và script**: log `--log`/`--qa` có dòng `perf ...`; thêm `qa\smooth.ps1`, `qa\mini-memory.ps1`; `qa.ps1`, `desktop.ps1`, `media.ps1` không đụng tiến trình và cửa sổ của người dùng; CI (job Windows) parse các `qa\*.ps1` bằng Windows PowerShell 5.1 và biên dịch C# của chúng (chi tiết ở `QA.md`).
+
+### Đợt polish (xong code, chưa chạy trên Windows)
+
+Sửa lỗi và làm dock phản hồi nhanh hơn. Chưa mục nào dưới đây được kiểm trên Windows 11.
+
+- **Hình**: nét icon dày 1,5 DIP ở mọi scale (trước đây bị nhân scale hai lần); icon dưới 12 DIP mảnh hơn, nét tối đa 3/24 cạnh icon. Ảnh và icon app được giải mã đúng kích thước vẽ, đặt trên pixel nguyên.
+- **Chữ**: hai cấp phân biệt bằng độ đậm (giờ và tiêu đề 600, dòng phụ 400; giờ cỡ 13), không còn chữ dưới 12. Trang Decor rộng 528.
+- **Pin và đồng hồ**: ở cỡ compact mức pin không còn dính viền; badge sạc 9 DIP, nét tối đa 3/24; cột đồng hồ giữ nguyên độ rộng trong ngày (giờ kiểu 12 tiếng); ảnh cắt Cover bắt đầu trên pixel nguyên.
+- **Phản hồi**: icon cửa sổ (`window_icon`) được hỏi trên luồng `icons`, chỉ khi các nguồn trước thất bại; dấu cửa sổ đang chọn đổi ngay khi có sự kiện foreground; rê chuột chỉ vẽ lại dock liên quan.
+- **Thao tác**: con lăn trên loa hoặc trên "đang phát" hiện mức âm lượng mới, trong panel thì chỉnh slider dưới con trỏ; dòng mạng báo Connecting / Could not connect / Not changed; menu dock ghi Ctrl+Alt+Shift+R cạnh Quit Glassbar. Lăn xuống không bao giờ bỏ tắt tiếng ứng dụng, kể cả khi chỉ một số phiên âm thanh của nó đang tắt.
+- **Vườn hiện và mờ**: hiện dần 160 ms, mờ dần 120 ms (chỉ đổi alpha của cửa sổ, không vẽ lại). Ẩn ngay khi có chương trình toàn màn hình, khi tắt animation, phiên remote, không có GPU hoặc khoá máy.
+- **Trạng thái nút trên khung gỗ**: ô lõm, góc bậc 1 ô (đang chọn, rê chuột, cần chú ý); dấu đang chạy 2x2, dấu đang chọn hoặc cần chú ý 8x2 ô. Tắt khung thì như cũ.
+- **Bấm mèo, đèn lồng trên kệ** (dock): đổi trạng thái tới buổi kế tiếp (hoặc quá 10 giờ), bấm lại thì trở về; không lưu vào config. Với UI Automation hai món là nút. QA: `WM_QA_SHELF` w = 5, l = bấm món thứ l; state có `shelfFlipped`.
+- **Tranh theo buổi**: khung gỗ và mực đổi màu theo buổi (sáng dùng màu ngày, chạng vạng và đêm có bảng màu riêng, `frame::colours`); tấm nền icon tray giữ gỗ ban ngày. Tuyết trên mặt đất và người tuyết trắng xanh dịu từ chạng vạng. Vườn có dải cỏ trên đất (mùa đông không có), cây trồng theo cụm, thêm bó lúa; tắt khung thì cỏ và đất đi xuống theo hai đầu tròn của dock. Mèo thức và đèn lồng tắt giữ màu gốc ban đêm, chỉ tối đi.
+- **Gate trên Linux** sau khi gộp `feature/polish-art`: `cargo test --locked`, clippy `--workspace --all-targets -D warnings` cho Linux và cho `x86_64-pc-windows-gnu`, `cargo zigbuild --locked --release --target x86_64-pc-windows-gnu` và `git diff --check` đều exit 0; 183 (app) + 74 (`liquid-look`) + 22 (`liquid-mini`) + 6 (`liquid-taskband`) passed, 0 failed. Test phía Windows không chạy.
 
 ### E. Sau khi chạy ổn
 
@@ -317,16 +335,16 @@ WebKit của `liquid-mini` trên Linux có giới hạn bộ nhớ 1500 MB (web 
 
 Branch `feature/decor`, PR #15. Tranh "cosy farm pixel art" do dự án tự vẽ (`look/src/sprites.rs`); không chép hay vẽ lại hình của game nào.
 
-- **Mùa và giờ**: mùa theo tuần trong tháng (ngày 1-7 xuân, 8-14 hè, 15-21 thu, 22 trở đi đông); buổi 5-7 sáng, 8-16 ngày, 17-18 chạng vạng, còn lại đêm. `GLASSBAR_DECOR_TIME=22-30` đặt giờ-ngày cho lượt `--qa` (mặc định 13-15). Không có timer và không có chuyển động.
+- **Mùa và giờ**: mùa theo tuần trong tháng (ngày 1-7 xuân, 8-14 hè, 15-21 thu, 22 trở đi đông); buổi 5-7 sáng, 8-16 ngày, 17-18 chạng vạng, còn lại đêm. `GLASSBAR_DECOR_TIME=22-30` đặt giờ-ngày cho lượt `--qa` (mặc định 13-15). Không có timer; chuyển động duy nhất là vườn hiện và mờ dần (phần 6, "Đợt polish").
 - **Vườn** (`garden`): cửa sổ riêng click xuyên qua, đứng trên mép trên của dock; chỉ khi dock ở đáy; ẩn dưới cửa sổ phóng to (`app/src/garden.rs`, `look/src/garden.rs`).
 - **Kệ** (`shelf`, `shelf_items`): 12 món trong chỗ trống của dock. `layout::shelf` chỉ đặt món khi nó cách mọi nút, tranh hai đầu, cột khung và món trước đó ít nhất 1 ô; mở nhiều app thì món bị che biến mất, đóng bớt thì hiện lại. Tên kèm vị trí 0-1000 theo bề ngang dock, dùng chung cho mọi màn hình. Tắt công tắc không mất danh sách; bấm ô chỉ sửa đúng mục đó trong `shelf_items`, giữ dòng và chú thích viết tay. Món giữ màu xanh lá như mùa hè quanh năm (chỉ đổi theo buổi), và giữ chỗ theo dạng rộng nhất của nó (mèo ngủ rộng hơn mèo thức).
-- **Khung gỗ** (`wood_frame`): thay kính của riêng dock bằng gỗ và giấy; panel, menu, launcher giữ kính. Icon tray có tấm nền gỗ (`frame::WOOD`) để cả icon trắng (dark mode) lẫn gần đen đều thấy. Tắt khi high contrast.
+- **Khung gỗ** (`wood_frame`): thay kính của riêng dock bằng gỗ và giấy; panel, menu, launcher giữ kính. Icon tray có tấm nền gỗ (`frame::WOOD`) để cả icon trắng (dark mode) lẫn gần đen đều thấy. Tắt khi high contrast. Khung đổi màu theo buổi (phần 6, "Đợt polish").
 - **Trang Decor**: từ liên kết "Decor" cuối dòng tiêu đề trang dock hoặc menu chuột phải của dock. Ba công tắc và lưới 6 x 2: bấm để thêm vào chỗ trống đầu tiên bên trái, bấm món đang có để bỏ; hết chỗ thì ô mờ, ghi "No room now".
 - **Gate trên Linux** sau khi gộp và sau các bản sửa (vườn ẩn đúng lúc, kể cả console cổ điển; panel giữ kính dưới khung; kệ, icon tray và trang dock theo review; kéo món): `cargo test --locked --workspace`, clippy `-D warnings` cho Linux và cho `x86_64-pc-windows-gnu`, `cargo zigbuild --locked --release --target x86_64-pc-windows-gnu` và `git diff --check` đều exit 0; 165 (app) + 68 (`liquid-look`) + 22 (`liquid-mini`) + 6 (`liquid-taskband`) passed, 0 failed. Test phía Windows không chạy.
-- **Kéo món** (`ui/shelfdrag.rs`, chỉ khi trang Decor mở): kéo từ lưới xuống dock hoặc dọc dock; khung nét đứt ở ô trống gần nhất (`layout::shelf_target`, lệch quá nửa bề ngang món thì không có khung), thả ra thì ghi `shelf_items`. Món đang trên dock thì chuyển chỗ, không nhân đôi. Bấm không kéo trên lưới vẫn thêm/bỏ như cũ. Thả ngoài dock, chỗ bị chiếm, mất capture, Esc (lần đầu chỉ huỷ kéo), đóng hoặc chuyển trang (cả Win+A), đổi màn hình, dock ẩn: giữ nguyên, và sau khi bị huỷ thì lần thả chuột kế tiếp không bấm gì. Thả trên lưới sửa tại chỗ mục trong `shelf_items` (tên trùng thì chỉ mục đầu). Trang đóng thì món không nhận chuột. Ảnh dưới con trỏ là một cửa sổ layered nhỏ riêng (`garden::ghost`), vì không cửa sổ nào sẵn có phủ hết đường từ trang xuống dock.
+- **Kéo món** (`ui/shelfdrag.rs`, chỉ khi trang Decor mở): kéo từ lưới xuống dock hoặc dọc dock; khung nét đứt ở ô trống gần nhất (`layout::shelf_target`, lệch quá nửa bề ngang món thì không có khung), thả ra thì ghi `shelf_items`. Món đang trên dock thì chuyển chỗ, không nhân đôi. Bấm không kéo trên lưới vẫn thêm/bỏ như cũ. Thả ngoài dock, chỗ bị chiếm, mất capture, Esc (lần đầu chỉ huỷ kéo), đóng hoặc chuyển trang (cả Win+A), đổi màn hình, dock ẩn: giữ nguyên, và sau khi bị huỷ thì lần thả chuột kế tiếp không bấm gì. Thả trên lưới sửa tại chỗ mục trong `shelf_items` (tên trùng thì chỉ mục đầu). Trang đóng thì chỉ mèo và đèn lồng nhận bấm, không kéo. Ảnh dưới con trỏ là một cửa sổ layered nhỏ riêng (`garden::ghost`), vì không cửa sổ nào sẵn có phủ hết đường từ trang xuống dock.
 - **Chưa làm**: Trang Decor, cũng như các panel khác, chỉ có Esc cho bàn phím: chưa có focus bằng phím và chưa công bố phần tử UI Automation.
 - **Đã chạy trong container Wine** (bản `d398dba`, `--qa` trừ khi ghi khác): bốn cảnh 9-3, 13-10, 18-17, 22-25 với cả ba công tắc bật; trang Decor, công tắc và chú thích được giữ trong config.toml, 1366x768 (bản trước khi có kéo món, `c15c65a`); kéo bằng chuột thật: từ ô xuống dock, dọc dock, ra ngoài dock, lên chỗ đã bị chiếm, chuyển trang và mất capture; Esc giữa lúc kéo chỉ thử bằng message được post; hàng xóm của mèo giữ nguyên vào ban đêm; mở 16 app: món trên kệ từ 4 còn 2, đóng lại thì về 4; để yên 180 s: frame 3 -> 3, vườn chỉ vẽ một lần, CPU 0,43 s so với 0,42 s của bản trước khi có decor; di chuột và di cửa sổ: CPU của app như trước; `edge = "top"`, compact, tắt hết thì chỉ khác bản cũ tối đa 13/255 ở phần bóng; thoát app thì các cửa sổ bị gỡ.
-- **Chưa kiểm trên Windows 11 thật**: vườn tự ẩn khi một cửa sổ được phóng to (Wine không gửi EVENT_OBJECT_LOCATIONCHANGE cho hook giới hạn một process; post refresh thì logic đúng); Win+A giữa lúc kéo; công tắc và kệ đôi khi hiện chậm một bước trong Wine (bản cũ trong Wine cũng vậy); click xuyên vườn mới chỉ kiểm trong Wine; auto-hide, full screen, hai màn hình khác scale, sleep qua lúc đổi buổi, live glass khi có vườn; viền trắng quanh khung và panel thấy trong Wine thì trên Windows phải không có. QA popup code 14 = bấm món thứ n; code 3 với 24 = liên kết "Decor". Kéo: `WM_QA_SHELF` (72), w = 0 bấm ô thứ l, 1 bấm món thứ l đang đứng, 2 di chuyển, 3 thả (l = x,y theo pixel của dock đầu, y âm là phía trên), 4 mất capture; Esc = gửi `WM_ESCAPE` (51); state có `shelfDrag`.
+- **Chưa kiểm trên Windows 11 thật**: vườn tự ẩn khi một cửa sổ được phóng to (Wine không gửi EVENT_OBJECT_LOCATIONCHANGE cho hook giới hạn một process; post refresh thì logic đúng); Win+A giữa lúc kéo; công tắc và kệ đôi khi hiện chậm một bước trong Wine (bản cũ trong Wine cũng vậy); click xuyên vườn mới chỉ kiểm trong Wine; auto-hide, full screen, hai màn hình khác scale, sleep qua lúc đổi buổi, live glass khi có vườn; viền trắng quanh khung và panel thấy trong Wine thì trên Windows phải không có. QA popup code 14 = bấm món thứ n; code 3 với 24 = liên kết "Decor". Kéo: `WM_QA_SHELF` (72), w = 0 bấm ô thứ l, 1 nhấn món thứ l đang đứng, 5 bấm rồi thả nó, 2 di chuyển, 3 thả (l = x,y theo pixel của dock đầu, y âm là phía trên), 4 mất capture; Esc = gửi `WM_ESCAPE` (51); state có `shelfDrag`.
 
 ## 7. Lỗi và rủi ro đã biết
 
@@ -335,7 +353,6 @@ Branch `feature/decor`, PR #15. Tranh "cosy farm pixel art" do dự án tự v�
 - Mọi mục còn mở ở phần 6.
 - **Giới hạn đã biết của `perf/smooth-panels`** (đọc code, chưa kiểm trên Windows):
   - Shell bị treo thì panel chỉ có tint (thread `wallpaper` không có hạn chờ).
-  - Wallpaper của chính dock vẫn được đọc trên UI thread.
   - Tắt animation, Remote Desktop hoặc không có GPU thì dock và pop-up nhảy thẳng tới đích.
   - Click vào chương trình khác nằm dưới panel đang mờ bị mất trong tối đa khoảng 190 ms.
   - Sau khi audio service khởi động lại, âm lượng chỉ phục hồi khi nó được đọc lần kế tiếp.
@@ -364,7 +381,7 @@ Branch `feature/decor`, PR #15. Tranh "cosy farm pixel art" do dự án tự v�
   - Thoát app (kể cả do gỡ cài đặt, qua `WM_CLOSE`) dùng `Store::finish()`. `WM_ENDSESSION` trả taskbar trước, rồi chờ `Saver::wait()`. Cả hai chờ không giới hạn, như khi ghi trên UI thread trước đây. Gỡ cài đặt vẫn buộc đóng app sau khoảng 3 s như cũ. `taskbar.txt` không đổi cách ghi.
   - Còn trên UI thread, chưa đổi: lần ghi `config.toml` đầu tiên khi chưa có file (`first_start`, lúc khởi động).
   - Đã kiểm: build, clippy `-D warnings`, test đều exit 0 (136 passed, 1 ignored (app) + 31 + 6 passed; có test cho thứ tự, chờ khi thoát, báo lỗi, reload trong lúc ghi). `qa\qa.ps1` một lượt: 91 PASS, 1 FAIL (F3: 11 thread, giới hạn 10), 4 SKIP (D6, D8, B13, L2); X1 PASS. Chưa thử: sign-out thật, gỡ cài đặt thật, ổ đĩa chậm thật.
-- **Lời gọi khác trên UI thread cũng có thể chặn (đọc code, chưa đo, chưa sửa)**: `SHAppBarMessage` khi bật/tắt auto-hide (`make_bars`, chờ Explorer; `--qa` không gọi); `tasks::window_icon` (tối đa 3 x 100 ms cho mỗi cửa sổ treo); `ShellExecuteExW` khi mở app; `Path::exists` cho pin (ổ mạng) và đọc file theme khi `config.toml` được sửa. Độ sáng (DDC/CI), radio, Wi-Fi và mạng dây đã chạy trên thread riêng.
+- **Lời gọi khác trên UI thread cũng có thể chặn (đọc code, chưa đo, chưa sửa)**: `SHAppBarMessage` khi bật/tắt auto-hide (`make_bars`, chờ Explorer; `--qa` không gọi); `ShellExecuteExW` khi mở app; `Path::exists` cho pin (ổ mạng) và đọc file theme khi `config.toml` được sửa. Độ sáng (DDC/CI), radio, Wi-Fi, mạng dây và `tasks::window_icon` (thread `icons`) đã chạy trên thread riêng.
 - **Bộ nhớ F1 (75 đến 76 MB khi dock đang hiện) không phải do bản fork**: build `b48ae25` (Glassbar 1.0.0 gốc) và chạy `qa.ps1` của chính nó trên cùng máy cũng được 75,7 MB (FAIL với giới hạn cũ 60 MB; bản đó còn FAIL W1). Số 54 đến 57 MB trong `QA.md` đo ở điều kiện hoặc máy khác. Giới hạn 90 MB trong `qa.ps1` vì vậy chỉ phản ánh máy này.
 - Trang "Dock settings" giờ vẫn mở khi các dock được tạo lại (`make_bars`). Trên nhiều màn hình, trang đang mở ở màn hình mất dock chỉ được kẹp chỉ số về dock cuối (vị trí cửa sổ không được tính lại ngay lúc đó); chưa thử vì `--qa` chỉ có một màn hình.
 - Vẫn chưa kiểm trên Windows thật (chạy không có `--qa`): toàn bộ checklist phần 8.
@@ -373,11 +390,11 @@ Branch `feature/decor`, PR #15. Tranh "cosy farm pixel art" do dự án tự v�
 
 ## 8. Checklist Windows 11, theo thứ tự làm
 
-Một lượt trên một PC Windows 11, gộp cả ba phần của `perf/smooth-panels`. Làm từ trên xuống. Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI. Chưa mục nào đã chạy.
+Một lượt trên một PC Windows 11, gộp ba phần của `perf/smooth-panels`, decor (đã ở `main`) và đợt polish (`feature/polish`). Làm từ trên xuống. Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI. Chưa mục nào đã chạy.
 
 ### (a) Chuẩn bị, làm trước mọi thứ
 
-- [ ] **1.** Lấy branch. Branch là `perf/smooth-panels` (PR #12). `git fetch origin`, `git switch perf/smooth-panels` (tên remote có thể khác). Phải thấy: `git log --oneline -1` là commit mới nhất của branch.
+- [ ] **1.** Lấy branch. Branch là `feature/polish` (chưa merge; chưa có trên remote thì nhờ người dùng push trước). `git fetch origin`, `git switch feature/polish` (tên remote có thể khác). Phải thấy: `git log --oneline -1` là commit mới nhất của branch.
 - [ ] **2.** Build và test bản "sau" (PowerShell tại thư mục repo, toolchain ở phần 4):
   ```powershell
   $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
@@ -427,7 +444,7 @@ Một lượt trên một PC Windows 11, gộp cả ba phần của `perf/smooth
 - [ ] **25.** Ở 100, 150 và 200 %: click trúng đúng hàng, slider, preview. Click ngay ngoài panel: panel đóng.
 - [ ] **25a.** (chạy không có `--qa`) Mở panel và menu bằng chuột trên Notepad có hộp Find đang mở: Esc đóng panel hay menu, hộp Find vẫn mở; Esc lần nữa mới tới Notepad. Menu trên launcher: Esc đóng menu trước, launcher còn. Ctrl+Esc, Ctrl+Shift+Esc, Alt+Esc như cũ. Không mở gì thì Esc tới chương trình như thường, kể cả sau khi panel đóng bằng cách khác (click ngoài, khóa máy, đổi màn hình). Với cửa sổ quyền admin ở phía trước: Esc không đóng panel; thử xem click ngoài có đóng không.
 - [ ] **26.** `glass.mode = "live"`: panel không hiện chính nó trong lớp kính, kể cả trong lúc đang mở hoặc đóng.
-- [ ] **27.** Panel đầu tiên ngay sau khi mở app: có ảnh wallpaper (nếu chỉ thấy tint thì phải tự vẽ lại ngay sau đó). Log có `panel wallpaper read in N ms on wallpaper`, không có dòng nào `panel wallpaper read ... on main`. Đo bộ nhớ khi panel mở, có wallpaper 4K nếu được (tính trước, chưa đo: khoảng 3 MB ở 100 %, 12 MB ở 200 % cho một vùng, tối đa gấp đôi).
+- [ ] **27.** Panel đầu tiên ngay sau khi mở app: có ảnh wallpaper (nếu chỉ thấy tint thì phải tự vẽ lại ngay sau đó). Log có `panel wallpaper read in N ms on wallpaper`, không có dòng nào `panel wallpaper read ... on main`; dải của dock ghi `dock wallpaper read in N ms on wallpaper`. Đo bộ nhớ khi panel mở, có wallpaper 4K nếu được (tính trước, chưa đo: khoảng 3 MB ở 100 %, 12 MB ở 200 % cho một vùng, tối đa gấp đôi).
 - [ ] **28.** Đổi wallpaper, slideshow, hai màn hình khác wallpaper: panel trên màn hình nào dùng đúng wallpaper của màn hình đó.
 - [ ] **29.** `glass_panels` tắt và bật (tắt: mạng, âm lượng, pin, đồng hồ, Win+A, Win+N về Windows; bật: panel của app); `taskbar_labels`; `own_launcher`.
 - [ ] **30.** Live mode, desktop đứng yên: số frame không tăng, CPU gần 0.
@@ -455,6 +472,16 @@ Một lượt trên một PC Windows 11, gộp cả ba phần của `perf/smooth
 - [ ] **52.** Đổi `edge` giữa `bottom` và `top` khi app đang chạy (cả auto-hide, nhiều màn hình, màn hình xếp dọc): không còn dải app bar cũ; `bottom` giống như trước.
 - [ ] **53.** `windows_on = "same-monitor"` với hai màn hình: mỗi dock chỉ hiện cửa sổ trên màn hình của nó, pin hiện ở cả hai. Chuyển cửa sổ bằng cách kéo và bằng Win+Shift+mũi tên: nút sang dock kia ngay, thử cả khi auto-hide bật và tắt. Hover, menu, preview, kéo nút trên dock thứ hai đúng nút; Win+số và phím mũi tên theo dock của màn hình chính. Rút một màn hình: cửa sổ của nó về dock còn lại.
 - [ ] **54.** `combine` (`always`, `when-full`, `never`) đổi khi app đang chạy: tiêu đề cửa sổ trên từng nút (với `taskbar_labels`), badge, nháy, thu nhỏ và "Close window" chỉ của cửa sổ đó; `when-full` gộp lại khi hết chỗ và tách ra khi có chỗ, kể cả khi số icon tray đổi; kéo một app có nhiều nút không nhảy qua lại.
+- [ ] **54a.** (polish) Ở 100, 125 và 200 %: nhìn icon trên dock và trong panel, icon app, chữ đồng hồ. Phải thấy: nét icon đều và không dày lên theo scale, icon app không nhòe, không có chữ quá nhỏ, giờ đậm hơn ngày. Máy có pin, `size = "compact"`, cả khi đang sạc: mức pin không dính viền, phích sạc đọc được. Đồng hồ 12 giờ đổi phút và giờ: các icon bên cạnh không xê dịch.
+- [ ] **54b.** (polish, `wood_frame = true`) Rê chuột, chuyển app, để một app nháy. Phải thấy: nút đang chọn, đang rê và cần chú ý là ô lõm góc bậc; dấu đang chạy nhỏ, dấu đang chọn hoặc cần chú ý dài. `wood_frame = false`: nút như cũ.
+- [ ] **54c.** (polish, đóng trang Decor) Bấm mèo và đèn lồng trên kệ, bấm lại; bấm giữ rồi kéo đi mới nhả; bấm rồi Quit và chạy lại. Phải thấy: mỗi cú bấm đổi dạng, bấm lại trở về; kéo đi thì không đổi gì; chạy lại thì về theo giờ. Narrator đọc hai món là nút.
+- [ ] **54d.** (polish, dock ở đáy) Phóng to một cửa sổ rồi khôi phục; mở video full screen rồi thoát; thử lại khi tắt Animation effects. Phải thấy: phóng to thì vườn mờ dần, khôi phục thì hiện dần; full screen thì vườn mất ngay, không mờ trên video; tắt animation thì ẩn và hiện ngay. Không để lại vườn mờ nửa chừng.
+- [ ] **54e.** (polish) Bấm mèo, sleep trước một mốc đổi buổi (5, 8, 17, 19 giờ) rồi wake sau mốc. Phải thấy: khung gỗ, vườn và kệ theo buổi mới, cú bấm đã hết, log có `decor <buổi> <mùa>`.
+- [ ] **54f.** (polish) Hai màn hình, một cái xoay dọc: rê chuột, lăn loa, phóng to cửa sổ trên từng màn hình; thử cả `[glass] mode = "live"` với `wood_frame = false`. Phải thấy: chỉ dock đang rê sáng nút; tooltip ở đúng dock; chỉ vườn của màn hình có cửa sổ phóng to mờ đi; dock trên màn hình xoay có kính từ wallpaper khi chưa có hình live, không chỉ tint.
+- [ ] **54g.** (polish, `wood_frame = false`) Đổi wallpaper, rồi đổi Windows sáng và tối, với panel đang mở và đang đóng. Phải thấy: đổi wallpaper thì kính cũ giữ đến khi có ảnh mới, không chớp; đổi sáng tối thì tint và màu chữ đổi cùng lúc, chữ đọc được. Log có `dock wallpaper read in N ms on wallpaper`.
+- [ ] **54h.** (polish) Trang mạng, Wi-Fi thật: bấm một mạng đã lưu hoặc mạng mở; rồi một mạng đã lưu sai mật khẩu hay ngoài tầm. Phải thấy: dòng ghi "Connecting…" ngay rồi nối được; mạng hỏng ghi "Could not connect" sau khoảng 10 giây, bấm lần nữa mở trang Wi-Fi của Windows. Đang "Connecting…" mà đóng rồi mở lại trang thì vẫn còn; dòng đã hỏng thì mất.
+- [ ] **54i.** (polish) Tắt tiếng một app đang phát (trong mixer), lăn xuống trên "đang phát" và trên slider của nó; rồi lăn lên. Phải thấy: lăn xuống vẫn tắt tiếng (tooltip trên "đang phát" ghi "Muted"); lăn lên thì có tiếng lại. Làm thêm với app có nhiều phiên âm thanh mà chỉ một phiên đang tắt: lăn xuống không bật phiên đó.
+- [ ] **54j.** (polish) Xem dock ở ba buổi sáng/ngày, 17-18 giờ và đêm, với `wood_frame = true` rồi `false`. Phải thấy: khung gỗ, giấy và chữ đổi màu theo buổi, chữ và nút đang chọn vẫn đọc được, icon tray vẫn thấy; vườn có dải cỏ (trừ mùa đông) và tắt khung thì cỏ đi theo hai đầu tròn; ban đêm mèo thức và đèn tắt không ngả xanh xám.
 
 ### (d) Độ mượt, thử bằng tay
 
@@ -469,6 +496,8 @@ Chạy `& $new --log`.
 - [ ] **61.** Auto-hide: cho dock trượt ra vào mười lần (đều, không đứng giữa chừng); bật tắt thiết lập mười lần: không khựng, log không có `wallpaper read` mới mỗi lần. Hai màn hình khác tần số quét nếu có. Log không lặp `slide ended by its timer`.
 - [ ] **62.** Đang mở panel thì một chương trình full screen che màn hình, hoặc dùng công cụ chụp màn hình: panel biến mất ngay, không mờ dần trong ảnh.
 - [ ] **63.** Dùng bình thường vài phút (mở panel, âm thanh, đổi app), rồi chạy mục 75. Dòng `perf stall` từ 50 ms trở lên trong log là thứ cần ghi lại.
+- [ ] **63a.** (polish) Rê nhanh dọc dock, kéo thanh âm lượng, đổi cửa sổ bằng Alt+Tab và bằng click. Phải thấy: nút sáng theo kịp con trỏ, núm không giật, dấu cửa sổ đang chọn đổi ngay, không trễ thấy được.
+- [ ] **63b.** (polish) Touchpad, cuộn hai ngón thật chậm rồi nhanh trên loa, trên "đang phát", trên slider trong panel và trong menu overflow. Phải thấy: âm lượng tăng giảm từng 2, cuộn chậm vẫn cộng dồn, không nhảy vọt; tooltip hiện mức mới; danh sách vẫn cuộn.
 
 ### (e) Mini player
 

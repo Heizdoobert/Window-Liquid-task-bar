@@ -2,10 +2,11 @@
 //! also has the acrylic of `glass.rs`). One accent (amber) marks state only: a window asking for attention. Lucide line
 //! icons at 1.5 px, Figtree for text.
 
-use crate::draw::{Align, Color, Fit, Rect};
+use crate::draw::{Align, Color, Fit, Rect, battery_level, line_stroke};
 use crate::glass;
 use liquid_look::{frame, sprites};
 use crate::icons::icon;
+use crate::logic::clock_room;
 use crate::liquid::Shape;
 use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, MENU_PAD, MENU_ROW, MENU_SEP, Metrics, Progress, Target};
 use crate::status::Net;
@@ -92,6 +93,11 @@ pub mod paint {
     pub fn error(on: Fill) -> Color {
         style().error(on).into()
     }
+    /// The light edge of the frame's plates: its parchment, half way to white.
+    pub fn light(strength: f32) -> Color {
+        let Color(r, g, b, _) = Color::from(style().palette().tint.color);
+        Color((r + 1.0) / 2.0, (g + 1.0) / 2.0, (b + 1.0) / 2.0, strength)
+    }
     /// Behind a close button under the pointer.
     pub fn close() -> Color {
         Color(0.77, 0.17, 0.11, 0.9)
@@ -100,7 +106,7 @@ pub mod paint {
 
 pub fn draw_icon(app: &mut App, name: &'static str, r: Rect, c: Color, s: f32) {
     if let Some((n, svg)) = icon(name) {
-        app.gfx.icon(n, svg, r, c, false, 1.5 * s.max(1.0) * (r.w / (24.0 * s)).clamp(0.6, 1.2));
+        app.gfx.icon(n, svg, r, c, false, line_stroke(r.w.min(r.h), s));
     }
 }
 
@@ -166,7 +172,7 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     // What is playing: art and title, then play/pause.
     let mut extras = Vec::new();
     if let Some(p) = app.playing.clone() {
-        let tw = app.gfx.measure(&p.title, 13.0 * s, 500).0.max(app.gfx.measure(&p.artist, 11.0 * s, 400).0).min(MEDIA_TEXT_W * s);
+        let tw = app.gfx.measure(&p.title, 13.0 * s, 600).0.max(app.gfx.measure(&p.artist, 12.0 * s, 400).0).min(MEDIA_TEXT_W * s);
         extras.push((Target::Media, (tw + (4.0 + 28.0 + 8.0 + 4.0) * s).ceil()));
         extras.push((Target::MediaPlay, (m.small * s).round()));
     }
@@ -191,7 +197,7 @@ fn with_input<R>(app: &mut App, i: usize, items: &[ItemIn], extras: &[(Target, f
     }
 
     let (time, date) = (app.status.time.clone(), app.status.date.clone());
-    let clock = app.gfx.measure(&time, CLOCK_TEXT * s, 400).0.max(app.gfx.measure(&date, CLOCK_TEXT * s, 400).0) + 16.0 * s;
+    let clock = app.gfx.measure(&clock_room(&time), TIME_TEXT * s, 600).0.max(app.gfx.measure(&date, DATE_TEXT * s, 400).0) + 16.0 * s;
     let mut end: Vec<(Target, f32)> = Vec::new();
     if input_language(app).is_some() {
         end.push((Target::Input, (m.button * s).round()));
@@ -346,7 +352,7 @@ pub fn more_menu(app: &mut App, i: usize) -> (Vec<MenuLine>, Vec<Pick>) {
     let hidden = bar_layout(app, i).hidden;
     let (mut lines, mut picks) = (Vec::new(), Vec::new());
     let mut add = |text: String, checked: bool, image: Option<std::path::PathBuf>, pick: Pick| {
-        lines.push(MenuLine { cmd: PICK + picks.len() as u32, text, checked, icon: Some("app"), image, toggle: false });
+        lines.push(MenuLine { cmd: PICK + picks.len() as u32, text, checked, icon: Some("app"), image, toggle: false, keys: "" });
         picks.push(pick);
     };
     for t in hidden {
@@ -385,7 +391,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let inset = edge(app).inset(room);
     let m = metrics(app);
     // The wooden frame draws with its own ink, put back when this is dropped.
-    let framed = m.frame.then(crate::liquid::framed);
+    let framed = m.frame.then(|| crate::liquid::framed(app.status.moment.phase));
     // Under everything, the frame or the glass: live (what is behind the dock) or from the
     // wallpaper.
     match b.behind.as_ref().filter(|x| x.has_frame) {
@@ -437,17 +443,31 @@ pub fn draw_bar(app: &mut App, i: usize) {
         } else {
             active.then_some(paint::active())
         };
-        if let Some(c) = bg {
-            app.gfx.fill(r, c, round);
-        }
-        if matches!(p.target, Target::Item(n) if app.drag.as_ref().is_some_and(|(bar, id)| *bar == i && app.id_of(n).as_ref() == Some(id))) {
-            app.gfx.stroke(r.inset(0.5 * s), paint::tone(Fill::None, 0.35), round, 1.0 * s);
-        }
         let on = match bg {
             None => Fill::None,
             Some(_) if hovered && pressed != Some(spot) => Fill::Hover,
             Some(_) => Fill::Active,
         };
+        if let Some(g) = frame_grid(app, i) {
+            let asks = matches!(p.target, Target::Item(n) if item_state(app, i, n).attention);
+            let look = match (bg, on) {
+                (Some(c), Fill::Hover) => Some((c, layout::PLATE_HOVER)),
+                (Some(c), _) => Some((c, layout::PLATE_ACTIVE)),
+                (None, _) => asks.then(|| (paint::attention(Fill::None).alpha(layout::PLATE_AMBER), layout::PLATE_ATTENTION)),
+            };
+            if let Some((face, (dark, light))) = look {
+                let [mid, top, left, bottom, right] = layout::plate(g.snap(r), g.k as f32);
+                let (dark, light) = (paint::tone(Fill::None, dark), paint::light(light));
+                for (part, colour) in [(mid, face), (top, dark), (left, dark), (bottom, light), (right, light)] {
+                    app.gfx.fill(part, colour, 0.0);
+                }
+            }
+        } else if let Some(c) = bg {
+            app.gfx.fill(r, c, round);
+        }
+        if matches!(p.target, Target::Item(n) if app.drag.as_ref().is_some_and(|(bar, id)| *bar == i && app.id_of(n).as_ref() == Some(id))) {
+            app.gfx.stroke(r.inset(0.5 * s), paint::tone(Fill::None, 0.35), round, 1.0 * s);
+        }
         draw_target(app, i, p, r, l.hidden.as_slice(), on, s);
         // The keyboard's or a controller's focus ring.
         if i == 0 && app.pad == Some(spot) {
@@ -455,8 +475,26 @@ pub fn draw_bar(app: &mut App, i: usize) {
         }
     }
     drop(framed);
-    let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).collect();
+    let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).chain(shelf_elements(app, i, &l).into_iter().map(|(_, e)| e)).collect();
     uia::publish(app.bars[i].hwnd, "Taskbar", elements);
+}
+
+/// The frame's cell grid on dock `i`; None while the frame is off.
+fn frame_grid(app: &App, i: usize) -> Option<layout::Grid> {
+    let b = app.bars.get(i).filter(|_| metrics(app).frame)?;
+    Some(layout::Grid { w: b.w as u32, h: b.h as u32, k: sprites::cell(b.h as f32), top: edge(app).inset(b.room as f32) })
+}
+
+/// A mark of `n` cells by two, then `more` two by two after a cell's gap: in the middle of
+/// `slot`, a cell clear of the bottom rail.
+fn draw_cells(app: &mut App, g: layout::Grid, slot: Rect, n: u32, c: Color, more: bool) {
+    let k = g.k as f32;
+    let all = (n + if more { 3 } else { 0 }) as f32 * k;
+    let (x, y) = (g.x(slot.x + (slot.w - all) / 2.0), g.y(slot.bottom() - 3.0 * k));
+    app.gfx.fill(Rect::new(x, y, n as f32 * k, 2.0 * k), c, 0.0);
+    if more {
+        app.gfx.fill(Rect::new(x + (n + 1) as f32 * k, y, 2.0 * k, 2.0 * k), c.alpha(0.7), 0.0);
+    }
 }
 
 /// What `layout::shelf` needs of dock `i`, and each item's name: the items as `config.toml`
@@ -545,14 +583,48 @@ pub fn shelf_room(app: &App, i: usize, l: &Layout, name: &str) -> Option<u32> {
     layout::shelf_free(l, &s.items, sprites::shelf_cells(name)?, s.w, s.h, s.k, s.ends)
 }
 
+/// The sprite shelf item `name` shows now: the hour's, unless a click changed it.
+fn form<'a>(app: &App, name: &'a str) -> &'a str {
+    layout::shelf_form(name, app.status.moment.phase, app.shelf_flipped.iter().any(|f| f.0 == name))
+}
+
+/// `name`'s picture now, shaded for the time of day; its greens stay summer's all year.
+pub fn shelf_picture(app: &App, name: &str) -> Option<sprites::Picture> {
+    sprites::picture(form(app, name), sprites::Moment { season: sprites::Season::Summer, ..app.status.moment })
+}
+
+/// The shelf's items that a click changes, as assistive programs see them on dock `i`.
+fn shelf_elements(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Element)> {
+    let Some(b) = app.bars.get(i) else { return Vec::new() };
+    let mut out: Vec<(&'static str, Element)> = Vec::new();
+    for (name, r) in shelf_spots(app, i, l) {
+        let (label, status) = match (name, form(app, name)) {
+            ("cat", "catsleep") => ("Cat", "asleep"),
+            ("cat", _) => ("Cat", "awake"),
+            ("lantern", "lantern_on") => ("Lantern", "lit"),
+            ("lantern", _) => ("Lantern", "unlit"),
+            _ => continue,
+        };
+        let id = free_id(&format!("shelf:{name}"), out.iter().map(|(_, e)| e.id));
+        let rect = Rect::new(b.x as f32 + r.x, (b.y + b.slide_y) as f32 + r.y, r.w, r.h);
+        out.push((name, Element { id, name: format!("{label}, {status}"), status: status.into(), role: Role::Button, rect, focused: false }));
+    }
+    out
+}
+
+/// The shelf item on dock `i` an assistive program means.
+pub fn shelf_by_id(app: &mut App, i: usize, id: i32) -> Option<&'static str> {
+    let l = bar_layout(app, i);
+    shelf_elements(app, i, &l).into_iter().find(|(_, e)| e.id == id).map(|(n, _)| n)
+}
+
 /// A shelf item's picture at the moment, `k` pixels to a cell, standing in the middle of the
 /// foot of `r` (which fits it).
 pub fn draw_shelf_item(app: &mut App, name: &str, k: u32, r: Rect, opacity: f32) {
-    let moment = app.status.moment;
-    let key = format!("shelf:{name}:{k}:{:?}", moment.phase);
+    let key = format!("shelf:{name}:{k}:{:?}:{}", app.status.moment.phase, form(app, name));
     // Gone after the graphics were made again, or with the last moment.
     if !app.gfx.has_raw(&key) {
-        let Some(p) = sprites::shelf_picture(name, moment) else { return };
+        let Some(p) = shelf_picture(app, name) else { return };
         app.gfx.put_raw(&key, p.w * k, p.h * k, &sprites::enlarge(&p, k));
     }
     let Some((w, h)) = app.gfx.raw_size(&key) else { return };
@@ -580,13 +652,15 @@ fn draw_shelf(app: &mut App, i: usize, l: &Layout, inset: f32) {
     }
 }
 
-/// The wooden frame over the whole dock `at`, made again when the dock's size changes.
+/// The wooden frame over the whole dock `at`, made again when the dock's size or the phase
+/// changes.
 fn draw_frame(app: &mut App, i: usize, at: Rect) {
-    let key = format!("frame:{i}");
+    let phase = app.status.moment.phase;
+    let key = format!("frame:{i}:{phase:?}");
     let (w, h) = (at.w as u32, at.h as u32);
     // (Also gone after the graphics were made again.)
     if app.gfx.raw_size(&key) != Some((w, h)) {
-        app.gfx.put_raw(&key, w, h, &frame::pixels(w, h, sprites::cell(at.h)));
+        app.gfx.put_raw(&key, w, h, &frame::pixels(w, h, sprites::cell(at.h), phase));
     }
     app.gfx.raw(&key, at, 1.0);
 }
@@ -607,14 +681,21 @@ fn draw_art_ends(app: &mut App, art: layout::Art, inset: f32) {
 }
 
 /// An app's button: its icon (and label), and what its state says about it.
-fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on: Fill, s: f32) {
+fn draw_item(app: &mut App, bar_i: usize, n: usize, r: Rect, label: bool, st: &ButtonState, on: Fill) {
+    let (s, grid) = (app.scale(bar_i), frame_grid(app, bar_i));
     let Some(it) = app.items.get(n).cloned() else { return };
     let m = metrics(app);
     let slot = Rect::new(r.x, r.y, (m.button * s).min(r.w), r.h);
     let ir = centered(Rect::new(slot.x, slot.y - 2.0 * s, slot.w, slot.h), m.icon * s);
     let drawn = match app.icon_of(&it.icon_key).cloned() {
         // Dim while its program is not there.
-        Some(path) => app.gfx.image(&path, ir, Fit::Contain, 0.0, if app.is_missing(n) { 0.4 } else { 1.0 }).is_some(),
+        Some(path) => {
+            let loaded = app.gfx.image(&path, ir, Fit::Contain, 0.0, if app.is_missing(n) { 0.4 } else { 1.0 }).is_some();
+            if !loaded {
+                app.icon_load_failed(&it.icon_key, &path);
+            }
+            loaded
+        }
         None => false,
     };
     if !drawn {
@@ -661,6 +742,14 @@ fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on
     if st.windows == 0 {
         return;
     }
+    if let Some(g) = grid {
+        let (cells, c) = match (st.attention, st.active) {
+            (true, _) => (8, paint::attention(on)),
+            (_, true) => (8, paint::text(on)),
+            _ => (2, paint::tone(on, 0.84)),
+        };
+        return draw_cells(app, g, slot, cells, c, st.windows > 1);
+    }
     let (w, c) = match (st.attention, st.active) {
         (true, _) => (14.0, paint::attention(on)),
         (_, true) => (14.0, paint::text(on)),
@@ -682,9 +771,12 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
     match place.target {
         Target::Start => {
             // The start button sits on its own small pane of lighter glass.
-            let tile = r.inset(2.0 * s);
-            app.gfx.glass_gradient(tile, 12.0 * s, &[(0.0, paint::sheen(0.16)), (1.0, paint::sheen(0.07))], None);
-            app.gfx.glass_gradient(tile.inset(0.5), 11.5 * s, &[(0.0, paint::sheen(0.30)), (1.0, paint::sheen(0.06))], Some(1.0));
+            // (Not on the frame, whose states are square cells.)
+            if !m.frame {
+                let tile = r.inset(2.0 * s);
+                app.gfx.glass_gradient(tile, 12.0 * s, &[(0.0, paint::sheen(0.16)), (1.0, paint::sheen(0.07))], None);
+                app.gfx.glass_gradient(tile.inset(0.5), 11.5 * s, &[(0.0, paint::sheen(0.30)), (1.0, paint::sheen(0.06))], Some(1.0));
+            }
             draw_icon(app, "grid", centered(r, glyph), paint::text(on), s);
         }
         Target::TaskView => draw_icon(app, "taskview", centered(r, glyph), paint::text(on), s),
@@ -692,14 +784,17 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
         Target::Sofa => {
             draw_icon(app, "sofa", centered(r, glyph), paint::text(on), s);
             // Open: the same dot as an open app's.
-            if !app.sofa_windows.is_empty() {
+            if app.sofa_windows.is_empty() {
+            } else if let Some(g) = frame_grid(app, bar) {
+                draw_cells(app, g, r, 2, paint::tone(on, 0.84), false);
+            } else {
                 let dot = Rect::new(r.x + r.w / 2.0 - 3.0 * s, r.bottom() - 4.0 * s, 6.0 * s, 3.0 * s);
                 app.gfx.fill(dot, paint::tone(on, 0.55), 1.5 * s);
             }
         }
         Target::Item(n) => {
             let st = item_state(app, bar, n);
-            draw_item(app, n, r, place.label, &st, on, s);
+            draw_item(app, bar, n, r, place.label, &st, on);
         }
         Target::More => {
             // Three dots; amber when an app behind them asks for attention.
@@ -724,8 +819,10 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
                 let side = m.icon * s * 2.0 / 3.0;
                 // Windows' icons are white in dark mode and near black in light: a plate of the
                 // frame's wood shows both, which the parchment does not.
-                if m.frame {
-                    app.gfx.fill(centered(r, side + 8.0 * s), Color::hex(frame::WOOD), 6.0 * s);
+                if let Some(g) = frame_grid(app, bar) {
+                    for part in layout::plate(g.snap(centered(r, side + 8.0 * s)), g.k as f32) {
+                        app.gfx.fill(part, Color::hex(frame::WOOD), 0.0);
+                    }
                 }
                 app.gfx.raw(&key, centered(r, side), 1.0);
             }
@@ -746,9 +843,8 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
             let Some((pct, charging)) = app.status.battery else { return };
             let b = centered(r, small * 1.1);
             draw_icon(app, "battery", b, paint::text(on), s);
-            // The level inside the outline (the outline is 16 x 10 of 24, from x 2, y 7).
             let u = b.w / 24.0;
-            let inner = Rect::new(b.x + 3.5 * u, b.y + 8.5 * u, 13.0 * u * (pct as f32 / 100.0).clamp(0.08, 1.0), 7.0 * u);
+            let inner = battery_level(b, s, pct as f32);
             let c = if pct <= 15 && !charging { paint::attention(on) } else { paint::text(on) };
             app.gfx.fill(inner, c, 1.0 * u);
             if charging {
@@ -758,8 +854,8 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
         Target::Clock => {
             let (time, date) = (app.status.time.clone(), app.status.date.clone());
             let mid = r.y + r.h / 2.0;
-            app.gfx.text(&time, r.x, mid - 16.0 * s, r.w, CLOCK_TEXT * s, 400, paint::text(on), Align::Center, 0, 0.0);
-            app.gfx.text(&date, r.x, mid, r.w, CLOCK_TEXT * s, 400, paint::dim(on), Align::Center, 0, 0.0);
+            app.gfx.text(&time, r.x, mid - 16.0 * s, r.w, TIME_TEXT * s, 600, paint::text(on), Align::Center, 0, 0.0);
+            app.gfx.text(&date, r.x, mid, r.w, DATE_TEXT * s, 400, paint::dim(on), Align::Center, 0, 0.0);
         }
         Target::Media => {
             let Some(p) = app.playing.clone() else { return };
@@ -767,8 +863,8 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
             let tx = if draw_art(app, p.art.as_deref(), art, 6.0 * s) { art.right() + 8.0 * s } else { r.x + 8.0 * s };
             let tw = r.right() - tx - 4.0 * s;
             let mid = r.y + r.h / 2.0;
-            app.gfx.text(&p.title, tx, mid - 17.0 * s, tw, 13.0 * s, 500, paint::text(on), Align::Left, 1, 0.0);
-            app.gfx.text(&p.artist, tx, mid + 1.0 * s, tw, 11.0 * s, 400, paint::dim(on), Align::Left, 1, 0.0);
+            app.gfx.text(&p.title, tx, mid - 16.0 * s, tw, 13.0 * s, 600, paint::text(on), Align::Left, 1, 0.0);
+            app.gfx.text(&p.artist, tx, mid, tw, 12.0 * s, 400, paint::dim(on), Align::Left, 1, 0.0);
         }
         Target::MediaPlay => {
             let playing = app.playing.as_ref().is_some_and(|p| p.playing);
@@ -779,7 +875,10 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
 
 /// The widest a track's title gets on the dock.
 const MEDIA_TEXT_W: f32 = 150.0;
-const CLOCK_TEXT: f32 = 12.0;
+/// The clock's two lines, on the same places as a track's title and artist. Both fit between the
+/// wooden frame's rails.
+const TIME_TEXT: f32 = 13.0;
+const DATE_TEXT: f32 = 12.0;
 
 /// A filled icon (play, pause, skip).
 pub fn draw_filled(app: &mut App, name: &'static str, r: Rect, c: Color) {
@@ -1191,7 +1290,8 @@ fn popup_elements(app: &App) -> Vec<(PopupSpot, Element)> {
                     (false, true) => "checked",
                     (false, false) => "",
                 };
-                (format!("menu:{n}:{}", l.text), l.text.clone(), state, Role::MenuItem)
+                let name = if l.keys.is_empty() { l.text.clone() } else { format!("{}, {}", l.text, l.keys) };
+                (format!("menu:{n}:{}", l.text), name, state, Role::MenuItem)
             }
             _ => continue,
         };
@@ -1212,6 +1312,8 @@ pub fn popup_spot_by_id(app: &App, id: i32) -> Option<PopupSpot> {
 const MENU_HEAD: f32 = 28.0;
 /// From a row's left edge to its text: the room for an icon or a check mark.
 const MENU_TEXT_X: f32 = 40.0;
+/// Between a row's text and its shortcut.
+const MENU_KEYS_GAP: f32 = 24.0;
 
 fn menu_row_h(l: &crate::ui::MenuLine) -> f32 {
     match (l.cmd, l.text.is_empty()) {
@@ -1229,7 +1331,11 @@ fn menu_size(app: &mut App, room: f32, s: f32) -> (f32, f32) {
     let h = 2.0 * MENU_PAD * s + heights[v].iter().sum::<f32>();
     for l in &lines {
         if !l.text.is_empty() {
-            tw = tw.max(app.gfx.measure(&l.text, 13.0 * s, 400).0 / s);
+            let mut row = app.gfx.measure(&l.text, 13.0 * s, 400).0;
+            if !l.keys.is_empty() {
+                row += MENU_KEYS_GAP * s + app.gfx.measure(l.keys, 12.0 * s, 400).0;
+            }
+            tw = tw.max(row / s);
         }
     }
     let switch = if lines.iter().any(|l| l.toggle) { 44.0 } else { 0.0 };
@@ -1256,7 +1362,7 @@ fn draw_menu(app: &mut App, w: f32, tall: f32, s: f32, hits: &mut Vec<(PopupSpot
             if l.text.is_empty() {
                 app.gfx.fill(Rect::new(x + 8.0 * s, y + h / 2.0, rw - 16.0 * s, 1.0), paint::line(), 0.0);
             } else {
-                app.gfx.text(&l.text, x + 12.0 * s, y + 10.0 * s, rw - 24.0 * s, 11.5 * s, 500, paint::dim(Fill::None), Align::Left, 1, 0.0);
+                app.gfx.text(&l.text, x + 12.0 * s, y + 10.0 * s, rw - 24.0 * s, 12.0 * s, 600, paint::dim(Fill::None), Align::Left, 1, 0.0);
             }
             y += h;
             continue;
@@ -1278,7 +1384,12 @@ fn draw_menu(app: &mut App, w: f32, tall: f32, s: f32, hits: &mut Vec<(PopupSpot
                 (None, false) => {}
             }
         }
-        let room = if l.toggle { 44.0 * s } else { 0.0 };
+        let mut room = if l.toggle { 44.0 * s } else { 0.0 };
+        if !l.keys.is_empty() {
+            let kw = app.gfx.measure(l.keys, 12.0 * s, 400).0.ceil();
+            app.gfx.text(l.keys, r.right() - 12.0 * s - kw, y + (h - 16.0 * s) / 2.0, kw, 12.0 * s, 400, paint::dim(on), Align::Left, 1, 0.0);
+            room = kw + MENU_KEYS_GAP * s;
+        }
         app.gfx.text(&l.text, x + MENU_TEXT_X * s, y + (h - 17.0 * s) / 2.0, rw - MENU_TEXT_X * s - 12.0 * s - room, 13.0 * s, 400, paint::text(on), Align::Left, 1, 0.0);
         if l.toggle {
             crate::panels::draw_switch(app, r.right() - 10.0 * s, y + h / 2.0, l.checked, false, s * 0.85);

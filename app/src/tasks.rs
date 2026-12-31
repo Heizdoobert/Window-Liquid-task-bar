@@ -268,10 +268,17 @@ pub fn close(hwnd: isize) {
     }
 }
 
-/// The window's icon (what its title bar shows), for programs without a better one.
+/// Whether the window is still there.
+pub fn exists(hwnd: isize) -> bool {
+    // SAFETY: a plain read; any value is allowed.
+    unsafe { IsWindow(Some(h(hwnd))) }.as_bool()
+}
+
+/// The window's icon (what its title bar shows), for programs without a better one; 0 when it
+/// has none or has closed. Waits up to 300 ms for the program: the `icons` thread only.
 pub fn window_icon(hwnd: isize) -> isize {
     // SAFETY: asks the window for its icon with a short timeout, so a hung program can't stop
-    // the dock; falls back to its class icon.
+    // the other icons; falls back to its class icon.
     unsafe {
         let mut r = 0usize;
         for kind in [ICON_BIG, ICON_SMALL2, ICON_SMALL] {

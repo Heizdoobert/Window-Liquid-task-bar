@@ -8,6 +8,7 @@ use crate::messages::{slid, slide_clock};
 use crate::taskgroup::{self, Button};
 use crate::tasks::Task;
 use std::ops::Range;
+use std::path::Path;
 
 /// A place on the dock.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,6 +118,8 @@ pub struct Bar {
     /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
     /// it was last made for (x, y, w, h).
     pub backdrop: Option<crate::liquid::Backdrop>,
+    /// `backdrop` is of an older wallpaper or look: it serves until the new one is read.
+    pub backdrop_old: bool,
     pub glass_at: (i32, i32, i32, i32),
     /// The same for the part of the screen a pop-up needs that `backdrop` does not reach.
     pub popup_backdrop: Option<crate::liquid::Backdrop>,
@@ -316,18 +319,26 @@ impl App {
     fn want_icon(&mut self, it: &Item) {
         if let Some(e) = it.entry.and_then(|e| self.entries.get(e))
             && let Some(png) = &e.icon
-            && png.exists()
         {
-            self.icon_files.insert(it.icon_key.clone(), IconState::Ready(png.clone()));
-            return;
+            // Found once: the disk is not asked again at each rebuild.
+            if matches!(self.icon_files.get(&it.icon_key), Some(IconState::Ready(p)) if p == png) {
+                return;
+            }
+            if !self.bad_icons.contains(png) && png.exists() {
+                self.icon_files.insert(it.icon_key.clone(), IconState::Ready(png.clone()));
+                // The rebuild alone may change no button, and so draw none.
+                self.dirty_bars();
+                return;
+            }
         }
         if self.icon_files.contains_key(&it.icon_key) {
             return;
         }
         let saved = apps::icon_file(&self.cache, &it.icon_key);
         // One saved for a process number may be another program's, from an earlier run.
-        if saved.exists() && !it.icon_key.starts_with("pid:") {
+        if !self.bad_icons.contains(&saved) && saved.exists() && !it.icon_key.starts_with("pid:") {
             self.icon_files.insert(it.icon_key.clone(), IconState::Ready(saved));
+            self.dirty_bars();
             return;
         }
         let mut sources = Vec::new();
@@ -346,14 +357,14 @@ impl App {
         if self.qa
             && let Some(&w) = it.windows.first()
         {
-            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+            sources.push(IconSource::Window(w));
         }
         if let Some(e) = &it.exe {
             sources.push(IconSource::Exe(e.clone()));
             sources.push(IconSource::Shell(e.clone()));
         }
         if let Some(&w) = it.windows.first() {
-            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+            sources.push(IconSource::Window(w));
         }
         self.icon_files.insert(it.icon_key.clone(), IconState::Pending);
         self.icons.ask(&it.icon_key, sources);
@@ -361,10 +372,32 @@ impl App {
 
     /// Icons the `icons` thread saved.
     pub fn icons_ready(&mut self) {
-        for (key, file) in self.icons.take() {
-            self.icon_files.insert(key, file.map_or(IconState::Failed, IconState::Ready));
+        for s in self.icons.take() {
+            if s.window_gone {
+                // Asked again with a window that is there: the closed one is not listed by then.
+                self.icon_files.remove(&s.key);
+                crate::post(self.main.0 as isize, crate::messages::WM_REFRESH, 0);
+                continue;
+            }
+            if s.file.is_some() {
+                // The file may have been saved again where one could not be read.
+                self.gfx.retry_failed();
+            }
+            self.icon_files.insert(s.key, s.file.map_or(IconState::Failed, IconState::Ready));
         }
         self.dirty_bars();
+    }
+
+    /// A button's icon file could not be loaded. A deleted one is fetched again; one that is
+    /// there but unreadable is passed over once, then left to the app glyph.
+    pub fn icon_load_failed(&mut self, key: &str, path: &Path) {
+        crate::log(&format!("icon not loaded {key}"));
+        if !path.exists() || self.bad_icons.insert(path.to_path_buf()) {
+            self.icon_files.remove(key);
+            crate::post(self.main.0 as isize, crate::messages::WM_REFRESH, 0);
+        } else {
+            self.icon_files.insert(key.to_owned(), IconState::Failed);
+        }
     }
 
     pub fn icon_of(&self, key: &str) -> Option<&PathBuf> {
@@ -394,6 +427,23 @@ impl App {
         changed || rebuilt
     }
 
+    /// Another window is in front: one already listed is marked active and drawn at once. The
+    /// full read follows on its timer and asks Windows the same question, so the two agree.
+    pub fn mark_front(&mut self) {
+        // SAFETY: reads which window is in front.
+        let fg = unsafe { GetForegroundWindow() }.0 as isize;
+        if !logic::moves_mark(fg, self.tracker.foreground, self.tracker.tasks.iter().map(|t| t.hwnd)) {
+            return;
+        }
+        crate::log(&format!("front {fg}"));
+        self.tracker.foreground = fg;
+        self.tracker.flashing.retain(|w| *w != fg);
+        self.last_active.insert(fg, now());
+        self.dirty_bars();
+        // Open previews mark the window in front too.
+        self.popup.dirty = true;
+    }
+
     /// Windows changed (the shell hook, a foreground or minimize event).
     pub fn windows_changed(&mut self) {
         if self.read_windows() {
@@ -405,6 +455,21 @@ impl App {
             }
         }
         self.check_covered();
+    }
+
+    /// The pointer is on another spot: only the dock it left and the one it came to look
+    /// different. False when it is where it was.
+    pub fn set_hover(&mut self, on: Option<(usize, Spot)>) -> bool {
+        if on == self.hover {
+            return false;
+        }
+        for (bar, _) in self.hover.into_iter().chain(on) {
+            if let Some(b) = self.bars.get_mut(bar) {
+                b.dirty = true;
+            }
+        }
+        self.hover = on;
+        true
     }
 
     pub fn dirty_bars(&mut self) {
@@ -565,7 +630,8 @@ impl App {
         }
     }
 
-    /// One step of the docks' slides (about 150 ms each way). True while any still moves.
+    /// One step of the docks' slides (about 150 ms each way) and the gardens' fades. True while
+    /// any still moves.
     pub fn slide_step(&mut self) -> bool {
         let t = now();
         let mut moving = false;
@@ -590,7 +656,12 @@ impl App {
         if stepped {
             crate::perf_frame(crate::Motion::Slide);
         }
-        moving
+        for i in 0..self.bars.len() {
+            if self.bars[i].garden.fading {
+                crate::garden::sync(self, i);
+            }
+        }
+        moving || self.bars.iter().any(|b| b.garden.fading)
     }
 
     /// Ends the docks' slides where they were going, each exactly shown or hidden: the session
@@ -605,7 +676,11 @@ impl App {
                 self.move_bar(i);
             }
         }
+        // Before the fades: one of them may need the frames again.
         crate::stop_slide(self.main);
+        for i in 0..self.bars.len() {
+            crate::garden::finish_fade(self, i);
+        }
     }
 
     /// The pointer reached the dock's edge of an auto-hidden dock's screen.
@@ -896,21 +971,46 @@ impl App {
         }
     }
 
-    pub fn wheel(&mut self, spot: Spot, delta: i32) {
-        let step = if delta > 0 { 2 } else { -2 };
-        match spot {
-            Spot::Volume => {
-                if let Some(v) = status::nudge_volume(step) {
-                    self.status.volume = Some(v);
-                    self.dirty_bars();
-                }
+    /// The wheel over dock `bar`'s `spot`: the volume, or that of what is playing, 2 points a
+    /// notch, and the tooltip says what it is now.
+    pub fn wheel(&mut self, bar: usize, spot: Spot, delta: i32) {
+        let on = match spot {
+            Spot::Volume => WheelOn::Volume,
+            Spot::Media | Spot::MediaPlay => WheelOn::Media,
+            _ => return,
+        };
+        // A slider being dragged wins.
+        let step = 2 * self.notches.add(on, delta);
+        if step == 0 || self.popup.slide.is_some() {
+            return;
+        }
+        self.wheeled = bar;
+        if spot == Spot::Volume {
+            if let Some(v) = status::nudge_volume(step, self.status.volume) {
+                self.status.volume = Some(v);
+                self.popup.dirty = true;
+                self.dirty_bars();
+                // (A resting pointer's tooltip must not come over the answer.)
+                crate::stop_hover_timer(self.main);
+                self.hover_popup(bar, spot);
             }
-            Spot::Media | Spot::MediaPlay => {
-                if let Some(p) = &self.playing {
-                    crate::mixer::nudge_app_volume(&p.app, step);
-                }
-            }
-            _ => {}
+        } else if let Some(p) = &self.playing {
+            crate::mixer::nudge_app_volume(&p.app, step, self.main.0 as isize);
+        }
+    }
+
+    /// The level of what is playing came back from the wheel (`WM_APP_VOLUME`).
+    pub fn app_volume_stepped(&mut self) {
+        // Only while the pointer is still on what is playing: elsewhere another tooltip or
+        // previews may be up.
+        if let Some((name, level)) = crate::mixer::take_stepped()
+            && let Some((bar, spot @ (Spot::Media | Spot::MediaPlay))) = self.hover
+            && bar == self.wheeled
+            && self.tooltip_allowed()
+        {
+            crate::stop_hover_timer(self.main);
+            let now = level.map_or_else(|| "Muted".to_owned(), |v| format!("Volume {v}%"));
+            self.show_label(bar, spot, format!("{name}  ·  {now}"));
         }
     }
 

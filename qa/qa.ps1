@@ -197,7 +197,7 @@ $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x800
 $Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Control = 1010; Search = 1011; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
 $Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
-$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13 }
+$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13; LastLook = 15; Refuse = 16 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
 $Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29; DockSettings = 30 }
 
@@ -514,6 +514,16 @@ Check 'C17 the sound panel stands alone: no back arrow' ($null -ne $s.popup.soun
 Mark; Main-Post $M.Popup 60 $PopupAs.Slider 300
 $s = State
 Check 'C24 the sound panel has the volume slider too' ((Logged 'action set-volume 60') -and $s.popup.sound.volume -eq 60) "$($s.popup.sound.volume)"
+Mark; Main-Post $M.Wheel 100000 120
+$s = State
+Check 'C25 the wheel over a panel''s slider moves it' ((Logged 'action set-volume 62') -and $s.popup.sound.volume -eq 62) "$($s.popup.sound.volume)"
+Main-Post $M.Popup $Tile.Mute $PopupAs.Tile 300
+Mark; Main-Post $M.Wheel 100000 -120
+Main-Post $M.Wheel $Spot.Volume -120
+Main-Post $M.Wheel 100018 -120
+$s = State
+Check 'C26b turning down while muted changes nothing' ($s.popup.sound.muted -and $s.popup.sound.volume -eq 62 -and $s.popup.sound.apps[2].muted -and -not (Logged 'action (set-volume|app-volume Browser)')) "$($s.popup | ConvertTo-Json -Compress -Depth 4)"
+Main-Post $M.Popup $Tile.Mute $PopupAs.Tile 300
 # The network panel: wired adapters and Wi-Fi networks, switched here.
 Main-Post $M.Click $Spot.Net $Press.Left 500
 $s = State
@@ -527,6 +537,28 @@ Main-Post $M.Popup 0 $PopupAs.Wired 300
 Mark; Main-Post $M.Popup 1 $PopupAs.Wlan 400
 $s = State
 Check 'N3 a saved Wi-Fi network is joined from the page' ((Logged 'action wifi-join Studio') -and $s.popup.network.wlans[1].connected)
+# The made-up "Cafe" stays joining until its last look is sent.
+$cafe = [array]::IndexOf(@($s.popup.network.wlans.ssid), 'Cafe')
+Main-Post $M.Popup $cafe $PopupAs.Wlan 300
+$s = State
+Check 'N5 a clicked network says it is being joined' ($s.popup.network.join.ssid -eq 'Cafe' -and -not $s.popup.network.join.failed)
+Shot $script:popup 'network-connecting'
+Main-Post $M.Hover 9999 0
+Main-Post $M.Click $Spot.Net $Press.Left 500
+$s = State
+Check 'N5b a page opened again still says it is being joined' ($s.popup.network.join.ssid -eq 'Cafe' -and -not $s.popup.network.join.failed)
+Main-Post $M.Popup 0 $PopupAs.LastLook 300
+$s = State
+Check 'N6 at the last look it could not connect' ($s.popup.network.join.failed)
+Shot $script:popup 'network-failed'
+Mark; Main-Post $M.Popup $cafe $PopupAs.Wlan 400
+Check 'N7 a second click opens Windows'' Wi-Fi settings' (Logged 'action open ms-settings:network-wifi$')
+Main-Post $M.Click $Spot.Net $Press.Left 500
+Main-Post $M.Popup 0 $PopupAs.Wired 300
+Main-Post $M.Popup 0 $PopupAs.Refuse 300
+$s = State
+Check 'N8 a refused wired switch says so; a page opened again had forgotten the failure' ($s.popup.network.refused -eq 'Ethernet' -and $null -eq $s.popup.network.join)
+Shot $script:popup 'network-refused'
 Mark; Main-Post $M.Popup $Tile.WifiSwitch $PopupAs.Tile 300
 Check 'N4 the page''s Wi-Fi switch turns the radio' (Logged 'action radio Wifi off')
 Main-Post $M.Popup $Tile.WifiSwitch $PopupAs.Tile 300
@@ -648,10 +680,18 @@ Mark; Main-Post $M.Click $Spot.MediaPlay $Press.Left 300
 Check 'C12 the dock''s play button plays and pauses' (Logged 'action media toggle')
 Mark; Main-Post $M.Wheel $Spot.Volume 120
 Check 'B3 the wheel over volume changes it' (Logged 'action volume \+')
+$s = State
+Check 'B17 the tooltip then says the new volume' ($s.popup.label -match 'Volume \d+%') "$($s.popup.label)"
 Mark; Main-Post $M.Wheel $Spot.Media 120
 Check 'B15 the wheel up over what is playing turns that app up' ((Logged 'action app-volume Spotify \+2$') -and -not (Logged 'action volume '))
 Mark; Main-Post $M.Wheel $Spot.Media -120
 Check 'B16 the wheel down over what is playing turns that app down' ((Logged 'action app-volume Spotify -2$') -and -not (Logged 'action volume '))
+$s = State
+Check 'B18 the tooltip then names the app and its level' ($s.popup.label -match '^Spotify .+ Volume 50%$') "$($s.popup.label)"
+Mark; Main-Post $M.Wheel $Spot.Volume 60
+$half = Logged 'action volume '
+Main-Post $M.Wheel $Spot.Volume 60
+Check 'B19 two half notches make one' ((-not $half) -and (Logged 'action volume \+2$'))
 $s = State
 Check 'B4 the dock begins with Start, Search and Task View' ((@($s.spots | Select-Object -First 3) -join ',') -eq "$($Spot.Launcher),$($Spot.Search),$($Spot.TaskView)") "$(@($s.spots) -join ',')"
 Main-Post $M.Click $Spot.Launcher $Press.Left 600

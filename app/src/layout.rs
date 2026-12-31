@@ -258,6 +258,76 @@ fn with_art(i: &Input) -> Option<Layout> {
     Some(l)
 }
 
+/// The cell grid of the wooden frame on a bar `w` by `h` pixels, cells of `k` pixels, whose top
+/// is `top` pixels down its window. As `frame::pixels`: the pixels left over widen the middle
+/// column and row.
+#[derive(Clone, Copy)]
+pub struct Grid {
+    pub w: u32,
+    pub h: u32,
+    pub k: u32,
+    pub top: f32,
+}
+
+impl Grid {
+    fn line(v: f32, total: u32, k: u32) -> f32 {
+        let (k, mid, rest) = (k as f32, (total / k / 2) as f32, (total % k) as f32);
+        let i = (v / k).round();
+        if i <= mid { i * k } else { ((v - rest) / k).round().max(mid + 1.0) * k + rest }
+    }
+
+    /// The grid line nearest `x`, and nearest `y` of the window.
+    pub fn x(&self, x: f32) -> f32 {
+        Self::line(x, self.w, self.k)
+    }
+    pub fn y(&self, y: f32) -> f32 {
+        Self::line(y - self.top, self.h, self.k) + self.top
+    }
+
+    /// `r` with all four sides on the grid.
+    pub fn snap(&self, r: Rect) -> Rect {
+        let (x, y) = (self.x(r.x), self.y(r.y));
+        Rect::new(x, y, self.x(r.right()) - x, self.y(r.bottom()) - y)
+    }
+}
+
+/// A button's shallow inset on the frame, in `r` with cells of `c` pixels: the face, then the
+/// edges at the top, left, bottom and right. The corner cells are left out; none overlap.
+pub fn plate(r: Rect, c: f32) -> [Rect; 5] {
+    let (w, h) = ((r.w - 2.0 * c).max(0.0), (r.h - 2.0 * c).max(0.0));
+    [
+        Rect::new(r.x + c, r.y + c, w, h),
+        Rect::new(r.x + c, r.y, w, c),
+        Rect::new(r.x, r.y + c, c, h),
+        Rect::new(r.x + c, r.bottom() - c, w, c),
+        Rect::new(r.right() - c, r.y + c, c, h),
+    ]
+}
+
+/// How strong a plate's edges are: the dark ink at the top and left, the light at the bottom and
+/// right.
+pub const PLATE_HOVER: (f32, f32) = (0.32, 0.60);
+pub const PLATE_ACTIVE: (f32, f32) = (0.55, 0.90);
+pub const PLATE_ATTENTION: (f32, f32) = (0.25, 0.47);
+/// How strong the amber face of a button asking for attention is.
+pub const PLATE_AMBER: f32 = 0.13;
+
+/// The shelf's items a click changes.
+pub const CLICKABLE: [&str; 2] = ["cat", "lantern"];
+
+/// The sprite a shelf item is drawn with: the hour's (`sprites::shelf_sprite`), or with `flipped`
+/// the other one of a clickable item.
+pub fn shelf_form(name: &str, phase: sprites::Phase, flipped: bool) -> &str {
+    let hour = sprites::shelf_sprite(name, phase);
+    match hour {
+        "cat" if flipped => "catsleep",
+        "catsleep" if flipped => "cat",
+        "lantern_on" if flipped => "lantern_off",
+        "lantern_off" if flipped => "lantern_on",
+        _ => hour,
+    }
+}
+
 /// Where the shelf's items stand on a finished layout: `(index, rect)` of those with room.
 /// `items` are each one's place (0 to 1000 along the dock of width `w`) and size in cells of `k`
 /// pixels. They stand 3 cells above a bar's bottom (`h`), each with a cell of air on both sides,
@@ -851,6 +921,18 @@ pub const DOCK_REACH: f32 = {
     (if menu > previews { menu } else { previews }) + SHADOW_ROOM + BLUR_REACH + MENU_SEP
 };
 
+/// The rows of the screen (top, bottom) the dock's wallpaper strip must hold for a dock at `y`,
+/// `h` tall: a little past it, cut to the screen.
+pub fn dock_need(y: i32, h: i32, screen_top: i32, screen_bottom: i32, scale: f32) -> (i32, i32) {
+    let margin = (36.0 * scale) as i32;
+    ((y - margin).max(screen_top), (y + h + margin).min(screen_bottom))
+}
+
+/// Whether a strip from `top` to `bottom` holds `need` (`dock_need`).
+pub fn spans(need: (i32, i32), top: i32, bottom: i32) -> bool {
+    top <= need.0 && need.1 <= bottom
+}
+
 /// The screen a pop-up's glass in `win` needs behind it.
 pub fn popup_need(win: Rect, screen: Rect, scale: f32) -> Rect {
     let m = (BLUR_REACH * scale).round();
@@ -934,6 +1016,77 @@ impl Frame {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_click_gives_the_hours_other_form() {
+        use sprites::Phase::*;
+        for phase in [Morning, Day, Dusk, Night] {
+            for (name, forms) in [("cat", ["cat", "catsleep"]), ("lantern", ["lantern_on", "lantern_off"])] {
+                let (was, now) = (shelf_form(name, phase, false), shelf_form(name, phase, true));
+                assert!(was != now && forms.contains(&was) && forms.contains(&now), "{name} {phase:?}");
+            }
+            for (name, _) in sprites::SHELF {
+                assert_eq!(shelf_form(name, phase, true) != shelf_form(name, phase, false), CLICKABLE.contains(&name), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_plate_has_stepped_corners_and_no_overlap() {
+        for c in [1.0, 2.0, 3.0] {
+            let r = Rect::new(0.0, 0.0, 10.0 * c, 8.0 * c);
+            let parts = plate(r, c);
+            let hits = |x: f32, y: f32| parts.iter().filter(|p| x >= p.x && x < p.right() && y >= p.y && y < p.bottom()).count();
+            for i in 0..10 {
+                for j in 0..8 {
+                    let corner = (i == 0 || i == 9) && (j == 0 || j == 7);
+                    assert_eq!(hits((i as f32 + 0.5) * c, (j as f32 + 0.5) * c), usize::from(!corner), "{c}: {i},{j}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_plate_sits_on_the_frames_cells() {
+        // As `frame::pixels`: 203 pixels in cells of 2 are 101 columns, column 50 three wide.
+        let g = Grid { w: 203, h: 61, k: 2, top: 7.0 };
+        assert_eq!([g.x(0.4), g.x(100.0), g.x(102.4), g.x(105.0), g.x(203.0)], [0.0, 100.0, 103.0, 105.0, 203.0]);
+        assert_eq!([g.y(7.0), g.y(13.2), g.y(68.0)], [7.0, 13.0, 68.0]);
+        let r = g.snap(Rect::new(9.3, 13.0, 40.0, 48.0));
+        assert_eq!((r.x, r.y, r.right(), r.bottom()), (10.0, 13.0, 50.0, 62.0));
+    }
+
+    #[test]
+    fn ink_is_readable_on_the_plates() {
+        use liquid_look::mode::GlassMode;
+        use liquid_look::style::{Fill, Style};
+        let lum = |c: [f32; 3]| {
+            let l = c.map(|v| if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) });
+            0.2126 * l[0] + 0.7152 * l[1] + 0.0722 * l[2] + 0.05
+        };
+        let rgb = |c: liquid_look::theme::Color| [c.r, c.g, c.b].map(|v| f32::from(v) / 255.0);
+        use liquid_look::sprites::Phase;
+        for phase in [Phase::Morning, Phase::Day, Phase::Dusk, Phase::Night] {
+            for dark in [false, true] {
+                let s = Style::new(Theme::default(), dark, GlassMode::Solid, 30, None).framed(phase);
+                let p = s.palette();
+                let amber = liquid_look::theme::Paint { color: p.paused, opacity: PLATE_AMBER };
+                let col = frame::colours(phase);
+                for parchment in [col.parchment, col.shade] {
+                    let [_, r, g, b] = parchment.to_be_bytes();
+                    let back = rgb(liquid_look::theme::Color { r, g, b });
+                    for face in [p.active, p.hover, amber] {
+                        let c = rgb(face.color);
+                        let under = lum(std::array::from_fn(|n| c[n] * face.opacity + back[n] * (1.0 - face.opacity)));
+                        for ink in [s.text(Fill::Active), p.text_secondary] {
+                            let ink = lum(rgb(ink));
+                            assert!(under.max(ink) / under.min(ink) >= 4.5, "{phase:?}, dark {dark}, {parchment:06x}, {face:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     use super::*;
     use liquid_look::sprites;
     use crate::taskgroup;
@@ -1643,6 +1796,16 @@ mod tests {
         let (x, y) = edge.popup_at(bar, (screen.x + px(cx)) as i32, (w as i32, h as i32), px(10.0) as i32, px(8.0) as i32, screen);
         let panel = Rect::new(x as f32, y as f32, w, h);
         (panel, popup_window(panel, px(20.0), screen, Some((edge, bar))), bar)
+    }
+
+    #[test]
+    fn a_dock_strip_serves_until_the_dock_leaves_it() {
+        let need = dock_need(1000, 60, 0, 1080, 1.0);
+        assert_eq!(need, (964, 1080));
+        assert!(spans(need, 700, 1080));
+        // The dock moved above the strip, or grew past it.
+        assert!(!spans(dock_need(600, 60, 0, 1080, 1.0), 700, 1080));
+        assert!(!spans(dock_need(720, 400, 0, 1080, 1.0), 700, 1080));
     }
 
     #[test]

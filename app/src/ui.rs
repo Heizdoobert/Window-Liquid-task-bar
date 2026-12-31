@@ -27,6 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 use windows::Win32::Foundation::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -75,6 +76,8 @@ pub struct App {
     pub buttons: Vec<Button>,
     pub icons: Icons,
     pub icon_files: HashMap<String, IconState>,
+    /// Icon files that are there but could not be loaded.
+    pub bad_icons: HashSet<PathBuf>,
     pub status: Status,
     pub tray: Vec<tray::Icon>,
     /// The spot under the pointer, and on which dock.
@@ -85,6 +88,9 @@ pub struct App {
     pub drag: Option<(usize, ButtonId)>,
     /// A shelf item pressed or dragged, with the decor page open.
     pub shelf_drag: Option<shelfdrag::ShelfDrag>,
+    /// The shelf's items a click changed, each with the phase and time of the click: until the
+    /// next time of day (`logic::flip_over`). Not saved.
+    pub shelf_flipped: Vec<(&'static str, liquid_look::sprites::Phase, SystemTime)>,
     /// A shelf drag was cancelled with the button down: the next release does nothing.
     pub shelf_swallow: bool,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
@@ -110,6 +116,9 @@ pub struct App {
     /// The window that had the keyboard before the dock took it (Win+T, Win+B); 0: none.
     pub keys_from: isize,
     pub mixer_at: std::time::Instant,
+    /// The wheel's small steps not yet a notch, and the dock it last turned on.
+    pub notches: logic::Notches<WheelOn>,
+    pub wheeled: usize,
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
     pub sofa_windows: Vec<isize>,
@@ -236,16 +245,29 @@ impl App {
         if self.popup.slide == Some(slider::VOLUME) {
             s.volume = self.status.volume;
         }
-        if s != self.status {
+        // The hour decides again.
+        let (flips, now) = (self.shelf_flipped.len(), SystemTime::now());
+        self.shelf_flipped.retain(|&(_, was, then)| !logic::flip_over(was, s.moment.phase, then, now));
+        if s != self.status || self.shelf_flipped.len() != flips {
             if s.moment != self.status.moment {
                 crate::log(&format!("decor {:?} {:?}", s.moment.phase, s.moment.season));
                 // Or every phase of every season stays in graphics memory.
                 self.gfx.drop_raws("shelf:");
+                if s.moment.phase != self.status.moment.phase {
+                    self.gfx.drop_raws("frame:");
+                }
             }
             // The open panel shows the volume, which another program may have changed.
             self.popup.dirty = true;
+            let tip = self.status.tip();
             // The battery's and the input language's buttons come and go with it.
             self.keep_focus(|app| app.status = s);
+            // A status tooltip that is up says the new values.
+            if matches!(&self.popup.kind, Some(PopupKind::Label(t)) if *t == tip)
+                && let Some((bar, spot @ (Spot::Net | Spot::Volume | Spot::Battery))) = self.hover
+            {
+                self.hover_popup(bar, spot);
+            }
             self.dirty_bars();
             self.check_room();
             self.fit_overflow();
@@ -288,6 +310,7 @@ impl App {
             "phase": format!("{:?}", moment.phase).to_lowercase(),
             "season": format!("{:?}", moment.season).to_lowercase(),
             "garden": self.bars.first().is_some_and(|b| b.garden.shown),
+            "gardenAlpha": self.bars.first().map_or(0, |b| if b.garden.shown { b.garden.alpha } else { 0 }),
         });
         let rows: Vec<Value> = self.launcher.rows.iter().take(12).map(|r| json!({ "name": r.name, "kind": r.kind.label() })).collect();
         let mut popup = match &self.popup.kind {
@@ -315,6 +338,8 @@ impl App {
                 "wifi": self.controls.wifi,
                 "wired": self.controls.wired.iter().map(|w| json!({ "name": w.name, "enabled": w.enabled, "connected": w.connected })).collect::<Vec<_>>(),
                 "wlans": self.controls.wlans.iter().map(|w| json!({ "ssid": w.ssid, "connected": w.connected, "saved": w.saved, "secure": w.secure })).collect::<Vec<_>>(),
+                "join": self.controls.join.as_ref().map(|j| json!({ "ssid": j.ssid, "failed": j.failed })),
+                "refused": self.controls.refused,
             } }),
             Some(PopupKind::Sound) => json!({ "sound": {
                 "volume": self.status.volume.map(|v| v.0), "muted": self.status.volume.map(|v| v.1),
@@ -339,6 +364,7 @@ impl App {
         json!({
             "shelf": shelf,
             "shelfDrag": self.shelf_drag_state(),
+            "shelfFlipped": self.shelf_flipped.iter().map(|f| f.0).collect::<Vec<_>>(),
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),

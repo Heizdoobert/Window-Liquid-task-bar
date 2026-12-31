@@ -180,7 +180,12 @@ impl App {
     pub fn element_asked(&mut self, bar: Option<usize>, id: i32, what: isize) {
         match bar {
             Some(i) => {
-                let Some(t) = view::target_by_id(self, i, id) else { return };
+                let Some(t) = view::target_by_id(self, i, id) else {
+                    if what == uia::INVOKE && let Some(name) = view::shelf_by_id(self, i, id) {
+                        self.shelf_flip(name);
+                    }
+                    return;
+                };
                 match what {
                     uia::INVOKE => self.click(i, view::spot_of(t), Press::Left, false, false, false),
                     // The keyboard is only ever on the first dock.

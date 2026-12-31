@@ -1,7 +1,7 @@
 # Glassbar: what it promises
 
-Glassbar replaces the Windows 11 taskbar with a floating glass dock, centred at the bottom of
-each screen. It does what the taskbar does, faster, and nothing else.
+Glassbar replaces the Windows 11 taskbar with a floating dock in a wooden frame, centred at the
+bottom of each screen. It does what the taskbar does, faster, and nothing else.
 
 ## Promises
 
@@ -9,12 +9,14 @@ each screen. It does what the taskbar does, faster, and nothing else.
   previews on hover with a close button; jump-list recent files, Pin/Unpin, Run as
   administrator, Open file location and Close in the right-click menu; Win+1…9; middle click or
   Shift+click for a new window; drag to reorder; flashing buttons; the notification area with
-  hidden icons behind an arrow (the ones Windows hides, programs run as administrator included); network (opens the network page), volume (opens sound; wheel to change), battery, a quick settings button (the control center), clock and date; one click moves between their pages;
-  Show desktop (Win+D); Task Manager. A Start button (the launcher, as the Windows key;
+  hidden icons behind an arrow (the ones Windows hides, programs run as administrator included); network (opens the network page), volume (opens sound; wheel to change, and the wheel also moves a panel's slider), battery, a quick settings button (the control center), clock and date; one click moves between their pages;
+  Show desktop (Win+D); Task Manager; the rescue key is printed beside Quit Glassbar. A Start button (the launcher;
   right click: Win+X). No Task View button: Win+Tab does that.
-- **The Windows key opens search at once.** Press Win and type: apps, Settings pages, system
-  tools, sums, a command to run, or carry the search on in Windows' file search or the web.
-  Win+S opens it too. Win with another key (Win+E, Win+R, Win+Shift+S, Win+V…) works as before.
+- **Search at once.** The launcher finds apps, Settings pages, system tools, sums and a command
+  to run, or carries the search on in Windows' file search or the web. The Windows key, Win+S and
+  Ctrl+Esc stay Windows' own Start and search; with `own_launcher = true` in `config.toml` they
+  open the launcher, so press Win and type. Win with another key (Win+E, Win+R, Win+Shift+S,
+  Win+V…) works as before.
 - **Its own control center and calendar.** Windows' Quick Settings and calendar flyouts look
   broken with the taskbar hidden, so Glassbar has its own: Wi-Fi and wired networks (switch
   between them and join a saved or open Wi-Fi network without Settings), Bluetooth,
@@ -23,21 +25,21 @@ each screen. It does what the taskbar does, faster, and nothing else.
   Win+A opens the control center and Win+N the calendar; the same key closes it. They are on unless
   `glass_panels = false` in `config.toml`, which gives the keys and Windows' own panels back. The
   panels have no arrow-key navigation, which Windows' flyouts have.
-- **Out of the way.** Hidden by default, like the taskbar's auto-hide: the pointer at the
-  bottom under the dock, or the Windows key, brings it up. Always show the dock keeps it up and its space free:
-  maximized windows end above it. A
+- **Out of the way.** By default the dock stays up and its space free: maximized windows end
+  above it. With Always show the dock off it hides, like the taskbar's auto-hide: the pointer at
+  the bottom under the dock brings it up. A
   full-screen game or video puts it away; Windows' own invisible overlays do not. With Show
   over full-screen windows on, only games (and presentations) put it away: over a full-screen
   video or app it acts as anywhere else.
-- **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
-  a rim of light, a colour fringe, smooth corners). The launcher, panels and menus
-  are the same glass. Without the live picture the dock and panels use the wallpaper and the
-  launcher the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
-  a full-screen window.
+- **Liquid glass.** With `wood_frame = false` and `[glass] mode = "live"`, the dock's glass shows
+  what is directly behind it (blur, bent edges, a rim of light, a colour fringe, smooth corners).
+  The launcher, panels and menus are the same glass. Without the live picture, as by default, the
+  dock and panels use the wallpaper and the launcher the system blur. The launcher, a panel or a
+  menu always bring the dock up with them, even over a full-screen window.
 - **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
 - **Part of Windows from the first second.** With Start with Windows on, a Run key entry starts
-  Glassbar at sign-in. If Windows' Start menu opens all the same (a program run as
-  administrator is in front), the launcher takes its place.
+  Glassbar at sign-in. With `own_launcher = true`, if Windows' Start menu opens
+  all the same (a program run as administrator is in front), the launcher takes its place.
 - **Small and quiet.** One native executable, no web engine, no background services, no
   telemetry. Hidden: no CPU and a few MB of memory in use; the screen is looked at only while
   the dock is up.

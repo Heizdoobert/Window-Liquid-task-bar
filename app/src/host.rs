@@ -69,9 +69,9 @@ static START: OnceLock<std::time::Instant> = OnceLock::new();
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 /// For the end of the session: writes the settings, whatever the app is doing.
 static SAVER: OnceLock<std::sync::Arc<store::Saver>> = OnceLock::new();
-/// The panel wallpaper asked of the `wallpaper` thread. Locked only to hand things over, never
-/// while reading, and nothing waits for the thread: quitting leaves it behind.
-static READS: Mutex<Reads<Read, liquid::Backdrop>> = Mutex::new(Reads::new());
+/// The dock and panel wallpaper asked of the `wallpaper` thread. Locked only to hand things over,
+/// never while reading, and nothing waits for the thread: quitting leaves it behind.
+static READS: Mutex<Reads<Read, liquid::Backdrop, (ScreenKey, Strip)>> = Mutex::new(Reads::new());
 /// The `frames` thread of the docks' slide.
 static FRAMES: SlideRun = SlideRun::new();
 
@@ -244,11 +244,26 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     }
 }
 
+/// Reads the windows again 30 ms after the last event, so what it reports has settled, but no
+/// later than `logic::refresh_since` allows.
+fn refresh_soon(main: HWND) {
+    let Some(since) = crate::logic::refresh_since(REFRESH_SINCE.get(), now()) else { return };
+    // SAFETY: a timer on our own window.
+    if unsafe { SetTimer(Some(main), T_REFRESH, 30, None) } != 0 {
+        REFRESH_SINCE.set(Some(since));
+    }
+}
+
 fn kill_timer(hwnd: HWND, id: usize) {
     // SAFETY: a timer on our own window.
     unsafe {
         let _ = KillTimer(Some(hwnd), id);
     }
+}
+
+/// Forgets a resting pointer's tooltip that has not come up yet.
+pub fn stop_hover_timer(main: HWND) {
+    kill_timer(main, T_HOVER);
 }
 
 /// Auto-hide: checks soon whether the docks can go away (a panel or menu closed).
@@ -503,6 +518,11 @@ fn recover(app: &mut App) {
         return set_timer(app.main, T_REDRAW, 1000);
     }
     log(&format!("graphics made again{}", if app.gfx.software() { " (software)" } else { "" }));
+    // A lost device fails every picture: none of that says an icon file is bad. (`rebuild`
+    // dropped the pictures that failed.)
+    app.bad_icons.clear();
+    app.icon_files.retain(|_, s| *s != ui::IconState::Failed);
+    post(app.main.0 as isize, WM_REFRESH, 0);
     app.badges.sync(&mut app.gfx);
     app.tray_changed();
     restyle(app);
@@ -567,8 +587,10 @@ fn restyle(app: &mut App) {
         b.behind = None;
         b.behind_tried = -1e9;
         b.behind_failures = 0;
-        b.backdrop = None;
+        b.backdrop_old = true;
         b.popup_backdrop = None;
+        // The picture is composed again at once, from the old strip, with the new tint: the new
+        // look's ink goes on it.
         b.glass_at = (0, 0, 0, 0);
         b.maps_for = None;
     }
@@ -659,7 +681,7 @@ fn draw_all(app: &mut App) {
         if view::metrics(app).frame {
             drop_bar_glass(app, i);
         } else {
-            app.gfx.drop_raw(&format!("frame:{i}"));
+            app.gfx.drop_raws(&format!("frame:{i}:"));
             make_liquid(app, i);
         }
         if app.bars[i].surface.is_none() {
@@ -970,6 +992,8 @@ fn make_liquid(app: &mut App, i: usize) {
     if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
         let shape = view::dock_shape(app, i);
         let b = &mut app.bars[i];
+        // The strip is not kept beside the live picture.
+        b.backdrop = None;
         if b.maps_for != Some(shape) || !app.gfx.has_raw(&format!("light:{i}")) {
             b.maps_for = Some(shape);
             let s = b.screen.scale;
@@ -984,7 +1008,7 @@ fn make_liquid(app: &mut App, i: usize) {
 }
 
 /// Makes dock `i`'s glass picture from the wallpaper again when the dock moved or changed size
-/// (or the wallpaper changed: its backdrop was dropped).
+/// (or a strip arrived). The tint alone while there is no strip that holds the dock.
 fn make_wallpaper_glass(app: &mut App, i: usize) {
     let shape = view::dock_shape(app, i);
     let inset = view::edge(app).inset(app.bars[i].room as f32) as i32;
@@ -995,46 +1019,78 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     if b.glass_at == at && app.gfx.has_raw(&key) {
         return;
     }
-    let Some(bd) = &b.backdrop else { return };
     let s = b.screen.scale;
     // The whole window: the shadow falls into the room beside the dock.
     let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
+    let unread = liquid::Backdrop::unread(b.x, b.y - inset, w as usize, h as usize);
+    let need = dock_need(b);
+    let bd = b.backdrop.as_ref().filter(|d| layout::spans(need, d.y, d.y + d.h as i32)).unwrap_or(&unread);
     let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
 }
 
-/// Reads the wallpaper band along dock `i`, which its glass and the pop-ups by it are made of,
-/// when there is none or the dock moved out of it.
+fn dock_need(b: &Bar) -> (i32, i32) {
+    layout::dock_need(b.y, b.h, b.screen.area.top, b.screen.area.bottom, b.screen.scale)
+}
+
+/// Has the `wallpaper` thread read the band along dock `i`, which its glass and the pop-ups by it
+/// are made of, when there is none, it is of an older wallpaper or look, or the dock moved out of
+/// it. What is there stays until the answer (`wallpaper_arrived`).
 fn read_band(app: &mut App, i: usize) {
+    use liquid_look::mode::GlassMode;
     let edge = view::edge(app);
-    let b = &mut app.bars[i];
     // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
     // (Clamped to the screen, which is as far as a band can reach.)
-    let margin = (36.0 * b.screen.scale) as i32;
-    let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
-    if b.backdrop.as_ref().is_some_and(|bd| a < bd.y || z > bd.y + bd.h as i32) {
-        b.backdrop = None;
+    let need = dock_need(&app.bars[i]);
+    let b = &app.bars[i];
+    if !b.backdrop_old && b.backdrop.as_ref().is_some_and(|d| layout::spans(need, d.y, d.y + d.h as i32)) {
+        return;
     }
-    if b.backdrop.is_none() {
-        // The band a little past the dock (the edges bend what lies just beyond them), and on its
-        // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
-        // nothing more.
-        let t = now();
-        let s = b.screen.scale;
-        let inner = (layout::DOCK_REACH * s).ceil() as i32;
-        let outer = (40.0 * s) as i32;
-        let (above, below) = match edge {
-            layout::Edge::Bottom => (inner, outer),
-            layout::Edge::Top => (outer, inner),
-        };
-        let a = b.screen.area;
-        b.backdrop = Some(liquid::backdrop(&b.screen, RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below }, &liquid::style()));
-        if perf::on() {
-            log(&format!("wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+    let mode = liquid::style().mode;
+    // Live glass not opened yet, but coming: the tint, and nothing read. Once it is open with no
+    // picture (a rotated screen, a still desktop) the wallpaper serves until one comes.
+    if mode == GlassMode::Live && b.behind.is_none() && layout::waits_for_glass(false, b.behind_failures, b.shown > 0.0 || app.bar_wanted(i)) {
+        return;
+    }
+    // The band a little past the dock (the edges bend what lies just beyond them), and on its
+    // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
+    // nothing more.
+    let s = b.screen.scale;
+    let inner = (layout::DOCK_REACH * s).ceil() as i32;
+    let outer = (40.0 * s) as i32;
+    let (above, below) = match edge {
+        layout::Edge::Bottom => (inner, outer),
+        layout::Edge::Top => (outer, inner),
+    };
+    let a = b.screen.area;
+    let band = RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below };
+    let screen = b.screen;
+    // Solid glass shows none of it: nothing is read, so there is nothing to wait for.
+    let now = if mode == GlassMode::Solid {
+        liquid::backdrop(&screen, band, &liquid::style())
+    } else {
+        let asked = reads().asked((screen_key(&screen), Strip::Dock)).is_some_and(|r| layout::spans(need, r.band.top, r.band.bottom));
+        if asked || ask_wallpaper(screen, Strip::Dock, view::area(&band)) {
+            return;
         }
-        b.glass_at = (0, 0, 0, 0);
-    }
+        unread_band(&screen, need)
+    };
+    take_band(&mut app.bars[i], now);
+}
+
+/// The strip's place with no picture in it: the tint alone, and nothing is asked again until the
+/// wallpaper, the look or the dock's place changes.
+fn unread_band(screen: &glass::Screen, need: (i32, i32)) -> liquid::Backdrop {
+    let a = screen.area;
+    liquid::Backdrop::unread(a.left, need.0, (a.right - a.left).max(1) as usize, (need.1 - need.0).max(1) as usize)
+}
+
+/// Gives a dock its new strip; its picture is made from it at the next draw.
+fn take_band(b: &mut Bar, band: liquid::Backdrop) {
+    b.backdrop = Some(band);
+    b.backdrop_old = false;
+    b.glass_at = (0, 0, 0, 0);
 }
 
 /// The pop-up's glass picture for when there is no live one: from the wallpaper, or opaque (tint
@@ -1077,11 +1133,13 @@ fn popup_wallpaper(b: &Bar, win: Rect, s: f32) -> Option<&liquid::Backdrop> {
     let need = layout::popup_need(win, screen, s);
     let rect = |d: &liquid::Backdrop| Rect::new(d.x as f32, d.y as f32, d.w as f32, d.h as f32);
     let held = [&b.backdrop, &b.popup_backdrop].into_iter().flatten().find(|d| layout::holds(rect(d), need));
-    if held.is_none() {
+    // A dock strip on its way that will hold it: its arrival draws the pop-up again.
+    let coming = || reads().asked((screen_key(&b.screen), Strip::Dock)).is_some_and(|r| layout::holds(view::area(&r.band), need));
+    if held.is_none() && !coming() {
         // What is already on its way counts as old: it is not asked for twice.
-        let old = reads().asked(screen_key(&b.screen)).map(|r| view::area(&r.band)).or_else(|| b.popup_backdrop.as_ref().map(rect));
+        let old = reads().asked((screen_key(&b.screen), Strip::Panel)).map(|r| view::area(&r.band)).or_else(|| b.popup_backdrop.as_ref().map(rect));
         if let Some(r) = layout::popup_region(old, need, layout::popup_read(win, screen, s), s) {
-            ask_wallpaper(b.screen, r);
+            ask_wallpaper(b.screen, Strip::Panel, r);
         }
     }
     held
@@ -1097,7 +1155,7 @@ struct Read {
     style: Style,
 }
 
-fn reads() -> MutexGuard<'static, Reads<Read, liquid::Backdrop>> {
+fn reads() -> MutexGuard<'static, Reads<Read, liquid::Backdrop, (ScreenKey, Strip)>> {
     READS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -1106,12 +1164,13 @@ fn screen_key(s: &glass::Screen) -> ScreenKey {
     (s.handle, [a.left, a.top, a.right, a.bottom], s.scale.to_bits())
 }
 
-/// Has `r` of `screen` read for the look in force, starting the thread if none runs.
-fn ask_wallpaper(screen: glass::Screen, r: Rect) {
+/// Has `r` of `screen` read for the look in force, starting the thread if none runs. False when
+/// there is no thread to read it.
+fn ask_wallpaper(screen: glass::Screen, strip: Strip, r: Rect) -> bool {
     let band = RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 };
     let job = Read { screen, band, style: (*liquid::style()).clone() };
-    if !reads().ask(screen_key(&screen), job) {
-        return;
+    if !reads().ask((screen_key(&screen), strip), job) {
+        return true;
     }
     let main = MAIN.load(Ordering::SeqCst);
     if let Err(e) = std::thread::Builder::new().name("wallpaper".into()).spawn(move || read_wallpapers(main)) {
@@ -1119,7 +1178,9 @@ fn ask_wallpaper(screen: glass::Screen, r: Rect) {
         let mut reads = reads();
         reads.clear();
         reads.idle();
+        return false;
     }
+    true
 }
 
 /// The `wallpaper` thread: reads what is asked, and ends when nothing is left.
@@ -1134,7 +1195,8 @@ fn read_wallpapers(main: isize) {
         // (Release builds abort on a panic; the guard then sees to the taskbar.)
         let read = com.is_ok().then(|| std::panic::catch_unwind(|| liquid::backdrop(&job.screen, job.band, &job.style)).ok()).flatten();
         if perf::on() {
-            log(&format!("panel wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+            let which = if key.1 == Strip::Dock { "dock" } else { "panel" };
+            log(&format!("{which} wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
         }
         if !reads().answer(key, n, read) {
             continue;
@@ -1151,18 +1213,33 @@ fn read_wallpapers(main: isize) {
 }
 
 /// `WM_WALLPAPER`: gives each answer to the dock of its screen, if it is still there, and draws
-/// the pop-up's glass again. A failed read leaves the tint; it is asked again when next needed.
+/// the glass again. A failed read leaves the tint: a panel's is asked again when next needed, the
+/// dock's only after the wallpaper, look or its place changed. A strip the dock has since left is
+/// dropped, and the next draw asks anew.
 fn wallpaper_arrived(app: &mut App) {
     let answers = reads().collect();
-    for (key, read) in answers {
+    for ((key, strip), read) in answers {
         let Some(b) = app.bars.iter_mut().find(|b| screen_key(&b.screen) == key) else { continue };
-        let Some(read) = read else {
+        if strip == Strip::Dock {
+            let need = dock_need(b);
+            b.dirty = true;
+            let read = read.unwrap_or_else(|| {
+                log("dock wallpaper not read");
+                unread_band(&b.screen, need)
+            });
+            // (The pop-up is drawn again all the same: it may have waited for this strip.)
+            // A dock just made has no height until its first draw, where `read_band` checks it.
+            if b.h == 0 || layout::spans(need, read.y, read.y + read.h as i32) {
+                take_band(b, read);
+            }
+        } else if let Some(read) = read {
+            b.popup_backdrop = Some(read);
+        } else {
             log("panel wallpaper not read");
             // Not drawn now, which would only ask again at once: the next draw does.
             app.popup.glass_for = None;
             continue;
-        };
-        b.popup_backdrop = Some(read);
+        }
         app.gfx.drop_raw(view::POPUP_GLASS);
         app.popup.dirty = true;
     }
@@ -1200,13 +1277,13 @@ fn read_ahead(app: &mut App) {
     let wallpaper = liquid::style().mode == liquid_look::mode::GlassMode::Wallpaper;
     for i in 0..app.bars.len() {
         let screen = app.bars[i].screen;
-        let asked = reads().asked(screen_key(&screen)).is_some();
+        let asked = reads().asked((screen_key(&screen), Strip::Panel)).is_some();
         if !reads_ahead(wallpaper, app.bars[i].popup_backdrop.is_some(), asked) {
             continue;
         }
         let r = layout::panels_region(&panel_windows(app, i), view::area(&screen.area), screen.scale);
         if r.w > 0.0 && r.h > 0.0 {
-            ask_wallpaper(screen, r);
+            ask_wallpaper(screen, Strip::Panel, r);
         }
     }
 }
@@ -1293,7 +1370,7 @@ fn remake_bars(app: &mut App) {
     stop_slide(app.main);
     for b in app.bars.drain(..) {
         if same_edge {
-            kept.push((screen_key(&b.screen), (b.backdrop, b.popup_backdrop)));
+            kept.push((screen_key(&b.screen), (b.backdrop, b.backdrop_old, b.popup_backdrop)));
         }
         if b.appbar {
             appbar(b.hwnd, None);
@@ -1333,8 +1410,8 @@ fn remake_bars(app: &mut App) {
         };
         let garden = crate::garden::create(c.garden, hwnd);
         let appbar_on = !app.qa && !auto;
-        let (backdrop, popup_backdrop) = handed_on(&mut kept, screen_key(&screen)).unwrap_or_default();
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, garden, dirty: true, backdrop, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
+        let (backdrop, backdrop_old, popup_backdrop) = handed_on(&mut kept, screen_key(&screen)).unwrap_or_default();
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, garden, dirty: true, backdrop, backdrop_old, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1);
         }
@@ -1643,7 +1720,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 app.dirty_bars();
             }
             // Created, destroyed, activated, title changed, ...: read the windows again soon.
-            _ => set_timer(app.main, T_REFRESH, 30),
+            _ => refresh_soon(app.main),
         }
         return Some(LRESULT(0));
     }
@@ -1685,6 +1762,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             match w.0 {
                 T_REFRESH => {
                     kill_timer(app.main, T_REFRESH);
+                    REFRESH_SINCE.set(None);
                     app.windows_changed();
                 }
                 T_STATUS => clock_tick(app),
@@ -1814,7 +1892,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_REFRESH => {
-            set_timer(app.main, T_REFRESH, 30);
+            // 1: another window is in front (`win_event`).
+            if w.0 == 1 {
+                app.mark_front();
+            }
+            refresh_soon(app.main);
             Some(LRESULT(0))
         }
         WM_DRAW => {
@@ -1903,7 +1985,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             // A new wallpaper (SPI_SETDESKWALLPAPER): the docks' glass is made from it.
             if w.0 == 0x14 {
                 for b in &mut app.bars {
-                    b.backdrop = None;
+                    b.backdrop_old = true;
                     b.popup_backdrop = None;
                 }
                 reads().clear();
@@ -2011,6 +2093,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             }
             Some(LRESULT(0))
         }
+        WM_APP_VOLUME => {
+            app.app_volume_stepped();
+            Some(LRESULT(0))
+        }
         WM_MIXER => {
             app.take_mixer();
             Some(LRESULT(0))
@@ -2070,10 +2156,15 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                         app.shelf_press_tile(l.0 as usize, at);
                     }
                 }
-                1 => {
+                // 5 presses and lets go: a click.
+                1 | 5 => {
                     let lay = view::bar_layout(app, 0);
                     if let Some((_, r)) = view::shelf_spots(app, 0, &lay).get(l.0 as usize) {
-                        app.shelf_press_dock(0, (r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32);
+                        let (x, y) = ((r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32);
+                        app.shelf_press_dock(0, x, y);
+                        if w.0 == 5 {
+                            app.shelf_release(app.dock_point(0, x, y));
+                        }
                     }
                 }
                 2 => app.shelf_move(app.dock_point(0, x, y)),
@@ -2086,13 +2177,12 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_QA_HOVER => {
             if let Some(spot) = Spot::from_code(w.0, &app.tray) {
-                app.hover = Some((0, spot));
+                app.set_hover(Some((0, spot)));
                 app.hover_popup(0, spot);
             } else {
-                app.hover = None;
+                app.set_hover(None);
                 app.hide_popup();
             }
-            app.dirty_bars();
             Some(LRESULT(0))
         }
         WM_QA_CMD => {
@@ -2119,6 +2209,15 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     app.slide((w.0 / 1000) as u8, (w.0 % 1000) as f32 / 100.0);
                     return Some(LRESULT(0));
                 }
+                // The network page: the last look at a joining network, a refused wired switch.
+                15 => {
+                    crate::controls::qa_last_look(app.main.0 as isize);
+                    return Some(LRESULT(0));
+                }
+                16 => {
+                    crate::controls::qa_refuse(w.0, app.main.0 as isize);
+                    return Some(LRESULT(0));
+                }
                 5 => ui::PopupSpot::Month(w.0 as i32 - 1),
                 6 => ui::PopupSpot::Output(w.0),
                 8 => ui::PopupSpot::Power(w.0),
@@ -2135,8 +2234,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_QA_WHEEL => {
-            if let Some(spot) = Spot::from_code(w.0, &app.tray) {
-                app.wheel(spot, l.0 as i32);
+            // From 100000 up: the pop-up's slider w - 100000.
+            if let Some(n) = w.0.checked_sub(100_000) {
+                app.popup_wheel(Some(ui::PopupSpot::Slider(n as u8)), l.0 as i32);
+            } else if let Some(spot) = Spot::from_code(w.0, &app.tray) {
+                // The pointer is there, as it is for a real wheel.
+                app.hover = Some((0, spot));
+                app.wheel(0, spot, l.0 as i32);
+                app.dirty_bars();
             }
             Some(LRESULT(0))
         }
@@ -2163,6 +2268,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
 
 thread_local! {
     static EXPLORER: Cell<isize> = const { Cell::new(0) };
+    /// When the first event the running `T_REFRESH` timer waits for came; None: not running.
+    static REFRESH_SINCE: Cell<Option<f64>> = const { Cell::new(None) };
     /// A mouse button was down at the panel timer's last look (a press counts once).
     static PANEL_DOWN: Cell<bool> = const { Cell::new(true) };
 }
@@ -2213,9 +2320,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 return Some(LRESULT(0));
             }
             let now_on = spot.map(|sp| (i, sp));
-            if now_on != app.hover {
-                app.hover = now_on;
-                app.dirty_bars();
+            if app.set_hover(now_on) {
                 match spot {
                     // Moving along the dock with previews up: follow at once.
                     Some(sp @ Spot::Item(_)) if matches!(app.popup.kind, Some(PopupKind::Previews { .. } | PopupKind::Label(_))) => app.hover_popup(i, sp),
@@ -2242,9 +2347,8 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 return Some(LRESULT(0));
             }
             if app.press.is_none() {
-                app.hover = None;
+                app.set_hover(None);
                 kill_timer(app.main, T_HOVER);
-                app.dirty_bars();
             }
             Some(LRESULT(0))
         }
@@ -2326,7 +2430,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.bars[i].hwnd, &mut p);
             }
             if let Some(spot) = app.spot_at(i, p.x as f32, p.y as f32) {
-                app.wheel(spot, ((w.0 >> 16) & 0xffff) as i16 as i32);
+                app.wheel(i, spot, ((w.0 >> 16) & 0xffff) as i16 as i32);
             }
             Some(LRESULT(0))
         }
@@ -2488,6 +2592,8 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             }
             if msg == WM_LBUTTONDOWN && let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
                 app.popup.slide = Some(n);
+                // The knob shows that it is held, even when the value stays.
+                app.popup.dirty = true;
                 // SAFETY: captures the pointer for our own window while the slider is dragged.
                 unsafe { SetCapture(hwnd) };
                 slide_to(app, n);
@@ -2542,7 +2648,11 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             Some(LRESULT(0))
         }
         WM_MOUSEWHEEL => {
-            view::scroll_popup(app, ((w.0 >> 16) & 0xffff) as i16 as i32);
+            // The wheel's point is the screen's, not the window's.
+            let ((sx, sy), p) = (xy(l), &app.popup);
+            let (px, py) = ((sx - p.x) as f32, (sy - p.y) as f32);
+            let at = p.hits.iter().find(|(_, r)| px >= r.x && px < r.right() && py >= r.y && py < r.bottom()).map(|(s, _)| *s);
+            app.popup_wheel(at, ((w.0 >> 16) & 0xffff) as i16 as i32);
             Some(LRESULT(0))
         }
         WM_UIA => {
@@ -2703,7 +2813,7 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         }
         return;
     }
-    post(main, WM_REFRESH, 0);
+    post(main, WM_REFRESH, usize::from(event == EVENT_SYSTEM_FOREGROUND));
 }
 
 /// The screen (`HMONITOR`) of the window in front when last seen (`watch_moves`).
@@ -3162,12 +3272,14 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         buttons: Vec::new(),
         icons,
         icon_files: Default::default(),
+        bad_icons: Default::default(),
         status: if qa { status::Status::qa() } else { status::Status::read() },
         tray: Vec::new(),
         hover: None,
         press: None,
         drag: None,
         shelf_drag: None,
+        shelf_flipped: Vec::new(),
         shelf_swallow: false,
         loose: Vec::new(),
         menu: Vec::new(),
@@ -3185,6 +3297,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         pad: None,
         keys_from: 0,
         mixer_at: std::time::Instant::now(),
+        notches: Default::default(),
+        wheeled: 0,
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),
         page_spot: None,
