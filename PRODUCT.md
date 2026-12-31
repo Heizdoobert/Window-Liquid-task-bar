@@ -1,7 +1,7 @@
 # Glassbar: what it promises
 
-Glassbar replaces the Windows 11 taskbar with a floating glass dock, centred at the bottom of
-each screen. It does what the taskbar does, faster, and nothing else.
+Glassbar replaces the Windows 11 taskbar with a floating dock in a wooden frame, centred at the
+bottom of each screen. It does what the taskbar does, faster, and nothing else.
 
 ## Promises
 
@@ -31,11 +31,11 @@ each screen. It does what the taskbar does, faster, and nothing else.
   full-screen game or video puts it away; Windows' own invisible overlays do not. With Show
   over full-screen windows on, only games (and presentations) put it away: over a full-screen
   video or app it acts as anywhere else.
-- **Liquid glass.** The dock's glass shows what is directly behind it, live (blur, bent edges,
-  a rim of light, a colour fringe, smooth corners). The launcher, panels and menus
-  are the same glass. Without the live picture the dock and panels use the wallpaper and the
-  launcher the system blur. The launcher, a panel or a menu always bring the dock up with them, even over
-  a full-screen window.
+- **Liquid glass.** With `wood_frame = false` and `[glass] mode = "live"`, the dock's glass shows
+  what is directly behind it (blur, bent edges, a rim of light, a colour fringe, smooth corners).
+  The launcher, panels and menus are the same glass. Without the live picture, as by default, the
+  dock and panels use the wallpaper and the launcher the system blur. The launcher, a panel or a
+  menu always bring the dock up with them, even over a full-screen window.
 - **Sofa built in.** When Sofa is installed, its button opens the couch home screen.
 - **Part of Windows from the first second.** With Start with Windows on, a Run key entry starts
   Glassbar at sign-in. With `own_launcher = true`, if Windows' Start menu opens
