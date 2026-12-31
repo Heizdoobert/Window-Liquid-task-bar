@@ -1,0 +1,35 @@
+Third-party Rust crates in liquid-taskbar, with their licence texts
+===================================================================
+
+Generated with cargo-about from Cargo.lock (see THIRD-PARTY-NOTICES.md). Do not edit by hand.
+liquid-taskbar's own crates are covered by LICENSE. Crates listed here that only run while
+compiling (procedural macros and what they use) are not part of the program.
+
+Crates
+------
+
+{{#each crates}}
+{{#unless (eq package.name "liquid-look")}}
+{{{package.name}}} v{{{package.version}}} ({{{license}}}){{#if package.authors}} - {{#each package.authors}}{{#unless @first}}, {{/unless}}{{{this}}}{{/each}}{{/if}}
+{{/unless}}
+{{/each}}
+
+Licence texts
+-------------
+
+{{#each licenses}}
+{{#unless (eq used_by.[0].crate.name "liquid-look")}}
+================================================================================
+{{{name}}} ({{{id}}})
+Used by:
+{{#each used_by}}
+{{#unless (eq crate.name "liquid-look")}}
+  {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} {{{crate.repository}}}{{/if}}
+{{/unless}}
+{{/each}}
+================================================================================
+
+{{{text}}}
+
+{{/unless}}
+{{/each}}

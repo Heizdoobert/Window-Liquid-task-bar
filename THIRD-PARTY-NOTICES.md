@@ -10,7 +10,9 @@ liquid-taskbar contains or is built from the works below. The project's own lice
 | Figtree 2.002 | `app/assets/fonts/figtree.woff2` | SIL OFL 1.1 | upstream repository |
 | lumbak | approach and parts of the code in `taskband/src/taskband.rs` | MIT | upstream repository |
 | WebView2 loader 1.0.3800.47 | `WebView2Loader.dll`, shipped beside `liquid-mini.exe` | BSD-style, Microsoft | NuGet `Microsoft.Web.WebView2` |
-| Rust crates | linked into the built program | see the last section | crate metadata |
+| Rust crates | linked into the built programs | mostly MIT or Apache-2.0; see [Rust crates](#rust-crates) | the crates, or their repositories |
+| Rust standard library | linked into the built programs | MIT OR Apache-2.0 | Rust sources |
+| MinGW-w64 runtime, winpthreads, GCC runtime | linked into the Windows programs | ZPL 2.1 and others, MIT and BSD, GPL with the GCC Runtime Library Exception | their repositories |
 
 Not fully confirmed:
 
@@ -235,34 +237,42 @@ SOFTWARE.
 
 ## Rust crates
 
-These are not stored in this repository. Cargo downloads them and links them into the program.
-Licences as each crate declares them:
+The full licence texts and copyright notices of everything linked into the built programs are in:
 
-- MIT OR Apache-2.0: `windows` and its `windows-*` crates, `serde`, `serde_core`, `serde_json`,
-  `serde_spanned`, `toml`, `toml_datetime`, `toml_edit`, `toml_parser`, `toml_writer`, `equivalent`,
-  `hashbrown`, `indexmap`, `itoa`
-- MIT: `winnow`, `zmij`
-- Unlicense OR MIT: `memchr`
-- Zlib: `foldhash`
-- Used only while compiling: `proc-macro2`, `quote`, `serde_derive`, `syn` (MIT OR Apache-2.0),
-  `unicode-ident` ((MIT OR Apache-2.0) AND Unicode-3.0)
+- [licenses/crates-windows.txt](licenses/crates-windows.txt): `glassbar.exe` and `liquid-mini.exe`,
+  with the Rust standard library, the MinGW-w64 runtime, winpthreads and the GCC runtime
+- [licenses/crates-linux.txt](licenses/crates-linux.txt): `liquid-mini` for Linux, with the Rust
+  standard library
 
-Their full texts are not included here. Anyone who distributes a built `.exe` must add them first,
-for example with `cargo about` or `cargo bundle-licenses`, run on the final `Cargo.lock`.
+Whoever distributes a built program ships the matching file with it, together with this file and
+[LICENSE](LICENSE). WebKitGTK, GTK and GStreamer are not shipped; the Linux program uses the ones
+installed on the system.
 
-For `liquid-mini`, the crates it adds:
+Where a crate offers a choice of licences, one is taken (MIT where offered). Three are worth naming:
 
-- MIT OR Apache-2.0 (some also offer a third licence): `wry`, `tray-icon`, `muda`, `url` and the
-  crates they depend on that are not listed here or above
-- Apache-2.0: `tao`
-- Apache-2.0 AND MIT: `dpi`
-- MIT: `bytes`, `synstructure`, `webview2-com`, `webview2-com-macros`, `webview2-com-sys`
-- CC0-1.0 OR MIT-0 OR Apache-2.0: `dunce`
-- Unicode-3.0: the `icu_*` crates, `litemap`, `potential_utf`, `tinystr`, `writeable`, `yoke`,
-  `zerofrom`, `zerotrie`, `zerovec` and their derive crates
+- `option-ext` 0.2.0 (Linux program only) is under the **Mozilla Public License 2.0**. It is used
+  unmodified. Its source code is available from
+  https://crates.io/crates/option-ext/0.2.0 and https://github.com/soc/option-ext
+- `ksni` 0.3.9 (Linux program only) is public domain under the Unlicense.
+- `dunce` 1.0.5 (Windows program only) is used under CC0-1.0.
 
-As above, their full texts are not included here and must be added before a built program is
-distributed.
+### Regenerating
+
+After any change to `Cargo.lock`, `sh licenses/check.sh` says which crates are missing. It does not
+see a change in the Rust version or in the MinGW-w64 toolchain. To regenerate, install
+[cargo-about](https://github.com/EmbarkStudios/cargo-about) (0.9.3 was used:
+`cargo install --locked --features cli cargo-about`) and run from the repository root:
+
+```sh
+cargo about generate --locked --fail --workspace --target x86_64-pc-windows-gnu -o windows.new about.hbs
+cargo about generate --locked --fail -m mini/Cargo.toml -c about.toml --target x86_64-unknown-linux-gnu -o linux.new about.hbs
+```
+
+Each new file replaces only the part of the old one **above** the line `NOT FROM CARGO`. The part
+from that line down was added by hand (extra notice files of crates, the standard library of
+Rust 1.98.1, the Windows runtime): keep it, and update it when a crate version named there, the Rust
+version or the toolchain changes. A licence that `about.toml` does not accept stops the run; read
+what it asks before adding it.
 
 ## WebView2 loader
 
