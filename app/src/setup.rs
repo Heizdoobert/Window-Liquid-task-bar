@@ -92,16 +92,41 @@ pub fn next(fresh: bool, quiet: bool) -> Next {
     }
 }
 
+/// What uninstall says at the end. `dir`, the program folder, should be gone by now; when it is
+/// not, the message says where it is and what is left in it.
+pub fn removed(dir: &Path) -> String {
+    const KEPT: &str = "Windows' taskbar is back. Your settings and the mini player's sign-in were kept.";
+    if !dir.is_dir() {
+        return format!("Glassbar was removed. {KEPT}");
+    }
+    let mut left: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    left.sort();
+    let what = if left.is_empty() { "nothing".into() } else { left.join(", ") };
+    format!("Glassbar was removed, but its program folder is still there:\n{}\nLeft in it: {what}. Delete the folder after closing the programs that use it, or after signing out.\n\n{KEPT}", dir.display())
+}
+
+/// How the started dock was when the watch ended.
+#[derive(Debug, PartialEq)]
+pub enum Watched {
+    /// Still running: it has proved itself.
+    Running,
+    /// Ended without an error: the person quit it, or used the rescue key.
+    Quit,
+    /// Ended with an error.
+    Failed,
+}
+
 /// Watches the started dock for `tries` times `wait`. `ended` says whether it has ended, and if so
-/// whether without an error. False only when it ended with one.
-pub fn stays_up(tries: u32, wait: Duration, mut ended: impl FnMut() -> Option<bool>) -> bool {
+/// whether without an error.
+pub fn watch(tries: u32, wait: Duration, mut ended: impl FnMut() -> Option<bool>) -> Watched {
+    let how = |ok| if ok { Watched::Quit } else { Watched::Failed };
     for _ in 0..tries {
         if let Some(ok) = ended() {
-            return ok;
+            return how(ok);
         }
         std::thread::sleep(wait);
     }
-    true
+    ended().map_or(Watched::Running, how)
 }
 
 #[cfg(test)]
@@ -193,14 +218,40 @@ mod tests {
     }
 
     #[test]
-    fn watching_the_started_dock() {
-        assert!(stays_up(3, NOW, || None), "still running");
-        assert!(stays_up(3, NOW, || Some(true)), "quit without an error");
+    fn a_dock_still_running_after_the_watch() {
+        assert_eq!(watch(3, NOW, || None), Watched::Running);
+    }
+
+    #[test]
+    fn a_dock_that_quit_during_the_watch() {
+        assert_eq!(watch(3, NOW, || Some(true)), Watched::Quit);
+        // At the very end of the watch, too.
+        let mut polls = 0;
+        let ends_last = || {
+            polls += 1;
+            (polls == 4).then_some(true)
+        };
+        assert_eq!(watch(3, NOW, ends_last), Watched::Quit);
+    }
+
+    #[test]
+    fn a_dock_that_ended_with_an_error() {
         let mut polls = 0;
         let ends_late = || {
             polls += 1;
             (polls == 3).then_some(false)
         };
-        assert!(!stays_up(3, NOW, ends_late), "ended with an error");
+        assert_eq!(watch(3, NOW, ends_late), Watched::Failed);
+    }
+
+    #[test]
+    fn the_uninstall_message_names_what_is_left() {
+        let dir = scratch("removed");
+        let gone = removed(&dir.join("not-there"));
+        assert!(gone.starts_with("Glassbar was removed. "), "{gone}");
+        std::fs::write(dir.join("b.dll"), b"1").unwrap();
+        std::fs::write(dir.join("a.exe"), b"1").unwrap();
+        let left = removed(&dir);
+        assert!(left.contains(&dir.display().to_string()) && left.contains("a.exe, b.dll"), "{left}");
     }
 }
