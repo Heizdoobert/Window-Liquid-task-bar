@@ -92,6 +92,11 @@ pub mod paint {
     pub fn error(on: Fill) -> Color {
         style().error(on).into()
     }
+    /// The light edge of the frame's plates: its parchment, half way to white.
+    pub fn light(strength: f32) -> Color {
+        let Color(r, g, b, _) = Color::from(style().palette().tint.color);
+        Color((r + 1.0) / 2.0, (g + 1.0) / 2.0, (b + 1.0) / 2.0, strength)
+    }
     /// Behind a close button under the pointer.
     pub fn close() -> Color {
         Color(0.77, 0.17, 0.11, 0.9)
@@ -437,17 +442,31 @@ pub fn draw_bar(app: &mut App, i: usize) {
         } else {
             active.then_some(paint::active())
         };
-        if let Some(c) = bg {
-            app.gfx.fill(r, c, round);
-        }
-        if matches!(p.target, Target::Item(n) if app.drag.as_ref().is_some_and(|(bar, id)| *bar == i && app.id_of(n).as_ref() == Some(id))) {
-            app.gfx.stroke(r.inset(0.5 * s), paint::tone(Fill::None, 0.35), round, 1.0 * s);
-        }
         let on = match bg {
             None => Fill::None,
             Some(_) if hovered && pressed != Some(spot) => Fill::Hover,
             Some(_) => Fill::Active,
         };
+        if let Some(g) = frame_grid(app, i) {
+            let asks = matches!(p.target, Target::Item(n) if item_state(app, i, n).attention);
+            let look = match (bg, on) {
+                (Some(c), Fill::Hover) => Some((c, layout::PLATE_HOVER)),
+                (Some(c), _) => Some((c, layout::PLATE_ACTIVE)),
+                (None, _) => asks.then(|| (paint::attention(Fill::None).alpha(layout::PLATE_AMBER), layout::PLATE_ATTENTION)),
+            };
+            if let Some((face, (dark, light))) = look {
+                let [mid, top, left, bottom, right] = layout::plate(g.snap(r), g.k as f32);
+                let (dark, light) = (paint::tone(Fill::None, dark), paint::light(light));
+                for (part, colour) in [(mid, face), (top, dark), (left, dark), (bottom, light), (right, light)] {
+                    app.gfx.fill(part, colour, 0.0);
+                }
+            }
+        } else if let Some(c) = bg {
+            app.gfx.fill(r, c, round);
+        }
+        if matches!(p.target, Target::Item(n) if app.drag.as_ref().is_some_and(|(bar, id)| *bar == i && app.id_of(n).as_ref() == Some(id))) {
+            app.gfx.stroke(r.inset(0.5 * s), paint::tone(Fill::None, 0.35), round, 1.0 * s);
+        }
         draw_target(app, i, p, r, l.hidden.as_slice(), on, s);
         // The keyboard's or a controller's focus ring.
         if i == 0 && app.pad == Some(spot) {
@@ -457,6 +476,24 @@ pub fn draw_bar(app: &mut App, i: usize) {
     drop(framed);
     let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).collect();
     uia::publish(app.bars[i].hwnd, "Taskbar", elements);
+}
+
+/// The frame's cell grid on dock `i`; None while the frame is off.
+fn frame_grid(app: &App, i: usize) -> Option<layout::Grid> {
+    let b = app.bars.get(i).filter(|_| metrics(app).frame)?;
+    Some(layout::Grid { w: b.w as u32, h: b.h as u32, k: sprites::cell(b.h as f32), top: edge(app).inset(b.room as f32) })
+}
+
+/// A mark of `n` cells by two, then `more` two by two after a cell's gap: in the middle of
+/// `slot`, a cell clear of the bottom rail.
+fn draw_cells(app: &mut App, g: layout::Grid, slot: Rect, n: u32, c: Color, more: bool) {
+    let k = g.k as f32;
+    let all = (n + if more { 3 } else { 0 }) as f32 * k;
+    let (x, y) = (g.x(slot.x + (slot.w - all) / 2.0), g.y(slot.bottom() - 3.0 * k));
+    app.gfx.fill(Rect::new(x, y, n as f32 * k, 2.0 * k), c, 0.0);
+    if more {
+        app.gfx.fill(Rect::new(x + (n + 1) as f32 * k, y, 2.0 * k, 2.0 * k), c.alpha(0.7), 0.0);
+    }
 }
 
 /// What `layout::shelf` needs of dock `i`, and each item's name: the items as `config.toml`
@@ -607,7 +644,8 @@ fn draw_art_ends(app: &mut App, art: layout::Art, inset: f32) {
 }
 
 /// An app's button: its icon (and label), and what its state says about it.
-fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on: Fill, s: f32) {
+fn draw_item(app: &mut App, bar_i: usize, n: usize, r: Rect, label: bool, st: &ButtonState, on: Fill) {
+    let (s, grid) = (app.scale(bar_i), frame_grid(app, bar_i));
     let Some(it) = app.items.get(n).cloned() else { return };
     let m = metrics(app);
     let slot = Rect::new(r.x, r.y, (m.button * s).min(r.w), r.h);
@@ -661,6 +699,14 @@ fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on
     if st.windows == 0 {
         return;
     }
+    if let Some(g) = grid {
+        let (cells, c) = match (st.attention, st.active) {
+            (true, _) => (8, paint::attention(on)),
+            (_, true) => (8, paint::text(on)),
+            _ => (2, paint::tone(on, 0.84)),
+        };
+        return draw_cells(app, g, slot, cells, c, st.windows > 1);
+    }
     let (w, c) = match (st.attention, st.active) {
         (true, _) => (14.0, paint::attention(on)),
         (_, true) => (14.0, paint::text(on)),
@@ -682,9 +728,12 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
     match place.target {
         Target::Start => {
             // The start button sits on its own small pane of lighter glass.
-            let tile = r.inset(2.0 * s);
-            app.gfx.glass_gradient(tile, 12.0 * s, &[(0.0, paint::sheen(0.16)), (1.0, paint::sheen(0.07))], None);
-            app.gfx.glass_gradient(tile.inset(0.5), 11.5 * s, &[(0.0, paint::sheen(0.30)), (1.0, paint::sheen(0.06))], Some(1.0));
+            // (Not on the frame, whose states are square cells.)
+            if !m.frame {
+                let tile = r.inset(2.0 * s);
+                app.gfx.glass_gradient(tile, 12.0 * s, &[(0.0, paint::sheen(0.16)), (1.0, paint::sheen(0.07))], None);
+                app.gfx.glass_gradient(tile.inset(0.5), 11.5 * s, &[(0.0, paint::sheen(0.30)), (1.0, paint::sheen(0.06))], Some(1.0));
+            }
             draw_icon(app, "grid", centered(r, glyph), paint::text(on), s);
         }
         Target::TaskView => draw_icon(app, "taskview", centered(r, glyph), paint::text(on), s),
@@ -692,14 +741,17 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
         Target::Sofa => {
             draw_icon(app, "sofa", centered(r, glyph), paint::text(on), s);
             // Open: the same dot as an open app's.
-            if !app.sofa_windows.is_empty() {
+            if app.sofa_windows.is_empty() {
+            } else if let Some(g) = frame_grid(app, bar) {
+                draw_cells(app, g, r, 2, paint::tone(on, 0.84), false);
+            } else {
                 let dot = Rect::new(r.x + r.w / 2.0 - 3.0 * s, r.bottom() - 4.0 * s, 6.0 * s, 3.0 * s);
                 app.gfx.fill(dot, paint::tone(on, 0.55), 1.5 * s);
             }
         }
         Target::Item(n) => {
             let st = item_state(app, bar, n);
-            draw_item(app, n, r, place.label, &st, on, s);
+            draw_item(app, bar, n, r, place.label, &st, on);
         }
         Target::More => {
             // Three dots; amber when an app behind them asks for attention.
@@ -724,8 +776,10 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
                 let side = m.icon * s * 2.0 / 3.0;
                 // Windows' icons are white in dark mode and near black in light: a plate of the
                 // frame's wood shows both, which the parchment does not.
-                if m.frame {
-                    app.gfx.fill(centered(r, side + 8.0 * s), Color::hex(frame::WOOD), 6.0 * s);
+                if let Some(g) = frame_grid(app, bar) {
+                    for part in layout::plate(g.snap(centered(r, side + 8.0 * s)), g.k as f32) {
+                        app.gfx.fill(part, Color::hex(frame::WOOD), 0.0);
+                    }
                 }
                 app.gfx.raw(&key, centered(r, side), 1.0);
             }
