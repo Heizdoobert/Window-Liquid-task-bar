@@ -145,6 +145,7 @@ but none has been checked in a normal run.**
 | --- | --- | --- |
 | `size` | `"standard"`, `"compact"`, `"touch"` | Size of the dock and its buttons |
 | `docked` | `false`, `true` | Attached to the screen edge instead of floating |
+| `garden` | `true`, `false` | Pixel art standing on the dock's top edge, by season (week of the month) and time of day. Hidden under a maximized window; bottom edge only. Also a switch on the dock page |
 | `theme` | `"default"`, `"homestead"` or a file name | `homestead` adds farm pixel art at both ends of the dock. Another name is a theme file in `%APPDATA%\liquid-taskbar\themes\` |
 | `edge` | `"bottom"`, `"top"` | The screen edge of the dock |
 | `glass_panels` | `true`, `false` | The app's own network, sound, quick settings and calendar panels, and Win+A and Win+N for them |

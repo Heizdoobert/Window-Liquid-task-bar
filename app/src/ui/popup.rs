@@ -140,6 +140,7 @@ pub mod setting {
     pub const ALL_DISPLAYS: u8 = 1;
     pub const AUTOSTART: u8 = 2;
     pub const OVER_FULL_SCREEN: u8 = 3;
+    pub const GARDEN: u8 = 4;
 }
 
 pub mod slider {
@@ -872,13 +873,22 @@ impl App {
 
     /// The dock page's switches.
     fn dock_setting(&mut self, n: u8) {
+        crate::log(&format!("action dock-setting {n}"));
+        if n == setting::GARDEN {
+            let on = !self.store.flag("garden");
+            self.store.set("garden", on.into());
+            self.store.flush();
+            crate::watch_moves(self);
+            self.dirty_bars();
+            self.popup.dirty = true;
+            return;
+        }
         let c = match n {
             setting::ALWAYS_SHOW => cmd::AUTO_HIDE,
             setting::ALL_DISPLAYS => cmd::ALL_DISPLAYS,
             setting::OVER_FULL_SCREEN => cmd::OVER_FULL_SCREEN,
             _ => cmd::AUTOSTART,
         };
-        crate::log(&format!("action dock-setting {n}"));
         // The same as the dock's menu, without closing the page.
         let kind = self.popup.kind.clone();
         self.menu_on = Some(MenuOn::Bar);

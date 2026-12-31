@@ -193,6 +193,7 @@ impl Store {
                 "webSearch": c.web_search,
                 "taskbarLabels": c.taskbar_labels,
                 "glassPanels": c.glass_panels,
+                "garden": c.garden,
             },
             "pins": pins,
             "recent": self.recent,

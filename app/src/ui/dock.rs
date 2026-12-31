@@ -112,6 +112,7 @@ pub struct Bar {
     /// The invisible window at the screen's edge: under the dock and its margin while it is up, so
     /// that clicks there are the dock's; a thin strip that brings it out while it is hidden.
     pub edge: Option<HWND>,
+    pub garden: crate::garden::Garden,
     pub dirty: bool,
     /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
     /// it was last made for (x, y, w, h).
@@ -434,6 +435,9 @@ impl App {
         let over = self.store.flag("overFullScreen");
         let full = fg != 0 && !self.qa && (busy || (covers_screen(HWND(fg as *mut _)) && !(over && !game_window(HWND(fg as *mut _)))));
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        if !self.qa {
+            crate::garden::front_changed(self, fg, overlay);
+        }
         crate::watch_edge(self.main, self.hides());
         for i in 0..self.bars.len() {
             // A program that came forward may have put its topmost window over the edge strip.
@@ -448,6 +452,8 @@ impl App {
                 self.bars[i].covered = covered;
                 self.place_bar(i);
             }
+            // For what `front_changed` noted; `place_bar` has done it for a newly covered screen.
+            crate::garden::sync(self, i);
         }
     }
 
@@ -519,6 +525,8 @@ impl App {
             let flags = SWP_NOACTIVATE | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - edge.inset(b.room as f32) as i32, b.w, b.h + b.room, flags);
         }
+        crate::garden::sync(self, i);
+        crate::garden::under_popups(self, i);
         // Not one about to slide out either.
         if (0..self.bars.len()).all(|n| self.bars[n].shown <= 0.0 && !self.bar_wanted(n)) {
             crate::watch_status(self.main, false);

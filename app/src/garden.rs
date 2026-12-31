@@ -1,0 +1,182 @@
+//! The garden on a dock's top edge: a layered window the mouse passes through, over the picture
+//! `liquid_look::garden` composes. The dock owns it, so it stays above the dock and goes with it.
+//! Windows keeps the picture, so a lost graphics device takes nothing from it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use liquid_look::garden::{ABOVE, ROWS, scene};
+use liquid_look::sprites::{Moment, cell, enlarge};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::GetCurrentProcessId;
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::{PCWSTR, Result, w};
+
+use crate::ui::App;
+
+#[derive(Default)]
+pub struct Garden {
+    pub window: Option<HWND>,
+    /// What the picture was last made for (cells wide, cell size, moment), and whether Windows
+    /// took it.
+    key: Option<(u32, u32, Moment)>,
+    drawn: bool,
+    at: (i32, i32),
+    pub shown: bool,
+    /// The maximized window in front on the dock's screen, 0 for none.
+    maximized: isize,
+}
+
+/// A failure is logged once; the dock works on without its garden.
+static FAILED: AtomicBool = AtomicBool::new(false);
+
+fn failed(what: &str, e: windows::core::Error) {
+    if !FAILED.swap(true, Ordering::Relaxed) {
+        crate::log(&format!("garden {what}: {e}"));
+    }
+}
+
+pub extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: default handling for our own window.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+/// The hidden garden window of the dock `owner`. (No `SetLayeredWindowAttributes` on it:
+/// `UpdateLayeredWindow` would then fail.)
+pub fn create(class: PCWSTR, owner: HWND) -> Garden {
+    let ex = WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT;
+    // SAFETY: creates a popup of a class registered at the start, owned by our own window.
+    let window = unsafe {
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        CreateWindowExW(ex, class, w!(""), WS_POPUP, 0, 0, 1, 1, Some(owner), None, Some(inst.into()), None)
+    };
+    Garden { window: window.map_err(|e| failed("window", e)).ok(), ..Default::default() }
+}
+
+/// Shows, moves, redraws or hides dock `i`'s garden, as the dock now is. Does nothing when that
+/// is what is on screen already.
+pub fn sync(app: &mut App, i: usize) {
+    let on = app.store.flag("garden") && crate::view::edge(app) == crate::layout::Edge::Bottom && !crate::liquid::style().high_contrast();
+    let moment = app.status.moment;
+    let b = &mut app.bars[i];
+    let k = cell(b.h as f32);
+    let cells = b.w.max(0) as u32 / k;
+    let at = (b.x, b.y - ABOVE * k as i32);
+    let g = &mut b.garden;
+    let Some(window) = g.window else { return };
+    let mut wanted = on && !b.covered && b.shown >= 1.0 && g.maximized == 0 && cells > 0;
+    if wanted && g.key != Some((cells, k, moment)) {
+        g.key = Some((cells, k, moment));
+        let picture = scene(moment, cells);
+        let size = SIZE { cx: (cells * k) as i32, cy: (ROWS * k) as i32 };
+        match show_picture(window, at, size, &enlarge(&picture, k)) {
+            Ok(()) => {
+                (g.drawn, g.at) = (true, at);
+                let (phase, season) = (format!("{:?}", moment.phase), format!("{:?}", moment.season));
+                crate::log(&format!("garden drawn {cells}x{ROWS} k{k} {} {}", phase.to_lowercase(), season.to_lowercase()));
+            }
+            Err(e) => {
+                g.drawn = false;
+                failed("picture", e);
+            }
+        }
+    }
+    wanted &= g.drawn;
+    if !wanted {
+        if g.shown {
+            g.shown = false;
+            // SAFETY: hides our own window.
+            unsafe {
+                let _ = ShowWindow(window, SW_HIDE);
+            }
+        }
+        return;
+    }
+    if g.shown && g.at == at {
+        return;
+    }
+    let came = !g.shown;
+    (g.shown, g.at) = (true, at);
+    // SAFETY: moves and shows our own window without activating it.
+    let moved = unsafe { SetWindowPos(window, Some(HWND_TOPMOST), at.0, at.1, 0, 0, SWP_NOACTIVATE | SWP_NOSIZE | SWP_SHOWWINDOW) };
+    if let Err(e) = moved {
+        failed("place", e);
+    }
+    if came {
+        under_popups(app, i);
+    }
+}
+
+/// After dock `i` or its garden went to the top: the open pop-up and launcher go over them again.
+pub fn under_popups(app: &App, i: usize) {
+    if !app.bars[i].garden.shown {
+        return;
+    }
+    for window in [app.popup.hwnd, app.launcher.hwnd] {
+        // SAFETY: restacks our own visible window without moving or activating it.
+        unsafe {
+            if IsWindowVisible(window).as_bool() {
+                let _ = SetWindowPos(window, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+            }
+        }
+    }
+}
+
+/// Notes which screen's front window is maximized (`front`, 0 for none), for the next `sync` of
+/// each dock. A window of ours or of the shell's (`ours`) in front changes nothing, and a
+/// screen without the front window keeps its own until that is no longer maximized there.
+pub fn front_changed(app: &mut App, front: isize, ours: bool) {
+    let front = HWND(front as *mut _);
+    let mut pid = 0;
+    // SAFETY: writes the window's process ID into a local.
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    // SAFETY: reads this process's ID.
+    let ours = ours || front.is_invalid() || pid == unsafe { GetCurrentProcessId() };
+    let front_screen = crate::glass::screen_of_window(front).map(|s| s.handle);
+    for i in 0..app.bars.len() {
+        let screen = app.bars[i].screen.handle;
+        let was = app.bars[i].garden.maximized;
+        app.bars[i].garden.maximized = if !ours && front_screen == Some(screen) {
+            if maximized(front) { front.0 as isize } else { 0 }
+        } else {
+            let old = HWND(was as *mut _);
+            let still = was != 0 && maximized(old) && crate::glass::screen_of_window(old).map(|s| s.handle) == Some(screen);
+            if still { was } else { 0 }
+        };
+    }
+}
+
+fn maximized(h: HWND) -> bool {
+    // SAFETY: reads a window's state.
+    let shown = unsafe { IsZoomed(h).as_bool() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool() };
+    shown && !crate::tasks::cloaked(h)
+}
+
+/// Gives the layered window its picture (premultiplied BGRA rows, `size`) at `at`.
+fn show_picture(window: HWND, at: (i32, i32), size: SIZE, pixels: &[u8]) -> Result<()> {
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER { biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32, biWidth: size.cx, biHeight: -size.cy, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() },
+        ..Default::default()
+    };
+    // SAFETY: GDI objects made and released here on every path; the section holds `size` pixels
+    // of 4 bytes, as many as are copied into it.
+    unsafe {
+        let screen = GetDC(None);
+        let mem = CreateCompatibleDC(Some(screen));
+        let mut bits: *mut std::ffi::c_void = std::ptr::null_mut();
+        let done = CreateDIBSection(Some(mem), &info, DIB_RGB_COLORS, &mut bits, None, 0).and_then(|dib| {
+            std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits.cast::<u8>(), pixels.len().min((size.cx * size.cy * 4) as usize));
+            let old = SelectObject(mem, dib.into());
+            let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+            let (to, from) = (POINT { x: at.0, y: at.1 }, POINT::default());
+            let done = UpdateLayeredWindow(window, Some(screen), Some(&to), Some(&size), Some(mem), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA);
+            SelectObject(mem, old);
+            let _ = DeleteObject(dib.into());
+            done
+        });
+        let _ = DeleteDC(mem);
+        ReleaseDC(None, screen);
+        done
+    }
+}

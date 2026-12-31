@@ -276,6 +276,12 @@ impl App {
             .map(|(i, it)| json!({ "name": it.name, "pinned": it.pin.is_some(), "windows": it.windows.len(), "active": self.active_window(i).is_some(), "flashing": self.flashing(i), "icon": self.icon_of(&it.icon_key).is_some() }))
             .collect();
         let tray: Vec<Value> = self.tray.iter().map(|t| json!({ "tip": t.tip, "shown": t.promoted })).collect();
+        let moment = self.status.moment;
+        let decor = json!({
+            "phase": format!("{:?}", moment.phase).to_lowercase(),
+            "season": format!("{:?}", moment.season).to_lowercase(),
+            "garden": self.bars.first().is_some_and(|b| b.garden.shown),
+        });
         let rows: Vec<Value> = self.launcher.rows.iter().take(12).map(|r| json!({ "name": r.name, "kind": r.kind.label() })).collect();
         let mut popup = match &self.popup.kind {
             None => Value::Null,
@@ -322,6 +328,7 @@ impl App {
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },
+            "decor": decor,
             "popup": popup,
             "playing": playing,
             "menu": menu,

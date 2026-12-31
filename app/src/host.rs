@@ -574,11 +574,19 @@ fn restyle(app: &mut App) {
     dirty_all(app);
 }
 
+static GARDEN_CAPTURED: AtomicBool = AtomicBool::new(false);
+
 /// Leaves every window with live glass out of screen captures, or lets them in again.
 fn glass_windows(app: &App, hide: bool) -> bool {
     let mut all: Vec<HWND> = app.bars.iter().map(|b| b.hwnd).collect();
     all.extend([app.launcher.hwnd, app.popup.hwnd]);
-    glass::hide_from_capture(&all, hide)
+    let done = glass::hide_from_capture(&all, hide);
+    // Apart from the rest: a refusal for a garden must not cost the live glass.
+    let gardens: Vec<HWND> = app.bars.iter().filter_map(|b| b.garden.window).collect();
+    if !glass::hide_from_capture(&gardens, hide) && !GARDEN_CAPTURED.swap(true, Ordering::Relaxed) {
+        log("the garden can't be left out of captures");
+    }
+    done
 }
 
 /// Lets our windows into screen captures again once no dock has live glass. For whoever
@@ -636,6 +644,7 @@ fn draw_all(app: &mut App) {
             app.place_bar(i);
             app.bars[i].dirty = false;
         }
+        crate::garden::sync(app, i);
         let (w, h) = (app.bars[i].w as u32, (app.bars[i].h + app.bars[i].room) as u32);
         make_liquid(app, i);
         if app.bars[i].surface.is_none() {
@@ -1166,14 +1175,15 @@ struct Classes {
     launcher: PCWSTR,
     popup: PCWSTR,
     edge: PCWSTR,
+    garden: PCWSTR,
     tray: PCWSTR,
 }
 
 fn classes(qa: bool) -> Classes {
     if qa {
-        Classes { main: w!("GlassbarQA"), bar: w!("GlassbarBarQA"), launcher: w!("GlassbarLauncherQA"), popup: w!("GlassbarPopupQA"), edge: w!("GlassbarEdgeQA"), tray: w!("GlassbarQATray") }
+        Classes { main: w!("GlassbarQA"), bar: w!("GlassbarBarQA"), launcher: w!("GlassbarLauncherQA"), popup: w!("GlassbarPopupQA"), edge: w!("GlassbarEdgeQA"), garden: w!("GlassbarGardenQA"), tray: w!("GlassbarQATray") }
     } else {
-        Classes { main: MAIN_CLASS, bar: w!("GlassbarBar"), launcher: w!("GlassbarLauncher"), popup: w!("GlassbarPopup"), edge: w!("GlassbarEdge"), tray: w!("Shell_TrayWnd") }
+        Classes { main: MAIN_CLASS, bar: w!("GlassbarBar"), launcher: w!("GlassbarLauncher"), popup: w!("GlassbarPopup"), edge: w!("GlassbarEdge"), garden: w!("GlassbarGarden"), tray: w!("Shell_TrayWnd") }
     }
 }
 
@@ -1240,6 +1250,9 @@ fn remake_bars(app: &mut App) {
         }
         // SAFETY: destroys our own windows.
         unsafe {
+            if let Some(g) = b.garden.window {
+                let _ = DestroyWindow(g);
+            }
             let _ = DestroyWindow(b.hwnd);
             if let Some(e) = b.edge {
                 let _ = DestroyWindow(e);
@@ -1268,9 +1281,10 @@ fn remake_bars(app: &mut App) {
             }
             Some(e)
         };
+        let garden = crate::garden::create(c.garden, hwnd);
         let appbar_on = !app.qa && !auto;
         let (backdrop, popup_backdrop) = handed_on(&mut kept, screen_key(&screen)).unwrap_or_default();
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, garden, dirty: true, backdrop, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1);
         }
@@ -2501,6 +2515,13 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         if unsafe { GetForegroundWindow() } != hwnd {
             return;
         }
+        if WATCH_ZOOM.load(Ordering::Relaxed) {
+            // SAFETY: reads a window's state.
+            let zoomed = unsafe { IsZoomed(hwnd) }.as_bool();
+            if FRONT_ZOOMED.swap(zoomed, Ordering::Relaxed) != zoomed {
+                post(main, WM_REFRESH, 0);
+            }
+        }
         if WATCH_SCREEN.load(Ordering::Relaxed) {
             let (was_on, on) = see_front_screen(hwnd);
             if was_on != on {
@@ -2527,6 +2548,10 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
 static FRONT_SCREEN: AtomicIsize = AtomicIsize::new(0);
 /// Whether the hook on windows moving is wanted (`layout::move_watch`).
 static WATCH_SCREEN: AtomicBool = AtomicBool::new(false);
+/// Whether the hook also looks for the window in front being maximized or restored, and
+/// whether it was when last seen.
+static WATCH_ZOOM: AtomicBool = AtomicBool::new(false);
+static FRONT_ZOOMED: AtomicBool = AtomicBool::new(false);
 /// The hook on windows moving.
 static MOVE_HOOK: AtomicIsize = AtomicIsize::new(0);
 
@@ -2538,11 +2563,15 @@ fn see_front_screen(hwnd: HWND) -> (isize, isize) {
 }
 
 /// Watches for the window in front going to another screen (with `windows_on = "same-monitor"`,
-/// it moves to that screen's dock). Windows moving is a busy event: watched only while needed.
-fn watch_moves(app: &App) {
-    let on = layout::move_watch(app.store.config().windows_on, app.bars.len());
-    WATCH_SCREEN.store(on, Ordering::Relaxed);
-    if on {
+/// it moves to that screen's dock), and for it being maximized or restored (the garden hides).
+/// Windows moving is a busy event: watched only while needed.
+pub fn watch_moves(app: &App) {
+    let screens = layout::move_watch(app.store.config().windows_on, app.bars.len());
+    let zoom = !app.qa && app.store.config().garden && app.store.config().edge == crate::config::Edge::Bottom;
+    WATCH_SCREEN.store(screens, Ordering::Relaxed);
+    WATCH_ZOOM.store(zoom, Ordering::Relaxed);
+    let on = screens || zoom;
+    if screens {
         // Again at every call: a new screen layout has new handles.
         // SAFETY: reads which window is in front.
         see_front_screen(unsafe { GetForegroundWindow() });
@@ -2881,6 +2910,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, true)] {
         register(class, Some(wndproc), dbl);
     }
+    register(c.garden, Some(crate::garden::wndproc), false);
     register(c.tray, Some(tray::host_proc), false);
     if !qa {
         // A Glassbar that crashed left Explorer's taskbar pointing at its window.

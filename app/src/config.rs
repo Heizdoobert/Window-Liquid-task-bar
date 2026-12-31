@@ -61,6 +61,8 @@ pub struct Config {
     pub clock_format: String,
     pub size: Size,
     pub docked: bool,
+    /// Pixel art standing on the dock's top edge.
+    pub garden: bool,
     /// A file name, never a path.
     pub theme: String,
     pub glass_mode: GlassMode,
@@ -88,6 +90,7 @@ impl Default for Config {
             clock_format: String::new(),
             size: Size::Standard,
             docked: false,
+            garden: true,
             theme: "default".into(),
             // Not `Live` until its known faults are fixed (HANDOVER.md, C5 to C8).
             glass_mode: GlassMode::Wallpaper,
@@ -116,6 +119,7 @@ web_search = "https://www.bing.com/search?q=%s" # "" turns web search off
 clock_format = ""           # such as "HH:mm" or "h:mm:ss tt"; "" follows Windows
 size = "standard"           # "standard", "compact" or "touch"
 docked = false              # true: attached to the screen edge, not floating
+garden = true               # pixel art on the dock's top edge, by season and time of day
 theme = "default"           # a theme's file name, not a path
 
 [glass]
@@ -176,6 +180,7 @@ fn read(doc: &DocumentMut) -> Result<Config, String> {
             "clock_format" => c.clock_format = checked(key, item, clock_format)?,
             "size" => c.size = Size::read(key, item)?,
             "docked" => c.docked = flag(key, item)?,
+            "garden" => c.garden = flag(key, item)?,
             "theme" => c.theme = checked(key, item, file_name)?,
             "glass" => {
                 for (k, item) in table(key, item)?.iter() {
@@ -501,6 +506,13 @@ mod tests {
 
     const OLD_PANELS: &str = "glass_panels = false        # network, sound and clock open this app's panels, not Windows' own";
     const NEW_COMMENT: &str = "# network, sound, quick settings and clock open this app's panels, not Windows' own";
+
+    #[test]
+    fn the_garden_is_on_until_switched_off_and_comments_stay() {
+        assert!(parse("edge = \"top\"").unwrap().garden);
+        let (text, c) = edit("garden = true # mine\n", &Edit::Set("garden".into(), json!(false))).unwrap();
+        assert_eq!((text.as_str(), c.garden), ("garden = false # mine\n", false));
+    }
 
     #[test]
     fn panels_are_on_by_default() {

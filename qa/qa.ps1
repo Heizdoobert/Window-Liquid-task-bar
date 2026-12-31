@@ -536,7 +536,7 @@ Check 'C23 the control center''s Wi-Fi and Bluetooth tiles are plain switches (n
 # The dock page, from the dock's menu (Dock settings).
 Main-Post $M.Cmd $Cmd.DockSettings 0 400
 $s = State
-Check 'O1 Dock settings opens the dock page' ($s.popup.dock.switches -eq 4 -and $s.popup.dock.engines -eq 4) "$($s.popup | ConvertTo-Json -Compress)"
+Check 'O1 Dock settings opens the dock page' ($s.popup.dock.switches -eq 5 -and $s.popup.dock.engines -eq 4) "$($s.popup | ConvertTo-Json -Compress)"
 Shot $script:popup 'dock-settings'
 Main-Post $M.Popup 0 $PopupAs.Setting 400
 $set = Read-Config $config
