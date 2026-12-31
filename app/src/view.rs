@@ -166,7 +166,7 @@ pub fn bar_layout(app: &mut App, i: usize) -> Layout {
     // What is playing: art and title, then play/pause.
     let mut extras = Vec::new();
     if let Some(p) = app.playing.clone() {
-        let tw = app.gfx.measure(&p.title, 13.0 * s, 500).0.max(app.gfx.measure(&p.artist, 11.0 * s, 400).0).min(MEDIA_TEXT_W * s);
+        let tw = app.gfx.measure(&p.title, 13.0 * s, 600).0.max(app.gfx.measure(&p.artist, 12.0 * s, 400).0).min(MEDIA_TEXT_W * s);
         extras.push((Target::Media, (tw + (4.0 + 28.0 + 8.0 + 4.0) * s).ceil()));
         extras.push((Target::MediaPlay, (m.small * s).round()));
     }
@@ -191,7 +191,7 @@ fn with_input<R>(app: &mut App, i: usize, items: &[ItemIn], extras: &[(Target, f
     }
 
     let (time, date) = (app.status.time.clone(), app.status.date.clone());
-    let clock = app.gfx.measure(&time, CLOCK_TEXT * s, 400).0.max(app.gfx.measure(&date, CLOCK_TEXT * s, 400).0) + 16.0 * s;
+    let clock = app.gfx.measure(&time, TIME_TEXT * s, 600).0.max(app.gfx.measure(&date, DATE_TEXT * s, 400).0) + 16.0 * s;
     let mut end: Vec<(Target, f32)> = Vec::new();
     if input_language(app).is_some() {
         end.push((Target::Input, (m.button * s).round()));
@@ -758,8 +758,8 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
         Target::Clock => {
             let (time, date) = (app.status.time.clone(), app.status.date.clone());
             let mid = r.y + r.h / 2.0;
-            app.gfx.text(&time, r.x, mid - 16.0 * s, r.w, CLOCK_TEXT * s, 400, paint::text(on), Align::Center, 0, 0.0);
-            app.gfx.text(&date, r.x, mid, r.w, CLOCK_TEXT * s, 400, paint::dim(on), Align::Center, 0, 0.0);
+            app.gfx.text(&time, r.x, mid - 16.0 * s, r.w, TIME_TEXT * s, 600, paint::text(on), Align::Center, 0, 0.0);
+            app.gfx.text(&date, r.x, mid, r.w, DATE_TEXT * s, 400, paint::dim(on), Align::Center, 0, 0.0);
         }
         Target::Media => {
             let Some(p) = app.playing.clone() else { return };
@@ -767,8 +767,8 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
             let tx = if draw_art(app, p.art.as_deref(), art, 6.0 * s) { art.right() + 8.0 * s } else { r.x + 8.0 * s };
             let tw = r.right() - tx - 4.0 * s;
             let mid = r.y + r.h / 2.0;
-            app.gfx.text(&p.title, tx, mid - 17.0 * s, tw, 13.0 * s, 500, paint::text(on), Align::Left, 1, 0.0);
-            app.gfx.text(&p.artist, tx, mid + 1.0 * s, tw, 11.0 * s, 400, paint::dim(on), Align::Left, 1, 0.0);
+            app.gfx.text(&p.title, tx, mid - 16.0 * s, tw, 13.0 * s, 600, paint::text(on), Align::Left, 1, 0.0);
+            app.gfx.text(&p.artist, tx, mid, tw, 12.0 * s, 400, paint::dim(on), Align::Left, 1, 0.0);
         }
         Target::MediaPlay => {
             let playing = app.playing.as_ref().is_some_and(|p| p.playing);
@@ -779,7 +779,10 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
 
 /// The widest a track's title gets on the dock.
 const MEDIA_TEXT_W: f32 = 150.0;
-const CLOCK_TEXT: f32 = 12.0;
+/// The clock's two lines, on the same places as a track's title and artist. Both fit between the
+/// wooden frame's rails.
+const TIME_TEXT: f32 = 13.0;
+const DATE_TEXT: f32 = 12.0;
 
 /// A filled icon (play, pause, skip).
 pub fn draw_filled(app: &mut App, name: &'static str, r: Rect, c: Color) {
@@ -1256,7 +1259,7 @@ fn draw_menu(app: &mut App, w: f32, tall: f32, s: f32, hits: &mut Vec<(PopupSpot
             if l.text.is_empty() {
                 app.gfx.fill(Rect::new(x + 8.0 * s, y + h / 2.0, rw - 16.0 * s, 1.0), paint::line(), 0.0);
             } else {
-                app.gfx.text(&l.text, x + 12.0 * s, y + 10.0 * s, rw - 24.0 * s, 11.5 * s, 500, paint::dim(Fill::None), Align::Left, 1, 0.0);
+                app.gfx.text(&l.text, x + 12.0 * s, y + 10.0 * s, rw - 24.0 * s, 12.0 * s, 600, paint::dim(Fill::None), Align::Left, 1, 0.0);
             }
             y += h;
             continue;
