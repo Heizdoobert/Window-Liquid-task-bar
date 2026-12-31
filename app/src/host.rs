@@ -69,9 +69,9 @@ static START: OnceLock<std::time::Instant> = OnceLock::new();
 static MAIN: AtomicIsize = AtomicIsize::new(0);
 /// For the end of the session: writes the settings, whatever the app is doing.
 static SAVER: OnceLock<std::sync::Arc<store::Saver>> = OnceLock::new();
-/// The panel wallpaper asked of the `wallpaper` thread. Locked only to hand things over, never
-/// while reading, and nothing waits for the thread: quitting leaves it behind.
-static READS: Mutex<Reads<Read, liquid::Backdrop>> = Mutex::new(Reads::new());
+/// The dock and panel wallpaper asked of the `wallpaper` thread. Locked only to hand things over,
+/// never while reading, and nothing waits for the thread: quitting leaves it behind.
+static READS: Mutex<Reads<Read, liquid::Backdrop, (ScreenKey, Strip)>> = Mutex::new(Reads::new());
 /// The `frames` thread of the docks' slide.
 static FRAMES: SlideRun = SlideRun::new();
 
@@ -567,9 +567,12 @@ fn restyle(app: &mut App) {
         b.behind = None;
         b.behind_tried = -1e9;
         b.behind_failures = 0;
-        b.backdrop = None;
+        b.backdrop_old = true;
         b.popup_backdrop = None;
-        b.glass_at = (0, 0, 0, 0);
+        // With no strip, the picture there is of an older look and nothing will replace it.
+        if b.backdrop.is_none() {
+            b.glass_at = (0, 0, 0, 0);
+        }
         b.maps_for = None;
     }
     reads().clear();
@@ -984,7 +987,7 @@ fn make_liquid(app: &mut App, i: usize) {
 }
 
 /// Makes dock `i`'s glass picture from the wallpaper again when the dock moved or changed size
-/// (or the wallpaper changed: its backdrop was dropped).
+/// (or a strip arrived). The tint alone while there is no strip that holds the dock.
 fn make_wallpaper_glass(app: &mut App, i: usize) {
     let shape = view::dock_shape(app, i);
     let inset = view::edge(app).inset(app.bars[i].room as f32) as i32;
@@ -995,46 +998,77 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
     if b.glass_at == at && app.gfx.has_raw(&key) {
         return;
     }
-    let Some(bd) = &b.backdrop else { return };
     let s = b.screen.scale;
     // The whole window: the shadow falls into the room beside the dock.
     let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
+    let unread = liquid::Backdrop::unread(b.x, b.y - inset, w as usize, h as usize);
+    let need = dock_need(b);
+    let bd = b.backdrop.as_ref().filter(|d| layout::spans(need, d.y, d.y + d.h as i32)).unwrap_or(&unread);
     let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
     b.glass_at = at;
     app.gfx.put_raw(&key, w, h, &px);
 }
 
-/// Reads the wallpaper band along dock `i`, which its glass and the pop-ups by it are made of,
-/// when there is none or the dock moved out of it.
+fn dock_need(b: &Bar) -> (i32, i32) {
+    layout::dock_need(b.y, b.h, b.screen.area.top, b.screen.area.bottom, b.screen.scale)
+}
+
+/// Has the `wallpaper` thread read the band along dock `i`, which its glass and the pop-ups by it
+/// are made of, when there is none, it is of an older wallpaper or look, or the dock moved out of
+/// it. What is there stays until the answer (`wallpaper_arrived`).
 fn read_band(app: &mut App, i: usize) {
+    use liquid_look::mode::GlassMode;
     let edge = view::edge(app);
-    let b = &mut app.bars[i];
     // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
     // (Clamped to the screen, which is as far as a band can reach.)
-    let margin = (36.0 * b.screen.scale) as i32;
-    let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
-    if b.backdrop.as_ref().is_some_and(|bd| a < bd.y || z > bd.y + bd.h as i32) {
-        b.backdrop = None;
+    let need = dock_need(&app.bars[i]);
+    let b = &app.bars[i];
+    if !b.backdrop_old && b.backdrop.as_ref().is_some_and(|d| layout::spans(need, d.y, d.y + d.h as i32)) {
+        return;
     }
-    if b.backdrop.is_none() {
-        // The band a little past the dock (the edges bend what lies just beyond them), and on its
-        // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
-        // nothing more.
-        let t = now();
-        let s = b.screen.scale;
-        let inner = (layout::DOCK_REACH * s).ceil() as i32;
-        let outer = (40.0 * s) as i32;
-        let (above, below) = match edge {
-            layout::Edge::Bottom => (inner, outer),
-            layout::Edge::Top => (outer, inner),
-        };
-        let a = b.screen.area;
-        b.backdrop = Some(liquid::backdrop(&b.screen, RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below }, &liquid::style()));
-        if perf::on() {
-            log(&format!("wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+    let mode = liquid::style().mode;
+    // As for a pop-up: live glass with no picture yet shows the tint and reads nothing.
+    if mode == GlassMode::Live && layout::waits_for_glass(b.behind.is_some(), b.behind_failures, b.shown > 0.0 || app.bar_wanted(i)) {
+        return;
+    }
+    // The band a little past the dock (the edges bend what lies just beyond them), and on its
+    // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
+    // nothing more.
+    let s = b.screen.scale;
+    let inner = (layout::DOCK_REACH * s).ceil() as i32;
+    let outer = (40.0 * s) as i32;
+    let (above, below) = match edge {
+        layout::Edge::Bottom => (inner, outer),
+        layout::Edge::Top => (outer, inner),
+    };
+    let a = b.screen.area;
+    let band = RECT { left: a.left, top: b.y - above, right: a.right, bottom: b.y + b.h + below };
+    let screen = b.screen;
+    // Solid glass shows none of it: nothing is read, so there is nothing to wait for.
+    let now = if mode == GlassMode::Solid {
+        liquid::backdrop(&screen, band, &liquid::style())
+    } else {
+        let asked = reads().asked((screen_key(&screen), Strip::Dock)).is_some_and(|r| layout::spans(need, r.band.top, r.band.bottom));
+        if asked || ask_wallpaper(screen, Strip::Dock, view::area(&band)) {
+            return;
         }
-        b.glass_at = (0, 0, 0, 0);
-    }
+        unread_band(&screen, need)
+    };
+    take_band(&mut app.bars[i], now);
+}
+
+/// The strip's place with no picture in it: the tint alone, and nothing is asked again until the
+/// wallpaper, the look or the dock's place changes.
+fn unread_band(screen: &glass::Screen, need: (i32, i32)) -> liquid::Backdrop {
+    let a = screen.area;
+    liquid::Backdrop::unread(a.left, need.0, (a.right - a.left).max(1) as usize, (need.1 - need.0).max(1) as usize)
+}
+
+/// Gives a dock its new strip; its picture is made from it at the next draw.
+fn take_band(b: &mut Bar, band: liquid::Backdrop) {
+    b.backdrop = Some(band);
+    b.backdrop_old = false;
+    b.glass_at = (0, 0, 0, 0);
 }
 
 /// The pop-up's glass picture for when there is no live one: from the wallpaper, or opaque (tint
@@ -1077,11 +1111,13 @@ fn popup_wallpaper(b: &Bar, win: Rect, s: f32) -> Option<&liquid::Backdrop> {
     let need = layout::popup_need(win, screen, s);
     let rect = |d: &liquid::Backdrop| Rect::new(d.x as f32, d.y as f32, d.w as f32, d.h as f32);
     let held = [&b.backdrop, &b.popup_backdrop].into_iter().flatten().find(|d| layout::holds(rect(d), need));
-    if held.is_none() {
+    // A dock strip on its way that will hold it: its arrival draws the pop-up again.
+    let coming = || reads().asked((screen_key(&b.screen), Strip::Dock)).is_some_and(|r| layout::holds(view::area(&r.band), need));
+    if held.is_none() && !coming() {
         // What is already on its way counts as old: it is not asked for twice.
-        let old = reads().asked(screen_key(&b.screen)).map(|r| view::area(&r.band)).or_else(|| b.popup_backdrop.as_ref().map(rect));
+        let old = reads().asked((screen_key(&b.screen), Strip::Panel)).map(|r| view::area(&r.band)).or_else(|| b.popup_backdrop.as_ref().map(rect));
         if let Some(r) = layout::popup_region(old, need, layout::popup_read(win, screen, s), s) {
-            ask_wallpaper(b.screen, r);
+            ask_wallpaper(b.screen, Strip::Panel, r);
         }
     }
     held
@@ -1097,7 +1133,7 @@ struct Read {
     style: Style,
 }
 
-fn reads() -> MutexGuard<'static, Reads<Read, liquid::Backdrop>> {
+fn reads() -> MutexGuard<'static, Reads<Read, liquid::Backdrop, (ScreenKey, Strip)>> {
     READS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -1106,12 +1142,13 @@ fn screen_key(s: &glass::Screen) -> ScreenKey {
     (s.handle, [a.left, a.top, a.right, a.bottom], s.scale.to_bits())
 }
 
-/// Has `r` of `screen` read for the look in force, starting the thread if none runs.
-fn ask_wallpaper(screen: glass::Screen, r: Rect) {
+/// Has `r` of `screen` read for the look in force, starting the thread if none runs. False when
+/// there is no thread to read it.
+fn ask_wallpaper(screen: glass::Screen, strip: Strip, r: Rect) -> bool {
     let band = RECT { left: r.x as i32, top: r.y as i32, right: r.right() as i32, bottom: r.bottom() as i32 };
     let job = Read { screen, band, style: (*liquid::style()).clone() };
-    if !reads().ask(screen_key(&screen), job) {
-        return;
+    if !reads().ask((screen_key(&screen), strip), job) {
+        return true;
     }
     let main = MAIN.load(Ordering::SeqCst);
     if let Err(e) = std::thread::Builder::new().name("wallpaper".into()).spawn(move || read_wallpapers(main)) {
@@ -1119,7 +1156,9 @@ fn ask_wallpaper(screen: glass::Screen, r: Rect) {
         let mut reads = reads();
         reads.clear();
         reads.idle();
+        return false;
     }
+    true
 }
 
 /// The `wallpaper` thread: reads what is asked, and ends when nothing is left.
@@ -1134,7 +1173,8 @@ fn read_wallpapers(main: isize) {
         // (Release builds abort on a panic; the guard then sees to the taskbar.)
         let read = com.is_ok().then(|| std::panic::catch_unwind(|| liquid::backdrop(&job.screen, job.band, &job.style)).ok()).flatten();
         if perf::on() {
-            log(&format!("panel wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
+            let which = if key.1 == Strip::Dock { "dock" } else { "panel" };
+            log(&format!("{which} wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
         }
         if !reads().answer(key, n, read) {
             continue;
@@ -1151,18 +1191,32 @@ fn read_wallpapers(main: isize) {
 }
 
 /// `WM_WALLPAPER`: gives each answer to the dock of its screen, if it is still there, and draws
-/// the pop-up's glass again. A failed read leaves the tint; it is asked again when next needed.
+/// the glass again. A failed read leaves the tint: a panel's is asked again when next needed, the
+/// dock's only after the wallpaper, look or its place changed. A strip the dock has since left is
+/// dropped, and the next draw asks anew.
 fn wallpaper_arrived(app: &mut App) {
     let answers = reads().collect();
-    for (key, read) in answers {
+    for ((key, strip), read) in answers {
         let Some(b) = app.bars.iter_mut().find(|b| screen_key(&b.screen) == key) else { continue };
-        let Some(read) = read else {
+        if strip == Strip::Dock {
+            let need = dock_need(b);
+            b.dirty = true;
+            let read = read.unwrap_or_else(|| {
+                log("dock wallpaper not read");
+                unread_band(&b.screen, need)
+            });
+            // (The pop-up is drawn again all the same: it may have waited for this strip.)
+            if layout::spans(need, read.y, read.y + read.h as i32) {
+                take_band(b, read);
+            }
+        } else if let Some(read) = read {
+            b.popup_backdrop = Some(read);
+        } else {
             log("panel wallpaper not read");
             // Not drawn now, which would only ask again at once: the next draw does.
             app.popup.glass_for = None;
             continue;
-        };
-        b.popup_backdrop = Some(read);
+        }
         app.gfx.drop_raw(view::POPUP_GLASS);
         app.popup.dirty = true;
     }
@@ -1200,13 +1254,13 @@ fn read_ahead(app: &mut App) {
     let wallpaper = liquid::style().mode == liquid_look::mode::GlassMode::Wallpaper;
     for i in 0..app.bars.len() {
         let screen = app.bars[i].screen;
-        let asked = reads().asked(screen_key(&screen)).is_some();
+        let asked = reads().asked((screen_key(&screen), Strip::Panel)).is_some();
         if !reads_ahead(wallpaper, app.bars[i].popup_backdrop.is_some(), asked) {
             continue;
         }
         let r = layout::panels_region(&panel_windows(app, i), view::area(&screen.area), screen.scale);
         if r.w > 0.0 && r.h > 0.0 {
-            ask_wallpaper(screen, r);
+            ask_wallpaper(screen, Strip::Panel, r);
         }
     }
 }
@@ -1293,7 +1347,7 @@ fn remake_bars(app: &mut App) {
     stop_slide(app.main);
     for b in app.bars.drain(..) {
         if same_edge {
-            kept.push((screen_key(&b.screen), (b.backdrop, b.popup_backdrop)));
+            kept.push((screen_key(&b.screen), (b.backdrop, b.backdrop_old, b.popup_backdrop)));
         }
         if b.appbar {
             appbar(b.hwnd, None);
@@ -1333,8 +1387,8 @@ fn remake_bars(app: &mut App) {
         };
         let garden = crate::garden::create(c.garden, hwnd);
         let appbar_on = !app.qa && !auto;
-        let (backdrop, popup_backdrop) = handed_on(&mut kept, screen_key(&screen)).unwrap_or_default();
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, garden, dirty: true, backdrop, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
+        let (backdrop, backdrop_old, popup_backdrop) = handed_on(&mut kept, screen_key(&screen)).unwrap_or_default();
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, garden, dirty: true, backdrop, backdrop_old, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1);
         }
@@ -1903,7 +1957,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             // A new wallpaper (SPI_SETDESKWALLPAPER): the docks' glass is made from it.
             if w.0 == 0x14 {
                 for b in &mut app.bars {
-                    b.backdrop = None;
+                    b.backdrop_old = true;
                     b.popup_backdrop = None;
                 }
                 reads().clear();

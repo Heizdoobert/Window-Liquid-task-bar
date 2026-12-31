@@ -107,26 +107,34 @@ messages! {
 /// scale. A dock that went, or whose screen or scale changed, matches no earlier answer.
 pub type ScreenKey = (isize, [i32; 4], u32);
 
+/// Which of a screen's two wallpaper pictures a read is for: the strip along its dock, or the
+/// part its pop-ups need beyond that.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Strip {
+    Dock,
+    Panel,
+}
+
 /// What is asked of the `wallpaper` thread and what it answered, shared between it and the UI
 /// thread. At most one request per screen, the newest, and one thread.
-pub struct Reads<J, A> {
+pub struct Reads<J, A, K = ScreenKey> {
     /// Per screen, the request no answer was collected for: its number, the job, and whether the
     /// thread has it.
-    asked: Vec<(ScreenKey, u64, J, bool)>,
+    asked: Vec<(K, u64, J, bool)>,
     /// Answers not collected yet. None: the read failed.
-    answers: Vec<(ScreenKey, u64, Option<A>)>,
+    answers: Vec<(K, u64, Option<A>)>,
     last: u64,
     busy: bool,
 }
 
-impl<J: Clone, A> Reads<J, A> {
+impl<J: Clone, A, K: Copy + PartialEq> Reads<J, A, K> {
     pub const fn new() -> Self {
         Reads { asked: Vec::new(), answers: Vec::new(), last: 0, busy: false }
     }
 
     /// Asks for `job`, in place of what was asked for that screen before. True when no thread is
     /// running: the caller starts one, or calls `clear` and `idle` if it cannot.
-    pub fn ask(&mut self, key: ScreenKey, job: J) -> bool {
+    pub fn ask(&mut self, key: K, job: J) -> bool {
         self.last += 1;
         self.asked.retain(|a| a.0 != key);
         self.asked.push((key, self.last, job, false));
@@ -134,12 +142,12 @@ impl<J: Clone, A> Reads<J, A> {
     }
 
     /// What is asked for a screen and not collected yet.
-    pub fn asked(&self, key: ScreenKey) -> Option<&J> {
+    pub fn asked(&self, key: K) -> Option<&J> {
         self.asked.iter().find(|a| a.0 == key).map(|a| &a.2)
     }
 
     /// The thread's next job. None: it is to end (a later `ask` starts another).
-    pub fn take(&mut self) -> Option<(ScreenKey, u64, J)> {
+    pub fn take(&mut self) -> Option<(K, u64, J)> {
         let next = self.asked.iter_mut().find(|a| !a.3);
         self.busy = next.is_some();
         next.map(|a| {
@@ -152,12 +160,12 @@ impl<J: Clone, A> Reads<J, A> {
         self.busy = false;
     }
 
-    fn current(&self, key: ScreenKey, n: u64) -> bool {
+    fn current(&self, key: K, n: u64) -> bool {
         self.asked.iter().any(|a| a.0 == key && a.1 == n)
     }
 
     /// The thread's answer to request `n`. False when it is out of date, and dropped.
-    pub fn answer(&mut self, key: ScreenKey, n: u64, answer: Option<A>) -> bool {
+    pub fn answer(&mut self, key: K, n: u64, answer: Option<A>) -> bool {
         let current = self.current(key, n);
         if current {
             self.answers.retain(|a| a.0 != key);
@@ -168,13 +176,13 @@ impl<J: Clone, A> Reads<J, A> {
 
     /// The UI thread could not be told of the answer to `n`: the request is forgotten, to be
     /// asked again when it is next needed.
-    pub fn give_up(&mut self, key: ScreenKey, n: u64) {
+    pub fn give_up(&mut self, key: K, n: u64) {
         self.asked.retain(|a| (a.0, a.1) != (key, n));
         self.answers.retain(|a| (a.0, a.1) != (key, n));
     }
 
     /// The answers that are still wanted; their requests are done.
-    pub fn collect(&mut self) -> Vec<(ScreenKey, Option<A>)> {
+    pub fn collect(&mut self) -> Vec<(K, Option<A>)> {
         let mut out = Vec::new();
         for (key, n, answer) in std::mem::take(&mut self.answers) {
             if self.current(key, n) {
@@ -192,7 +200,7 @@ impl<J: Clone, A> Reads<J, A> {
     }
 }
 
-impl<J: Clone, A> Default for Reads<J, A> {
+impl<J: Clone, A, K: Copy + PartialEq> Default for Reads<J, A, K> {
     fn default() -> Self {
         Self::new()
     }
@@ -435,6 +443,19 @@ mod tests {
         r.clear();
         r.idle();
         assert!(r.ask(A, 4));
+    }
+
+    #[test]
+    fn a_dock_strip_and_a_panel_read_of_one_screen_do_not_replace_each_other() {
+        let mut r = Reads::<u8, u8, (ScreenKey, Strip)>::new();
+        r.ask((A, Strip::Dock), 1);
+        r.ask((A, Strip::Panel), 2);
+        r.ask((A, Strip::Dock), 3);
+        assert_eq!((r.asked((A, Strip::Dock)), r.asked((A, Strip::Panel))), (Some(&3), Some(&2)));
+        while let Some((key, n, job)) = r.take() {
+            assert!(r.answer(key, n, Some(job * 10)));
+        }
+        assert_eq!(r.collect(), [((A, Strip::Panel), Some(20)), ((A, Strip::Dock), Some(30))]);
     }
 
     #[test]

@@ -117,6 +117,8 @@ pub struct Bar {
     /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
     /// it was last made for (x, y, w, h).
     pub backdrop: Option<crate::liquid::Backdrop>,
+    /// `backdrop` is of an older wallpaper or look: it serves until the new one is read.
+    pub backdrop_old: bool,
     pub glass_at: (i32, i32, i32, i32),
     /// The same for the part of the screen a pop-up needs that `backdrop` does not reach.
     pub popup_backdrop: Option<crate::liquid::Backdrop>,
