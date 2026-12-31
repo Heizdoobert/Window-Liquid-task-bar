@@ -129,6 +129,20 @@ pub(crate) fn tinted(rgb: u32, phase: Phase, bright: bool) -> [u8; 3] {
     [of(r, 0), of(g, 1), of(b, 2)]
 }
 
+/// The snowman's white and its shaded side from dusk on: soft blue-white, as the snow is, and
+/// not the night's tint, which turns white into a water blue.
+fn snowman(c: u8, phase: Phase) -> Option<[u8; 3]> {
+    let rgb = match (phase, c) {
+        (Phase::Dusk, b'X') => 0xfbf2f2,
+        (Phase::Dusk, b'c') => 0xd2cce0,
+        (Phase::Night, b'X') => 0xdde6f8,
+        (Phase::Night, b'c') => 0xacbbe0,
+        _ => return None,
+    };
+    let [_, r, g, b] = u32::to_be_bytes(rgb);
+    Some([r, g, b])
+}
+
 /// The sprite called `name` at `moment`, outlined and cut to what shows.
 pub fn picture(name: &str, moment: Moment) -> Option<Picture> {
     let grid = SPRITES.iter().find(|s| s.0 == name)?.1;
@@ -138,7 +152,9 @@ pub fn picture(name: &str, moment: Moment) -> Option<Picture> {
     let mut cells = vec![None; w * h];
     for (y, row) in grid.iter().enumerate() {
         for (x, c) in row.bytes().enumerate() {
-            cells[(y + 1) * w + x + 1] = shade(c, moment, bright);
+            // The snowman takes the soft colours of the snow he stands on.
+            let own = (name == "snowman").then(|| snowman(c, moment.phase)).flatten();
+            cells[(y + 1) * w + x + 1] = own.or_else(|| shade(c, moment, bright));
         }
     }
     let outline = match name {

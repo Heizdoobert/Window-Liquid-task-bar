@@ -196,12 +196,23 @@ fn snow(canvas: &mut Canvas, phase: Phase) {
         let down = 2 + i32::from((x / 7.0).sin() > 0.55) + drip;
         let (top, bottom) = (ABOVE - up.max(1) + curve, ABOVE + down + curve);
         for y in top..bottom {
-            let rgb = match y {
-                _ if y == bottom - 1 => 0xa9c2e6,
-                _ if y < top + 2 => 0xffffff,
-                _ => 0xe4eefb,
+            // Under side, lit top and body: by day and morning, at dusk and at night. Dusk and
+            // night have their own, soft blue-white, instead of the tint.
+            let (day, dusk, night) = match y {
+                _ if y == bottom - 1 => (0xa9c2e6, 0xa9a8c8, 0x8292bc),
+                _ if y < top + 2 => (0xffffff, 0xfbf2f2, 0xdde6f8),
+                _ => (0xe4eefb, 0xded9ea, 0xbccaea),
             };
-            canvas.dot(c, y, tinted(rgb, phase, false), 255);
+            let own = |rgb: u32| {
+                let [_, r, g, b] = rgb.to_be_bytes();
+                [r, g, b]
+            };
+            let rgb = match phase {
+                Phase::Dusk => own(dusk),
+                Phase::Night => own(night),
+                _ => tinted(day, phase, false),
+            };
+            canvas.dot(c, y, rgb, 255);
         }
     }
 }
@@ -367,6 +378,16 @@ mod tests {
         for day in [1, 8, 15] {
             assert!(scene(Moment::at(6, day), 954).px.chunks(4).any(|c| c == dew), "{day}");
             assert!(!scene(Moment::at(13, day), 954).px.chunks(4).any(|c| c == dew), "{day}");
+        }
+    }
+
+    #[test]
+    fn snow_stays_white_after_dark() {
+        // (BGRA.) The lit tops of the snow at dusk and night, on the ground and on the snowman.
+        for (hour, lit) in [(18, [0xf2, 0xf2, 0xfb, 255]), (22, [0xf8, 0xe6, 0xdd, 255])] {
+            let moment = Moment::at(hour, 22);
+            assert!(scene(moment, 954).px.chunks(4).any(|c| c == lit), "{hour}");
+            assert!(picture("snowman", moment).unwrap().px.chunks(4).any(|c| c == lit), "{hour}");
         }
     }
 
