@@ -68,6 +68,8 @@ pub struct Config {
     /// place (0 to 1000 along the dock).
     pub shelf: bool,
     pub shelf_items: Vec<(String, u32)>,
+    /// A wooden frame instead of glass, for the bar only.
+    pub wood_frame: bool,
     /// A file name, never a path.
     pub theme: String,
     pub glass_mode: GlassMode,
@@ -98,6 +100,7 @@ impl Default for Config {
             garden: true,
             shelf: true,
             shelf_items: [("chest", 26), ("crops", 138), ("can", 286), ("pumpkin", 684)].map(|(n, at)| (n.to_owned(), at)).into(),
+            wood_frame: true,
             theme: "default".into(),
             // Not `Live` until its known faults are fixed (HANDOVER.md, C5 to C8).
             glass_mode: GlassMode::Wallpaper,
@@ -129,6 +132,7 @@ docked = false              # true: attached to the screen edge, not floating
 garden = true               # pixel art on the dock's top edge, by season and time of day
 shelf = true                # small things standing in the bar's free space
 shelf_items = ["chest 26", "crops 138", "can 286", "pumpkin 684"] # a name and a place, 0 to 1000 along the bar
+wood_frame = true           # a wooden frame instead of glass, for the bar only
 theme = "default"           # a theme's file name, not a path
 
 [glass]
@@ -192,6 +196,7 @@ fn read(doc: &DocumentMut) -> Result<Config, String> {
             "garden" => c.garden = flag(key, item)?,
             "shelf" => c.shelf = flag(key, item)?,
             "shelf_items" => c.shelf_items = shelf_items(key, item)?,
+            "wood_frame" => c.wood_frame = flag(key, item)?,
             "theme" => c.theme = checked(key, item, file_name)?,
             "glass" => {
                 for (k, item) in table(key, item)?.iter() {
@@ -613,6 +618,13 @@ mod tests {
         }
         assert!(parse(&format!("shelf_items = [{}]", "\"pot 1\",".repeat(25))).is_err());
         assert!(parse("shelf_items = \"pot 1\"").is_err() && parse("shelf = []").is_err());
+    }
+
+    #[test]
+    fn the_wooden_frame_is_on_unless_switched_off() {
+        assert!(parse("theme = \"default\"").unwrap().wood_frame);
+        let (text, c) = edit("wood_frame = true # mine\n", &Edit::Set("wood_frame".into(), json!(false))).unwrap();
+        assert_eq!((text.as_str(), c.wood_frame), ("wood_frame = false # mine\n", false));
     }
 
     #[test]

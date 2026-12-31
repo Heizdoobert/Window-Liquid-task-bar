@@ -52,6 +52,8 @@ const T_BEHIND: usize = 15;
 const T_BAND: usize = 16;
 /// Hides the pop-up once its closing motion is over.
 const T_POPUP_GONE: usize = 17;
+/// Under the wooden frame the bar needs no live glass: closes it once no panel does.
+const T_CAPTURE: usize = 18;
 
 /// Tries after the first to take the taskband.
 const BAND_RETRIES: u32 = 6;
@@ -646,7 +648,12 @@ fn draw_all(app: &mut App) {
         }
         crate::garden::sync(app, i);
         let (w, h) = (app.bars[i].w as u32, (app.bars[i].h + app.bars[i].room) as u32);
-        make_liquid(app, i);
+        if view::metrics(app).frame {
+            drop_bar_glass(app, i);
+        } else {
+            app.gfx.drop_raw(&format!("frame:{i}"));
+            make_liquid(app, i);
+        }
         if app.bars[i].surface.is_none() {
             app.bars[i].surface = drawn(app.gfx.surface(app.bars[i].hwnd, w, h));
         }
@@ -864,13 +871,29 @@ fn glass_behind(app: &mut App, x: i32, y: i32) {
     });
     if let Some(i) = on {
         open_behind(app, i);
+        // (Set again by each drawing of a panel: it fires some seconds after the last.)
+        if app.bars[i].behind.is_some() && view::metrics(app).frame {
+            set_timer(app.main, T_CAPTURE, 4000);
+        }
     }
+}
+
+/// The wooden frame is the bar's whole picture: its glass goes, the pictures and the maps.
+/// Panels keep their own, and read their own wallpaper.
+fn drop_bar_glass(app: &mut App, i: usize) {
+    for key in ["liquid", "bend", "light"] {
+        app.gfx.drop_raw(&format!("{key}:{i}"));
+    }
+    app.bars[i].backdrop = None;
+    app.bars[i].maps_for = None;
 }
 
 /// Takes the new pictures of what is behind the docks that are up. On WM_BEHIND, and before
 /// drawing: a watcher waits until its picture was taken.
 fn poll_behind(app: &mut App) {
     let mut lost = false;
+    // The wooden frame shows nothing of what is behind it: only panels are drawn again.
+    let framed = view::metrics(app).frame;
     for i in 0..app.bars.len() {
         let b = &mut app.bars[i];
         if b.shown <= 0.0 {
@@ -897,7 +920,7 @@ fn poll_behind(app: &mut App) {
                 if !std::mem::replace(&mut b.glass_seen, true) {
                     log("live glass first picture");
                 }
-                b.dirty = true;
+                b.dirty |= !framed;
                 // The launcher and pop-ups show the same picture.
                 app.launcher.dirty |= app.launcher.open;
                 app.popup.dirty |= app.popup.kind.is_some();
@@ -1697,6 +1720,21 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                             app.gfx.release_glass();
                         }
                         part("trim", platform::trim_working_set);
+                    }
+                }
+                T_CAPTURE => {
+                    // Not at once on closing: moving from label to label keeps it open.
+                    if app.popup.kind.is_none() && !app.launcher.open {
+                        kill_timer(app.main, T_CAPTURE);
+                        if view::metrics(app).frame && app.bars.iter().any(|b| b.behind.is_some()) {
+                            for b in &mut app.bars {
+                                b.behind = None;
+                                b.behind_tried = -1e9;
+                            }
+                            log("live glass off: the wooden frame needs none");
+                            show_in_captures(app);
+                            app.gfx.release_glass();
+                        }
                     }
                 }
                 T_RAISE => tray::raise(),

@@ -4,7 +4,7 @@
 
 use crate::draw::{Align, Color, Fit, Rect};
 use crate::glass;
-use liquid_look::sprites;
+use liquid_look::{frame, sprites};
 use crate::icons::icon;
 use crate::liquid::Shape;
 use crate::layout::{self, Badge, ButtonState, Edge, ItemIn, Layout, MENU_PAD, MENU_ROW, MENU_SEP, Metrics, Progress, Target};
@@ -114,7 +114,10 @@ pub fn centered(r: Rect, side: f32) -> Rect {
 pub fn metrics(app: &App) -> Metrics {
     let c = app.store.config();
     let m = Metrics::from_theme(app.themes.current(), c.size, c.docked);
-    Metrics { art: m.art && !crate::liquid::style().high_contrast(), ..m }
+    let plain = crate::liquid::style().high_contrast();
+    let frame = c.wood_frame && !plain;
+    // (The frame's posts stand where the end art would.)
+    Metrics { art: m.art && !plain && !frame, frame, ..m }
 }
 
 /// The screen edge the docks are on.
@@ -380,8 +383,13 @@ pub fn draw_bar(app: &mut App, i: usize) {
     let room = b.room as f32;
     let (w, h) = (b.w as f32, b.h as f32);
     let inset = edge(app).inset(room);
-    // The glass under everything: live (what is behind the dock) or from the wallpaper.
+    let m = metrics(app);
+    // The wooden frame draws with its own ink, put back when this is dropped.
+    let framed = m.frame.then(crate::liquid::framed);
+    // Under everything, the frame or the glass: live (what is behind the dock) or from the
+    // wallpaper.
     match b.behind.as_ref().filter(|x| x.has_frame) {
+        _ if m.frame => draw_frame(app, i, Rect::new(0.0, inset, w, h)),
         Some(live) => {
             let (x, y) = ((b.x - live.band.left) as f32, (b.y + b.slide_y - inset as i32 - live.band.top) as f32);
             let outline = dock_shape(app, i).outline();
@@ -398,12 +406,17 @@ pub fn draw_bar(app: &mut App, i: usize) {
         draw_art_ends(app, art, inset);
     }
     draw_shelf(app, i, &l, inset);
-    let m = metrics(app);
     let round = m.button_radius * s;
     let pressed = app.press.filter(|(b, _, _)| *b == i).map(|(_, sp, _)| sp);
     for p in &l.places {
         // The buttons sit in the dock, past any of the room for its shadow that is above it.
-        let r = Rect::new(p.rect.x, p.rect.y + inset, p.rect.w, p.rect.h);
+        let mut r = Rect::new(p.rect.x, p.rect.y + inset, p.rect.w, p.rect.h);
+        if m.frame {
+            // Marks, backgrounds and text stay on the parchment, between the rails.
+            let rail = (sprites::cell(h) * frame::RAIL) as f32;
+            let top = r.y.max(inset + rail);
+            (r.y, r.h) = (top, r.bottom().min(inset + h - rail) - top);
+        }
         let spot = spot_of(p.target);
         let active = match p.target {
             Target::Item(n) => app.active_window(n).is_some(),
@@ -440,6 +453,7 @@ pub fn draw_bar(app: &mut App, i: usize) {
             app.gfx.stroke(r.inset(1.0 * s), paint::tone(Fill::None, 0.92), round - 1.0 * s, 2.0 * s);
         }
     }
+    drop(framed);
     let elements = bar_elements(app, i, &l).into_iter().map(|(_, e)| e).collect();
     uia::publish(app.bars[i].hwnd, "Taskbar", elements);
 }
@@ -451,6 +465,8 @@ pub fn shelf_spots(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Rect)>
     let Some(b) = app.bars.get(i).filter(|_| c.shelf && !crate::liquid::style().high_contrast()) else { return Vec::new() };
     let (w, h) = (b.w as f32, b.h as f32);
     let k = sprites::cell(h);
+    // The frame's posts are taken; its bottom rail is where the items stand.
+    let ends = if metrics(app).frame { (k * frame::POST) as f32 } else { 0.0 };
     let moment = app.status.moment;
     let (names, items): (Vec<&'static str>, Vec<(u32, (u32, u32))>) = c
         .shelf_items
@@ -461,7 +477,7 @@ pub fn shelf_spots(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Rect)>
             Some((name, (*at, (p.w, p.h))))
         })
         .unzip();
-    layout::shelf(l, &items, w, h, k, 0.0).into_iter().map(|(n, r)| (names[n], r)).collect()
+    layout::shelf(l, &items, w, h, k, ends).into_iter().map(|(n, r)| (names[n], r)).collect()
 }
 
 /// A shelf item's picture at the moment, `k` pixels to a cell, inside `r` (which fits it).
@@ -477,13 +493,15 @@ pub fn draw_shelf_item(app: &mut App, name: &str, k: u32, r: Rect, opacity: f32)
     app.gfx.raw(&key, r, opacity);
 }
 
-/// The shelf: each item on the glass bar stands on a little wooden ledge.
+/// The shelf: each item on the glass bar stands on a little wooden ledge; on the frame its
+/// bottom rail is the ledge.
 fn draw_shelf(app: &mut App, i: usize, l: &Layout, inset: f32) {
     let spots = shelf_spots(app, i, l);
     let Some(b) = app.bars.get(i) else { return };
     let (w, k) = (b.w as f32, sprites::cell(b.h as f32));
     let cell = k as f32;
-    for (_, r) in &spots {
+    let ledges = if metrics(app).frame { &[] } else { &spots[..] };
+    for (_, r) in ledges {
         // Two cells wider than the item on both sides: ledges that touch become one.
         let (from, to) = ((r.x - 2.0 * cell).max(0.0), (r.right() + 2.0 * cell).min(w));
         for (row, colour) in [(0.0, 0xd99a55), (1.0, 0x74431f)] {
@@ -493,6 +511,17 @@ fn draw_shelf(app: &mut App, i: usize, l: &Layout, inset: f32) {
     for (name, r) in spots {
         draw_shelf_item(app, name, k, Rect::new(r.x, r.y + inset, r.w, r.h), 1.0);
     }
+}
+
+/// The wooden frame over the whole dock `at`, made again when the dock's size changes.
+fn draw_frame(app: &mut App, i: usize, at: Rect) {
+    let key = format!("frame:{i}");
+    let (w, h) = (at.w as u32, at.h as u32);
+    // (Also gone after the graphics were made again.)
+    if app.gfx.raw_size(&key) != Some((w, h)) {
+        app.gfx.put_raw(&key, w, h, &frame::pixels(w, h, sprites::cell(at.h)));
+    }
+    app.gfx.raw(&key, at, 1.0);
 }
 
 /// The pixel art at the dock's two ends, one picture pixel to a screen pixel.

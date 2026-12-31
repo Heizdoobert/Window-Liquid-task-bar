@@ -36,6 +36,22 @@ pub fn style() -> Rc<Style> {
     style()
 }
 
+/// The wooden frame's look (`Style::framed`), in force until this is dropped. For `draw_bar`
+/// alone: panels, menus and the launcher draw with the look kept here.
+pub struct Framed(Rc<Style>);
+
+pub fn framed() -> Framed {
+    let kept = style();
+    STYLE.with_borrow_mut(|s| *s = Some(Rc::new(kept.framed())));
+    Framed(kept)
+}
+
+impl Drop for Framed {
+    fn drop(&mut self) {
+        STYLE.with_borrow_mut(|s| *s = Some(self.0.clone()));
+    }
+}
+
 /// Works out the look from the settings and the system's state (`glass::system`, with `no_gpu`
 /// and `capture_lost` filled in). True when it changed: everything must then be drawn again.
 pub fn restyle(theme: Theme, config: ModeConfig, max_fps: u32, sys: glass::System) -> bool {

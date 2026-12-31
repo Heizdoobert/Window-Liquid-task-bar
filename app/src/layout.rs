@@ -8,7 +8,7 @@ use crate::draw::Rect;
 use crate::logic;
 use crate::taskgroup::{Combine, Show};
 use crate::traydata::TrayId;
-use liquid_look::decor;
+use liquid_look::{decor, frame, sprites};
 use liquid_look::theme::{EndArt, Theme};
 use std::ops::Range;
 
@@ -36,10 +36,12 @@ pub struct Metrics {
     pub strip: f32,
     /// Pixel art at both ends, where there is room to spare.
     pub art: bool,
+    /// The wooden frame instead of glass (`liquid_look::frame`): its posts stay free.
+    pub frame: bool,
 }
 
 impl Metrics {
-    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, button_radius: 12.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0, art: false };
+    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, button_radius: 12.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0, art: false, frame: false };
     pub const COMPACT: Metrics = Metrics { bar_h: 36.0, button: 32.0, icon: 16.0, small: 24.0, ..Metrics::STANDARD };
     pub const TOUCH: Metrics = Metrics { bar_h: 56.0, button: 48.0, icon: 28.0, small: 40.0, ..Metrics::STANDARD };
 
@@ -216,7 +218,15 @@ fn shown(items: &[ItemIn], k: usize) -> Vec<usize> {
 
 /// Places everything. Nothing is ever outside the dock, whatever its size.
 pub fn layout(i: &Input) -> Layout {
-    with_art(i).unwrap_or_else(|| place(i, (i.metrics.gap * i.scale).round()))
+    with_art(i).unwrap_or_else(|| place(i, inner(i)))
+}
+
+/// How far in from the dock's two ends the buttons start: past the frame's posts when it is on.
+fn inner(i: &Input) -> f32 {
+    let gap = (i.metrics.gap * i.scale).round();
+    let post = (sprites::cell(i.h) * frame::POST) as f32;
+    // (On a dock of a few buttons' width the buttons go over the posts rather than give way.)
+    if i.metrics.frame && i.w >= 10.0 * post { post.max(gap) } else { gap }
 }
 
 /// The layout with the art at both ends; None when it is off or anything would have to give way
@@ -657,7 +667,7 @@ pub fn app_room(i: &Input) -> usize {
     right.extend(i.tray.iter().map(|&t| (Target::Tray(t), small)));
     right.extend_from_slice(i.end);
     let taken = if right.is_empty() { 0.0 } else { row(&right, gap) + zone };
-    let room = i.w.max(0.0) - 2.0 * gap - taken;
+    let room = i.w.max(0.0) - 2.0 * inner(i) - taken;
     (((room + gap) / (button + gap)).max(0.0) as usize).saturating_sub(i.start.len())
 }
 
@@ -1044,6 +1054,8 @@ mod tests {
     #[test]
     fn nothing_outside_nothing_lost_nothing_overlaps() {
         let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), extreme()];
+        let framed = |m: Metrics| Metrics { frame: true, ..m };
+        let metrics = metrics.into_iter().chain([framed(Metrics::STANDARD), framed(Metrics::TOUCH), framed(extreme())]);
         let mut seen = 0;
         for metrics in metrics {
             for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
@@ -1087,6 +1099,30 @@ mod tests {
             }
         }
         assert!(seen > 10_000);
+    }
+
+    #[test]
+    fn a_full_bar_stays_clear_of_the_posts() {
+        for base in [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked()] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                for width in [640.0, 1024.0, 1366.0, 1920.0, 3840.0] {
+                    for n in [0, 3, 12, 60, 200] {
+                        for (tray, media) in [(0, false), (30, true)] {
+                            let c = Case { metrics: Metrics { frame: true, ..base }, tray, media, ..Case::new(width, scale, n) };
+                            let (l, bar) = (c.run(), c.frame().bar);
+                            let post = (sprites::cell(bar.h) * frame::POST) as f32;
+                            for p in &l.places {
+                                assert!(p.rect.x >= post && p.rect.right() <= bar.w - post, "{base:?} x{scale} {width}px {n} apps: {p:?}");
+                            }
+                            // The outermost buttons still reach the screen's corner.
+                            let margin = (base.margin * scale).round();
+                            let last = l.places.last().unwrap();
+                            assert_eq!(last.hit.right(), bar.w + margin);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn arty(metrics: Metrics) -> Metrics {
@@ -1415,7 +1451,7 @@ mod tests {
 
     #[test]
     fn room_comes_from_the_width_and_is_exactly_what_fits() {
-        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), arty(Metrics::STANDARD), arty(Metrics::COMPACT), arty(Metrics::TOUCH)];
+        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), arty(Metrics::STANDARD), arty(Metrics::COMPACT), arty(Metrics::TOUCH), Metrics { frame: true, ..Metrics::STANDARD }, Metrics { frame: true, ..Metrics::TOUCH }];
         let tray = [TrayId::Window(1, 0), TrayId::Window(1, 1)];
         for metrics in metrics {
             for scale in [1.0f32, 1.25, 1.5, 2.0] {
