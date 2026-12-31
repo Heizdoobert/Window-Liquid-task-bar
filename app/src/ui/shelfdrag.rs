@@ -2,6 +2,8 @@
 //! The picture under the pointer is a small layered window of its own (`garden::ghost`): the page
 //! and the dock are two windows, and neither covers the way between them.
 
+use std::time::SystemTime;
+
 use liquid_look::sprites;
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
@@ -16,6 +18,8 @@ pub struct ShelfDrag {
     /// Where the button went down and where the pointer is, on the screen.
     start: (i32, i32),
     pointer: (i32, i32),
+    /// How far the pointer may stray and it is still a click: by the pressed window's scale.
+    slack: f32,
     moved: bool,
     /// Esc: the button is still held, and letting it go does nothing.
     dead: bool,
@@ -54,7 +58,7 @@ impl App {
     /// The button went down on the page's `n`-th tile, at `at` on the screen.
     pub fn shelf_press_tile(&mut self, n: usize, at: (i32, i32)) -> bool {
         let Some(&(name, _)) = sprites::SHELF.get(n) else { return false };
-        self.shelf_press(name, None, at)
+        self.shelf_press(name, None, self.popup.bar, at)
     }
 
     /// The button went down at `x`, `y` of dock `i` (dock pixels). With the decor page open any
@@ -66,15 +70,15 @@ impl App {
             return false;
         }
         let at = self.dock_point(i, x, y);
-        self.shelf_press(name, Some(from), at)
+        self.shelf_press(name, Some(from), i, at)
     }
 
-    fn shelf_press(&mut self, name: &'static str, from: Option<u32>, at: (i32, i32)) -> bool {
+    fn shelf_press(&mut self, name: &'static str, from: Option<u32>, bar: usize, at: (i32, i32)) -> bool {
         if from.is_none() && self.popup.kind != Some(PopupKind::Decor) {
             return false;
         }
         self.shelf_new_press();
-        self.shelf_drag = Some(ShelfDrag { name, from, start: at, pointer: at, moved: false, dead: false, target: None, ghost: None });
+        self.shelf_drag = Some(ShelfDrag { name, from, start: at, pointer: at, slack: 6.0 * self.scale(bar), moved: false, dead: false, target: None, ghost: None });
         true
     }
 
@@ -85,9 +89,8 @@ impl App {
 
     /// The pointer moved to `p` on the screen with the button held.
     pub fn shelf_move(&mut self, p: (i32, i32)) {
-        let slack = 6.0 * self.scale(self.popup.bar);
         let Some(d) = &mut self.shelf_drag else { return };
-        if d.dead || d.pointer == p || (!d.moved && (p.0 - d.start.0).abs().max((p.1 - d.start.1).abs()) as f32 <= slack) {
+        if d.dead || d.pointer == p || (!d.moved && (p.0 - d.start.0).abs().max((p.1 - d.start.1).abs()) as f32 <= d.slack) {
             return;
         }
         if self.popup.kind != Some(PopupKind::Decor) {
@@ -146,11 +149,11 @@ impl App {
         if !CLICKABLE.contains(&name) {
             return;
         }
-        match self.shelf_flipped.iter().position(|n| *n == name) {
+        match self.shelf_flipped.iter().position(|f| f.0 == name) {
             Some(n) => {
                 self.shelf_flipped.remove(n);
             }
-            None => self.shelf_flipped.push(name),
+            None => self.shelf_flipped.push((name, self.status.moment.phase, SystemTime::now())),
         }
         crate::log(&format!("action shelf click {name}"));
         // The page's tile shows the same.
@@ -188,7 +191,10 @@ impl App {
             self.store.flush();
             self.popup.dirty = true;
         }
-        self.dirty_bars();
+        // A press that went nowhere with the page closed changed nothing.
+        if d.lifted() {
+            self.dirty_bars();
+        }
         true
     }
 
@@ -212,7 +218,9 @@ impl App {
         unsafe {
             let _ = ReleaseCapture();
         }
-        self.dirty_bars();
+        if d.lifted() {
+            self.dirty_bars();
+        }
     }
 }
 

@@ -584,7 +584,7 @@ pub fn shelf_room(app: &App, i: usize, l: &Layout, name: &str) -> Option<u32> {
 
 /// The sprite shelf item `name` shows now: the hour's, unless a click changed it.
 fn form<'a>(app: &App, name: &'a str) -> &'a str {
-    layout::shelf_form(name, app.status.moment.phase, app.shelf_flipped.contains(&name))
+    layout::shelf_form(name, app.status.moment.phase, app.shelf_flipped.iter().any(|f| f.0 == name))
 }
 
 /// `name`'s picture now, shaded for the time of day; its greens stay summer's all year.
@@ -605,7 +605,7 @@ fn shelf_elements(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Element
             _ => continue,
         };
         let id = free_id(&format!("shelf:{name}"), out.iter().map(|(_, e)| e.id));
-        let rect = Rect::new(b.x as f32 + r.x, (b.y + b.slide_y) as f32 + r.y + edge(app).inset(b.room as f32), r.w, r.h);
+        let rect = Rect::new(b.x as f32 + r.x, (b.y + b.slide_y) as f32 + r.y, r.w, r.h);
         out.push((name, Element { id, name: format!("{label}, {status}"), status: status.into(), role: Role::Button, rect, focused: false }));
     }
     out

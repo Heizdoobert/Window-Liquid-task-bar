@@ -1,6 +1,9 @@
 //! Decisions that need nothing from Windows, so their tests run on any system.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use liquid_look::sprites::Phase;
 
 /// `v` kept between `lo` and `hi`. When they cross (a pop-up wider than its screen), `lo` wins:
 /// the left or top edge stays in view. (`clamp` panics then.)
@@ -47,6 +50,15 @@ pub fn place(order: &[String], key: &str) -> usize {
     order.iter().position(|o| o == key).unwrap_or(usize::MAX)
 }
 
+/// Whether a click on a shelf item, made at `then` in phase `was`, is over at `now` in phase
+/// `is`. The hour decides again with the next phase; the time covers a sleep or a hidden dock
+/// that ends in the same phase of a later day (a phase lasts 10 hours at most, and 14 lie between
+/// two of a kind). A clock set back counts the same way, so a small correction drops nothing.
+pub fn flip_over(was: Phase, is: Phase, then: SystemTime, now: SystemTime) -> bool {
+    let apart = now.duration_since(then).unwrap_or_else(|e| e.duration());
+    was != is || apart >= Duration::from_secs(10 * 3600)
+}
+
 /// The file `name` in the folder of the program `exe`, if it is there.
 pub fn beside(exe: &Path, name: &str, exists: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     Some(exe.parent()?.join(name)).filter(|p| exists(p))
@@ -77,6 +89,23 @@ pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_click_on_the_shelf_lasts_its_phase_only() {
+        use super::{Duration, Phase, SystemTime, flip_over};
+        let then = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+        let hours = |h: u64| Duration::from_secs(h * 3600);
+        let over = |is, now| flip_over(Phase::Day, is, then, now);
+        assert!(!over(Phase::Day, then));
+        assert!(over(Phase::Dusk, then + hours(1)));
+        assert!(!over(Phase::Day, then + hours(9)));
+        assert!(over(Phase::Day, then + hours(10)));
+        // 16:00, and awake again at 09:00 the next day.
+        assert!(over(Phase::Day, then + hours(17)));
+        // The clock set back: a little keeps the click, a day does not.
+        assert!(!over(Phase::Day, then - Duration::from_secs(2)));
+        assert!(over(Phase::Day, then - hours(24)));
+    }
+
     use super::*;
 
     #[test]
