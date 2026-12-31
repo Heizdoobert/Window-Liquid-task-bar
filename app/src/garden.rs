@@ -101,12 +101,29 @@ pub fn sync(app: &mut App, i: usize) {
     let now = crate::now();
     // Never a fade over a full-screen program: the garden is topmost.
     let at_once = still || (!wanted && (b.covered || g.full));
-    fade(&mut g.strength, now, wanted, at_once, crate::liquid::style().theme.motion.entrance);
+    fade(&mut g.strength, now, wanted, at_once);
     // The frames of the docks' slide pace the fade too; with no thread for them there is none.
     if !g.fading && !g.strength.settled(now) && !crate::start_slide(app.main) {
-        fade(&mut g.strength, now, wanted, true, crate::liquid::style().theme.motion.entrance);
+        fade(&mut g.strength, now, wanted, true);
     }
     g.fading = !g.strength.settled(now);
+    if wanted || g.fading {
+        // Before the window shows: it keeps the alpha it had when it was last hidden.
+        let alpha = (g.strength.value(now) * 255.0).round() as u8;
+        if alpha != g.alpha {
+            match set_alpha(window, alpha) {
+                Ok(()) => g.alpha = alpha,
+                // No fade then: the next draw sends the whole picture at where it was going.
+                // (With the alpha noted as that, nothing asks for this change again.)
+                Err(e) => {
+                    failed("fade", e);
+                    fade(&mut g.strength, now, wanted, true);
+                    (g.fading, g.key, g.alpha) = (false, None, if wanted { 255 } else { 0 });
+                    b.dirty = true;
+                }
+            }
+        }
+    }
     if !wanted && !g.fading {
         if g.shown {
             g.shown = false;
@@ -116,14 +133,6 @@ pub fn sync(app: &mut App, i: usize) {
             }
         }
         return;
-    }
-    // Before the window shows: it keeps the alpha it had when it was last hidden.
-    let alpha = (g.strength.value(now) * 255.0).round() as u8;
-    if alpha != g.alpha {
-        match set_alpha(window, alpha) {
-            Ok(()) => g.alpha = alpha,
-            Err(e) => failed("fade", e),
-        }
     }
     // Switched off: it fades where it is.
     let at = if on { at } else { g.at };
@@ -203,6 +212,8 @@ pub fn finish_fade(app: &mut App, i: usize) {
     let g = &mut app.bars[i].garden;
     if g.fading {
         g.strength = Animated::new(g.strength.target(), false);
+        // Or a fade this `sync` starts would count as running, with no frames to pace it.
+        g.fading = false;
         sync(app, i);
     }
 }

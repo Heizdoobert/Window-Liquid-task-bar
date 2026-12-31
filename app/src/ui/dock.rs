@@ -611,10 +611,11 @@ impl App {
                 self.move_bar(i);
             }
         }
+        // Before the fades: one of them may need the frames again.
+        crate::stop_slide(self.main);
         for i in 0..self.bars.len() {
             crate::garden::finish_fade(self, i);
         }
-        crate::stop_slide(self.main);
     }
 
     /// The pointer reached the dock's edge of an auto-hidden dock's screen.

@@ -33,13 +33,15 @@ pub const GARDEN_IN_MS: f32 = 160.0;
 pub const GARDEN_OUT_MS: f32 = 120.0;
 
 /// Aims a garden's strength (0 away, 1 full) at `shown`, from wherever it is; `at_once` ends
-/// there now. Asking again for where it already heads changes nothing.
-pub fn fade(strength: &mut Animated, now_ms: f64, shown: bool, at_once: bool, curve: Curve) {
+/// there now. Asking again for where it already heads changes nothing. Linear: an easing
+/// curve covers most of the way in the first frames, which looks like a pop.
+pub fn fade(strength: &mut Animated, now_ms: f64, shown: bool, at_once: bool) {
     let to = if shown { 1.0 } else { 0.0 };
     if at_once {
         *strength = Animated::new(to, false);
     } else {
-        strength.retarget(now_ms, to, if shown { GARDEN_IN_MS } else { GARDEN_OUT_MS }, curve);
+        let linear = Curve::from([0.0, 0.0, 1.0, 1.0]);
+        strength.retarget(now_ms, to, if shown { GARDEN_IN_MS } else { GARDEN_OUT_MS }, linear);
     }
 }
 
@@ -158,30 +160,29 @@ mod tests {
 
     #[test]
     fn a_garden_fades_reverses_from_the_middle_and_finishes() {
-        let curve = Curve::from([0.0, 0.0, 1.0, 1.0]);
         let mut a = Animated::new(0.0, false);
-        fade(&mut a, 1000.0, true, false, curve);
+        fade(&mut a, 1000.0, true, false);
+        assert!((a.value(1040.0) - 0.25).abs() < 0.01, "a quarter of the time, a quarter of the way");
         // Asked again on every sync: no new start.
-        fade(&mut a, 1080.0, true, false, curve);
+        fade(&mut a, 1080.0, true, false);
         assert!((a.value(1080.0) - 0.5).abs() < 1e-3);
         assert!(!a.settled(1159.0) && a.settled(1160.0));
         let before = a.value(1080.0);
-        fade(&mut a, 1080.0, false, false, curve);
+        fade(&mut a, 1080.0, false, false);
         assert_eq!(a.value(1080.0), before, "no jump");
-        assert!(a.value(1100.0) < before);
+        assert!((a.value(1110.0) - before * 0.75).abs() < 0.01, "and on the way out");
         assert!(!a.settled(1199.0) && a.settled(1200.0));
         assert_eq!(a.value(1200.0), 0.0);
     }
 
     #[test]
     fn a_garden_without_motion_or_under_full_screen_changes_at_once() {
-        let curve = Curve::from([0.0, 0.0, 1.0, 1.0]);
         let mut a = Animated::new(0.0, false);
-        fade(&mut a, 0.0, true, true, curve);
+        fade(&mut a, 0.0, true, true);
         assert!(a.settled(0.0) && a.value(0.0) == 1.0);
         // Cuts a fade already on its way out.
-        fade(&mut a, 10.0, false, false, curve);
-        fade(&mut a, 20.0, false, true, curve);
+        fade(&mut a, 10.0, false, false);
+        fade(&mut a, 20.0, false, true);
         assert!(a.settled(20.0) && a.value(20.0) == 0.0);
     }
 
