@@ -3,21 +3,31 @@
 //! same for Linux.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::error::Error;
+use std::mem::ManuallyDrop;
 use std::path::PathBuf;
 
 use liquid_mini::memory::Level;
 use liquid_mini::place::Rect;
 use liquid_mini::qa as test_page;
+use liquid_mini::track::{CLEAR_AFTER, Songs};
 use tao::window::Window;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, POINT, RECT, WAIT_OBJECT_0};
+use webview2_com::Microsoft::Web::WebView2::Win32::{
+    COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, ICoreWebView2_13, ICoreWebView2Profile2,
+};
+use webview2_com::{ClearBrowsingDataCompletedHandler, DocumentTitleChangedEventHandler, take_pwstr};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, POINT, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint};
 use windows::Win32::System::Threading::{CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow, MB_ICONERROR, MessageBoxW, SW_SHOWNORMAL};
-use windows::core::{HSTRING, PCWSTR, w};
+use windows::Win32::UI::WindowsAndMessaging::{
+    ASFW_ANY, AllowSetForegroundWindow, GA_ROOT, GetAncestor, IsIconic, IsWindowVisible, KillTimer, MB_ICONERROR,
+    MessageBoxW, SW_SHOWNORMAL, SetTimer,
+};
+use windows::core::{HSTRING, Interface as _, PCWSTR, PWSTR, w};
 use wry::http::{Response, header};
-use wry::{MemoryUsageLevel, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
+use wry::{MemoryUsageLevel, WebContext, WebView, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows};
 
 /// Where WebView2 serves the `qa` protocol.
 const QA_ORIGIN: &str = "http://qa.localhost/";
@@ -35,6 +45,11 @@ pub fn data_dir(qa: bool) -> Result<PathBuf, Box<dyn Error>> {
     }
     let local = std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not set")?;
     Ok(PathBuf::from(local).join("liquid-taskbar").join("mini"))
+}
+
+/// A builder for the web view that keeps its data in `data`.
+pub fn web_view_builder(context: &mut Option<WebContext>, data: PathBuf) -> WebViewBuilder<'_> {
+    WebViewBuilder::new_with_web_context(context.insert(WebContext::new(Some(data))))
 }
 
 /// Serves the page of a QA run and its clip, and says where.
@@ -72,6 +87,90 @@ pub fn set_memory_level(view: &WebView, level: Level) -> wry::Result<()> {
         Level::Normal => MemoryUsageLevel::Normal,
         Level::Low => MemoryUsageLevel::Low,
     })
+}
+
+type Clear = Box<dyn FnOnce()>;
+
+thread_local! {
+    /// The clear that waits for its timer, on the UI thread. Never dropped with the thread: one
+    /// still waiting at Quit would release COM objects while the process is being torn down.
+    static PENDING: RefCell<ManuallyDrop<Option<Clear>>> = const { RefCell::new(ManuallyDrop::new(None)) };
+}
+
+/// Runs the pending clear. The message loop calls this on the thread that set the timer, which
+/// is the one WebView2 wants.
+unsafe extern "system" fn timer_fired(_: HWND, _: u32, timer: usize, _: u32) {
+    // SAFETY: the thread's own timer, which would fire again.
+    let _ = unsafe { KillTimer(None, timer) };
+    if let Some(clear) = ManuallyDrop::into_inner(PENDING.take()) {
+        clear();
+    }
+}
+
+/// Drops WebView2's disk cache a moment after each new song, while the window is hidden or
+/// minimized. Only that: cookies, storage and service workers stay.
+pub fn clear_cache_on_new_song(view: &WebView, log: impl Fn(&str) + Clone + Send + 'static) {
+    let (page, controller) = (view.webview(), view.controller());
+    // SAFETY: COM calls on the UI thread, which made the web view.
+    let profile = page
+        .cast::<ICoreWebView2_13>()
+        .and_then(|page| unsafe { page.Profile() })
+        .and_then(|profile| profile.cast::<ICoreWebView2Profile2>());
+    // An older runtime cannot clear: said once, here.
+    let profile = match profile {
+        Ok(profile) => profile,
+        Err(e) => return log(&format!("cache not cleared: {e}")),
+    };
+    let failed = log.clone();
+    let mut songs = Songs::default();
+    let heard = DocumentTitleChangedEventHandler::create(Box::new(move |page, _| {
+        let Some(page) = page else { return Ok(()) };
+        let mut title = PWSTR::null();
+        // SAFETY: WebView2 allocates the string; `take_pwstr` frees it.
+        unsafe { page.DocumentTitle(&mut title)? };
+        // One at a time, so skipping through songs clears no more than once every `CLEAR_AFTER`.
+        if !songs.is_new(&take_pwstr(title)) || PENDING.with_borrow(|clear| clear.is_some()) {
+            return Ok(());
+        }
+        let (controller, profile, log) = (controller.clone(), profile.clone(), log.clone());
+        let clear = move || {
+            let mut parent = HWND::default();
+            // SAFETY: COM and window calls on the UI thread.
+            let shown = unsafe {
+                controller.ParentWindow(&mut parent).is_ok() && {
+                    let window = GetAncestor(parent, GA_ROOT);
+                    IsWindowVisible(window).as_bool() && !IsIconic(window).as_bool()
+                }
+            };
+            // A window that is shown stays as it is.
+            if shown {
+                return;
+            }
+            let done = log.clone();
+            let handler = ClearBrowsingDataCompletedHandler::create(Box::new(move |result| {
+                match result {
+                    Ok(()) => done("cache cleared"),
+                    Err(e) => done(&format!("cache not cleared: {e}")),
+                }
+                Ok(())
+            }));
+            // SAFETY: as above.
+            if let Err(e) = unsafe { profile.ClearBrowsingData(COREWEBVIEW2_BROWSING_DATA_KINDS_DISK_CACHE, &handler) }
+            {
+                log(&format!("cache not cleared: {e}"));
+            }
+        };
+        // SAFETY: a timer of this thread, with no window.
+        if unsafe { SetTimer(None, 0, CLEAR_AFTER.as_millis() as u32, Some(timer_fired)) } != 0 {
+            PENDING.set(ManuallyDrop::new(Some(Box::new(clear))));
+        }
+        Ok(())
+    }));
+    let mut token = 0;
+    // SAFETY: as above; the web view keeps the handler.
+    if let Err(e) = unsafe { page.add_DocumentTitleChanged(&heard, &mut token) } {
+        failed(&format!("cache not cleared: {e}"));
+    }
 }
 
 /// What another start asks of the running copy.

@@ -19,7 +19,7 @@ use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::{Window, WindowBuilder};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use wry::{NewWindowResponse, WebContext, WebViewBuilder};
+use wry::NewWindowResponse;
 
 use crate::platform::{self, Ask};
 
@@ -140,8 +140,8 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
         .with_visible(false)
         .build(&event_loop)?;
 
-    let mut context = WebContext::new(Some(data.join("webview")));
-    let mut builder = WebViewBuilder::new_with_web_context(&mut context);
+    let mut context = None;
+    let mut builder = platform::web_view_builder(&mut context, data.join("webview"));
     let mut local = None;
     if qa {
         let (served, origin) = platform::qa_page(builder)?;
@@ -166,6 +166,10 @@ pub fn run(qa: bool, ask: Ask) -> Result<(), Box<dyn Error>> {
         let log = log.clone();
         move |address| route(address, local.as_deref(), &log)
     })?;
+    platform::clear_cache_on_new_song(&webview, {
+        let log = log.clone();
+        move |text| log.line(text)
+    });
     if !background {
         show(&window);
     }

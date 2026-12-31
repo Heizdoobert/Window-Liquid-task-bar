@@ -1,6 +1,7 @@
 //! What Linux answers: one running copy, the data folder, the web view, the default browser
 //! and an error box. `platform.rs` is the same for Windows.
 
+use std::cell::{Cell, RefCell};
 use std::error::Error;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read as _, Write as _};
@@ -19,14 +20,17 @@ use gtk::prelude::*;
 use javascriptcore::ValueExt as _;
 use liquid_mini::place::Rect;
 use liquid_mini::search::{self, Request};
+use liquid_mini::track::{CLEAR_AFTER, Songs};
 use liquid_mini::{policy, qa as test_page, xdg};
 use tao::platform::unix::WindowExtUnix as _;
 use tao::window::Window;
 use webkit2gtk::{
-    NavigationPolicyDecision, NavigationPolicyDecisionExt as _, NetworkError, PolicyDecisionExt as _,
+    CookieManagerExt as _, CookiePersistentStorage, MemoryPressureSettings, NavigationPolicyDecision,
+    NavigationPolicyDecisionExt as _, NetworkError, PolicyDecisionExt as _,
     PolicyDecisionType, PolicyError, ResponsePolicyDecision, ResponsePolicyDecisionExt as _, URIRequestExt as _, URIResponseExt as _, WebViewExt as _,
+    WebsiteDataManager, WebsiteDataManagerExt as _, WebsiteDataManagerExtManual as _, WebsiteDataTypes,
 };
-use wry::{WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _};
+use wry::{WebContext, WebView, WebViewBuilder, WebViewBuilderExtUnix as _, WebViewExtUnix as _};
 
 /// The name of the program to the desktop: the window's application ID and
 /// `liquid-mini.desktop`.
@@ -35,6 +39,10 @@ const APP_ID: &str = "liquid-mini";
 /// How many queues to the graphics card CUDA sets up, 8 if not told. NVIDIA's video decoder runs
 /// on CUDA and one is enough for it; each of the others takes about 10 MB of memory.
 const CUDA_QUEUES: &str = "CUDA_DEVICE_MAX_CONNECTIONS";
+
+/// In MB. WebKit starts to drop what it can make again (decoded pictures, compiled scripts,
+/// garbage) when the web process uses a third of this, and drops more at half.
+const MEMORY_LIMIT: u32 = 1500;
 
 /// What another start asks of the running copy.
 pub enum Ask {
@@ -303,6 +311,28 @@ pub fn data_dir(qa: bool) -> Result<PathBuf, Box<dyn Error>> {
     Ok(data.join("liquid-taskbar").join("mini"))
 }
 
+/// A builder for the web view that keeps its data in `data`, where wry would keep it.
+///
+/// WebKit takes the memory limit only while its context is made, and wry makes its own with no
+/// way in. A view does take the context of a view it is related to, so there is one of those,
+/// never shown. wry's context goes unused: `incognito` only keeps that one off the disk.
+pub fn web_view_builder(_: &mut Option<WebContext>, data: PathBuf) -> WebViewBuilder<'_> {
+    let mut memory = MemoryPressureSettings::new();
+    memory.set_memory_limit(MEMORY_LIMIT);
+    // Never end the page, and the music with it.
+    memory.set_kill_threshold(0.0);
+    // The folders, the cookie file and its format are those of wry's own context: with others
+    // the user would be signed out.
+    let folder = data.to_string_lossy();
+    let store = WebsiteDataManager::builder().base_cache_directory(&*folder).base_data_directory(&*folder).build();
+    if let Some(cookies) = store.cookie_manager() {
+        cookies.set_persistent_storage(&data.join("cookies").to_string_lossy(), CookiePersistentStorage::Text);
+    }
+    let context =
+        webkit2gtk::WebContext::builder().website_data_manager(&store).memory_pressure_settings(&memory).build();
+    WebViewBuilder::new().with_incognito(true).with_related_view(webkit2gtk::WebView::with_context(&context))
+}
+
 /// Serves the page of a QA run and its clip, and says where. On the loopback address:
 /// WebKitGTK's player does not read a protocol of the program's own.
 pub fn qa_page(builder: WebViewBuilder<'_>) -> Result<(WebViewBuilder<'_>, String), Box<dyn Error>> {
@@ -366,6 +396,38 @@ pub fn build_web_view(
         true
     });
     Ok(web_view)
+}
+
+/// Drops WebKit's cached responses a moment after each new song, while the window is hidden.
+/// Only the two caches: cookies, storage and service workers stay.
+pub fn clear_cache_on_new_song(view: &WebView, log: impl Fn(&str) + Clone + Send + 'static) {
+    let songs = RefCell::new(Songs::default());
+    // One at a time, so skipping through songs clears no more than once every `CLEAR_AFTER`.
+    let waiting = Rc::new(Cell::new(false));
+    view.webview().connect_title_notify(move |page| {
+        if !page.title().is_some_and(|title| songs.borrow_mut().is_new(&title)) || waiting.replace(true) {
+            return;
+        }
+        let (page, waiting, log) = (page.clone(), waiting.clone(), log.clone());
+        gtk::glib::timeout_add_local_once(CLEAR_AFTER, move || {
+            waiting.set(false);
+            // A window that is shown stays as it is.
+            if page.is_mapped() {
+                return;
+            }
+            let Some(store) = page.website_data_manager() else { return };
+            store.clear(
+                WebsiteDataTypes::MEMORY_CACHE | WebsiteDataTypes::DISK_CACHE,
+                // All of it: the span only reaches back from now, never to older entries alone.
+                gtk::glib::TimeSpan::from_seconds(0),
+                None::<&gtk::gio::Cancellable>,
+                move |done| match done {
+                    Ok(()) => log("cache cleared"),
+                    Err(e) => log(&format!("cache not cleared: {e}")),
+                },
+            );
+        });
+    });
 }
 
 /// A Wayland window cannot place itself, so nothing is asked about the screen and the window
