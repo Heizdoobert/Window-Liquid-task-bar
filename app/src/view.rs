@@ -346,7 +346,7 @@ pub fn more_menu(app: &mut App, i: usize) -> (Vec<MenuLine>, Vec<Pick>) {
     let hidden = bar_layout(app, i).hidden;
     let (mut lines, mut picks) = (Vec::new(), Vec::new());
     let mut add = |text: String, checked: bool, image: Option<std::path::PathBuf>, pick: Pick| {
-        lines.push(MenuLine { cmd: PICK + picks.len() as u32, text, checked, icon: Some("app"), image, toggle: false });
+        lines.push(MenuLine { cmd: PICK + picks.len() as u32, text, checked, icon: Some("app"), image, toggle: false, keys: "" });
         picks.push(pick);
     };
     for t in hidden {
@@ -1191,7 +1191,8 @@ fn popup_elements(app: &App) -> Vec<(PopupSpot, Element)> {
                     (false, true) => "checked",
                     (false, false) => "",
                 };
-                (format!("menu:{n}:{}", l.text), l.text.clone(), state, Role::MenuItem)
+                let name = if l.keys.is_empty() { l.text.clone() } else { format!("{}, {}", l.text, l.keys) };
+                (format!("menu:{n}:{}", l.text), name, state, Role::MenuItem)
             }
             _ => continue,
         };
@@ -1212,6 +1213,8 @@ pub fn popup_spot_by_id(app: &App, id: i32) -> Option<PopupSpot> {
 const MENU_HEAD: f32 = 28.0;
 /// From a row's left edge to its text: the room for an icon or a check mark.
 const MENU_TEXT_X: f32 = 40.0;
+/// Between a row's text and its shortcut.
+const MENU_KEYS_GAP: f32 = 24.0;
 
 fn menu_row_h(l: &crate::ui::MenuLine) -> f32 {
     match (l.cmd, l.text.is_empty()) {
@@ -1229,7 +1232,11 @@ fn menu_size(app: &mut App, room: f32, s: f32) -> (f32, f32) {
     let h = 2.0 * MENU_PAD * s + heights[v].iter().sum::<f32>();
     for l in &lines {
         if !l.text.is_empty() {
-            tw = tw.max(app.gfx.measure(&l.text, 13.0 * s, 400).0 / s);
+            let mut row = app.gfx.measure(&l.text, 13.0 * s, 400).0;
+            if !l.keys.is_empty() {
+                row += MENU_KEYS_GAP * s + app.gfx.measure(l.keys, 11.5 * s, 400).0;
+            }
+            tw = tw.max(row / s);
         }
     }
     let switch = if lines.iter().any(|l| l.toggle) { 44.0 } else { 0.0 };
@@ -1278,7 +1285,12 @@ fn draw_menu(app: &mut App, w: f32, tall: f32, s: f32, hits: &mut Vec<(PopupSpot
                 (None, false) => {}
             }
         }
-        let room = if l.toggle { 44.0 * s } else { 0.0 };
+        let mut room = if l.toggle { 44.0 * s } else { 0.0 };
+        if !l.keys.is_empty() {
+            let kw = app.gfx.measure(l.keys, 11.5 * s, 400).0.ceil();
+            app.gfx.text(l.keys, r.right() - 12.0 * s - kw, y + (h - 15.0 * s) / 2.0, kw, 11.5 * s, 400, paint::dim(on), Align::Left, 1, 0.0);
+            room = kw + MENU_KEYS_GAP * s;
+        }
         app.gfx.text(&l.text, x + MENU_TEXT_X * s, y + (h - 17.0 * s) / 2.0, rw - MENU_TEXT_X * s - 12.0 * s - room, 13.0 * s, 400, paint::text(on), Align::Left, 1, 0.0);
         if l.toggle {
             crate::panels::draw_switch(app, r.right() - 10.0 * s, y + h / 2.0, l.checked, false, s * 0.85);

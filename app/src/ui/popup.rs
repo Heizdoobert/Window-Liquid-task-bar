@@ -315,6 +315,8 @@ pub struct MenuLine {
     pub image: Option<PathBuf>,
     /// An on/off setting: drawn with a switch (on: `checked`).
     pub toggle: bool,
+    /// The keyboard shortcut that does the same, at the row's right end (empty: none).
+    pub keys: &'static str,
 }
 
 impl App {
@@ -382,7 +384,8 @@ impl App {
             with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
             with_icon(cmd::DECOR, "Decor", "grid"),
             sep(),
-            with_icon(cmd::QUIT, "Quit Glassbar", "quit"),
+            // The rescue key, which works when the dock does not.
+            MenuLine { keys: "Ctrl+Alt+Shift+R", ..with_icon(cmd::QUIT, "Quit Glassbar", "quit") },
         ]);
         self.show_menu(bar, spot, m, MenuOn::Bar);
     }
@@ -1443,7 +1446,7 @@ impl App {
 }
 
 fn line(cmd: u32, text: &str) -> MenuLine {
-    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false }
+    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false, keys: "" }
 }
 
 fn with_icon(cmd: u32, text: &str, icon: &'static str) -> MenuLine {
