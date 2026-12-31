@@ -331,13 +331,21 @@ pub enum IconSource {
     Shell(String),
     /// A program's own icon resource.
     Exe(String),
-    /// A window's icon handle (owned by its program; read at once).
+    /// A window, asked for its icon by the `icons` thread: a busy program can take a while.
     Window(isize),
+}
+
+/// What the `icons` thread did for one key.
+pub struct Saved {
+    pub key: String,
+    pub file: Option<PathBuf>,
+    /// No icon, and a window to ask closed first: another window of the app may give one.
+    pub window_gone: bool,
 }
 
 pub struct Icons {
     jobs: Sender<(String, Vec<IconSource>)>,
-    done: Receiver<(String, Option<PathBuf>)>,
+    done: Receiver<Saved>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -388,9 +396,11 @@ impl Icons {
                     let ok = sources.iter().any(|s| match s {
                         IconSource::Shell(name) => save_icon(name, &out),
                         IconSource::Exe(exe) => save_exe_icon(exe, &out),
-                        IconSource::Window(hicon) => crate::startmenu::save_hicon(*hicon, &out),
+                        // The handle stays the window's: copied into the PNG at once.
+                        IconSource::Window(w) => crate::startmenu::save_hicon(crate::tasks::window_icon(*w), &out),
                     });
-                    if tx.send((key, ok.then_some(out))).is_err() {
+                    let window_gone = !ok && sources.iter().any(|s| matches!(s, IconSource::Window(w) if !crate::tasks::exists(*w)));
+                    if tx.send(Saved { key, file: ok.then_some(out), window_gone }).is_err() {
                         break;
                     }
                     crate::post(notify, msg, 0);
@@ -404,7 +414,7 @@ impl Icons {
         let _ = self.jobs.send((key.to_owned(), sources));
     }
 
-    pub fn take(&self) -> Vec<(String, Option<PathBuf>)> {
+    pub fn take(&self) -> Vec<Saved> {
         self.done.try_iter().collect()
     }
 

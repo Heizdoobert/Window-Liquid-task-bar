@@ -88,6 +88,20 @@ pub fn clock_room(time: &str) -> String {
     room.replace("PM", "AM")
 }
 
+/// An event asks for the windows to be read. Some(when the first pending event came): start the
+/// timer over; None: leave it running, so that a stream of events can't put the read off without
+/// end. `first`: None with no read pending. Times in ms.
+pub fn refresh_since(first: Option<f64>, now: f64) -> Option<f64> {
+    let since = first.unwrap_or(now);
+    (now - since < 100.0).then_some(since)
+}
+
+/// Whether the active mark can move to the window now in front before the windows are read
+/// again: only to another window, and only to one that is listed.
+pub fn moves_mark(front: isize, marked: isize, listed: impl IntoIterator<Item = isize>) -> bool {
+    front != marked && listed.into_iter().any(|w| w == front)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,5 +198,21 @@ mod tests {
         assert!(!joins_input(false, false, 8, 8, false, false), "our own thread");
         assert!(!joins_input(false, false, 7, 8, true, false), "mouse button down");
         assert!(!joins_input(false, false, 7, 8, false, true), "switched off");
+    }
+
+    #[test]
+    fn only_a_listed_window_takes_the_mark_at_once() {
+        assert!(moves_mark(2, 1, [1, 2]));
+        assert!(!moves_mark(3, 1, [1, 2]), "not listed: the full read decides");
+        assert!(!moves_mark(1, 1, [1, 2]), "marked already");
+        assert!(!moves_mark(0, 1, [1, 2]), "nothing in front");
+    }
+
+    #[test]
+    fn a_stream_of_events_restarts_the_read_only_for_a_while() {
+        assert_eq!(refresh_since(None, 500.0), Some(500.0), "the first event");
+        assert_eq!(refresh_since(Some(500.0), 529.0), Some(500.0), "started over, to settle");
+        assert_eq!(refresh_since(Some(500.0), 599.0), Some(500.0));
+        assert_eq!(refresh_since(Some(500.0), 600.0), None, "left to run out");
     }
 }

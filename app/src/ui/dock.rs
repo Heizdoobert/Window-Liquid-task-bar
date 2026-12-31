@@ -8,6 +8,7 @@ use crate::messages::{slid, slide_clock};
 use crate::taskgroup::{self, Button};
 use crate::tasks::Task;
 use std::ops::Range;
+use std::path::Path;
 
 /// A place on the dock.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -318,18 +319,26 @@ impl App {
     fn want_icon(&mut self, it: &Item) {
         if let Some(e) = it.entry.and_then(|e| self.entries.get(e))
             && let Some(png) = &e.icon
-            && png.exists()
         {
-            self.icon_files.insert(it.icon_key.clone(), IconState::Ready(png.clone()));
-            return;
+            // Found once: the disk is not asked again at each rebuild.
+            if matches!(self.icon_files.get(&it.icon_key), Some(IconState::Ready(p)) if p == png) {
+                return;
+            }
+            if !self.bad_icons.contains(png) && png.exists() {
+                self.icon_files.insert(it.icon_key.clone(), IconState::Ready(png.clone()));
+                // The rebuild alone may change no button, and so draw none.
+                self.dirty_bars();
+                return;
+            }
         }
         if self.icon_files.contains_key(&it.icon_key) {
             return;
         }
         let saved = apps::icon_file(&self.cache, &it.icon_key);
         // One saved for a process number may be another program's, from an earlier run.
-        if saved.exists() && !it.icon_key.starts_with("pid:") {
+        if !self.bad_icons.contains(&saved) && saved.exists() && !it.icon_key.starts_with("pid:") {
             self.icon_files.insert(it.icon_key.clone(), IconState::Ready(saved));
+            self.dirty_bars();
             return;
         }
         let mut sources = Vec::new();
@@ -348,14 +357,14 @@ impl App {
         if self.qa
             && let Some(&w) = it.windows.first()
         {
-            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+            sources.push(IconSource::Window(w));
         }
         if let Some(e) = &it.exe {
             sources.push(IconSource::Exe(e.clone()));
             sources.push(IconSource::Shell(e.clone()));
         }
         if let Some(&w) = it.windows.first() {
-            sources.push(IconSource::Window(crate::tasks::window_icon(w)));
+            sources.push(IconSource::Window(w));
         }
         self.icon_files.insert(it.icon_key.clone(), IconState::Pending);
         self.icons.ask(&it.icon_key, sources);
@@ -363,10 +372,32 @@ impl App {
 
     /// Icons the `icons` thread saved.
     pub fn icons_ready(&mut self) {
-        for (key, file) in self.icons.take() {
-            self.icon_files.insert(key, file.map_or(IconState::Failed, IconState::Ready));
+        for s in self.icons.take() {
+            if s.window_gone {
+                // Asked again with a window that is there: the closed one is not listed by then.
+                self.icon_files.remove(&s.key);
+                crate::post(self.main.0 as isize, crate::messages::WM_REFRESH, 0);
+                continue;
+            }
+            if s.file.is_some() {
+                // The file may have been saved again where one could not be read.
+                self.gfx.retry_failed();
+            }
+            self.icon_files.insert(s.key, s.file.map_or(IconState::Failed, IconState::Ready));
         }
         self.dirty_bars();
+    }
+
+    /// A button's icon file could not be loaded. A deleted one is fetched again; one that is
+    /// there but unreadable is passed over once, then left to the app glyph.
+    pub fn icon_load_failed(&mut self, key: &str, path: &Path) {
+        crate::log(&format!("icon not loaded {key}"));
+        if !path.exists() || self.bad_icons.insert(path.to_path_buf()) {
+            self.icon_files.remove(key);
+            crate::post(self.main.0 as isize, crate::messages::WM_REFRESH, 0);
+        } else {
+            self.icon_files.insert(key.to_owned(), IconState::Failed);
+        }
     }
 
     pub fn icon_of(&self, key: &str) -> Option<&PathBuf> {
@@ -396,6 +427,23 @@ impl App {
         changed || rebuilt
     }
 
+    /// Another window is in front: one already listed is marked active and drawn at once. The
+    /// full read follows on its timer and asks Windows the same question, so the two agree.
+    pub fn mark_front(&mut self) {
+        // SAFETY: reads which window is in front.
+        let fg = unsafe { GetForegroundWindow() }.0 as isize;
+        if !logic::moves_mark(fg, self.tracker.foreground, self.tracker.tasks.iter().map(|t| t.hwnd)) {
+            return;
+        }
+        crate::log(&format!("front {fg}"));
+        self.tracker.foreground = fg;
+        self.tracker.flashing.retain(|w| *w != fg);
+        self.last_active.insert(fg, now());
+        self.dirty_bars();
+        // Open previews mark the window in front too.
+        self.popup.dirty = true;
+    }
+
     /// Windows changed (the shell hook, a foreground or minimize event).
     pub fn windows_changed(&mut self) {
         if self.read_windows() {
@@ -407,6 +455,21 @@ impl App {
             }
         }
         self.check_covered();
+    }
+
+    /// The pointer is on another spot: only the dock it left and the one it came to look
+    /// different. False when it is where it was.
+    pub fn set_hover(&mut self, on: Option<(usize, Spot)>) -> bool {
+        if on == self.hover {
+            return false;
+        }
+        for (bar, _) in self.hover.into_iter().chain(on) {
+            if let Some(b) = self.bars.get_mut(bar) {
+                b.dirty = true;
+            }
+        }
+        self.hover = on;
+        true
     }
 
     pub fn dirty_bars(&mut self) {

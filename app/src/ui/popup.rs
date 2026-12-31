@@ -728,14 +728,18 @@ impl App {
         self.move_popup();
     }
 
-    /// A slider moved to `frac` (0 to 1) of its width.
+    /// A slider moved to `frac` (0 to 1) of its width. A step that leaves what is shown as it
+    /// was draws nothing.
     pub fn slide(&mut self, which: u8, frac: f32) {
         let v = (frac.clamp(0.0, 1.0) * 100.0).round() as u32;
         match which {
             slider::VOLUME => {
-                if let Some(now) = status::set_volume(v) {
-                    self.status.volume = Some(now);
+                let Some(now) = status::set_volume(v) else { return };
+                if self.status.volume == Some(now) {
+                    return;
                 }
+                self.status.volume = Some(now);
+                // Every screen's dock shows the volume.
                 self.dirty_bars();
             }
             n if n >= slider::APP => {
@@ -745,13 +749,21 @@ impl App {
                 } else {
                     crate::mixer::set_app_volume(&a.key, v);
                 }
+                let was = (a.volume, a.muted);
                 a.volume = v;
                 if v > 0 {
                     a.muted = false;
                 }
+                if was == (a.volume, a.muted) {
+                    return;
+                }
             }
             _ => {
+                // Always sent: the value shown is one screen's, and it is set on every screen.
                 crate::controls::set_brightness(v, self.main.0 as isize);
+                if self.controls.brightness == Some(v) {
+                    return;
+                }
                 self.controls.brightness = Some(v);
             }
         }
@@ -1249,6 +1261,10 @@ impl App {
             crate::autohide_soon(self.main);
         }
         let Some(kind) = was else { return };
+        // A button can show that its panel or menu is open; not for a label or previews.
+        if !matches!(kind, PopupKind::Label(_) | PopupKind::Previews { .. }) {
+            self.dirty_bars();
+        }
         let covered = self.bars.get(self.popup.bar).is_some_and(|b| b.covered);
         let ms = crate::liquid::style().theme.motion.flyout_out;
         let now = crate::now();

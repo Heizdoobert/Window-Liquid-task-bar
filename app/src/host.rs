@@ -244,6 +244,16 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     }
 }
 
+/// Reads the windows again 30 ms after the last event, so what it reports has settled, but no
+/// later than `logic::refresh_since` allows.
+fn refresh_soon(main: HWND) {
+    let Some(since) = crate::logic::refresh_since(REFRESH_SINCE.get(), now()) else { return };
+    // SAFETY: a timer on our own window.
+    if unsafe { SetTimer(Some(main), T_REFRESH, 30, None) } != 0 {
+        REFRESH_SINCE.set(Some(since));
+    }
+}
+
 fn kill_timer(hwnd: HWND, id: usize) {
     // SAFETY: a timer on our own window.
     unsafe {
@@ -503,6 +513,11 @@ fn recover(app: &mut App) {
         return set_timer(app.main, T_REDRAW, 1000);
     }
     log(&format!("graphics made again{}", if app.gfx.software() { " (software)" } else { "" }));
+    // A lost device fails every picture: none of that says an icon file is bad. (`rebuild`
+    // dropped the pictures that failed.)
+    app.bad_icons.clear();
+    app.icon_files.retain(|_, s| *s != ui::IconState::Failed);
+    post(app.main.0 as isize, WM_REFRESH, 0);
     app.badges.sync(&mut app.gfx);
     app.tray_changed();
     restyle(app);
@@ -1700,7 +1715,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 app.dirty_bars();
             }
             // Created, destroyed, activated, title changed, ...: read the windows again soon.
-            _ => set_timer(app.main, T_REFRESH, 30),
+            _ => refresh_soon(app.main),
         }
         return Some(LRESULT(0));
     }
@@ -1742,6 +1757,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             match w.0 {
                 T_REFRESH => {
                     kill_timer(app.main, T_REFRESH);
+                    REFRESH_SINCE.set(None);
                     app.windows_changed();
                 }
                 T_STATUS => clock_tick(app),
@@ -1871,7 +1887,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_REFRESH => {
-            set_timer(app.main, T_REFRESH, 30);
+            // 1: another window is in front (`win_event`).
+            if w.0 == 1 {
+                app.mark_front();
+            }
+            refresh_soon(app.main);
             Some(LRESULT(0))
         }
         WM_DRAW => {
@@ -2143,13 +2163,12 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         }
         WM_QA_HOVER => {
             if let Some(spot) = Spot::from_code(w.0, &app.tray) {
-                app.hover = Some((0, spot));
+                app.set_hover(Some((0, spot)));
                 app.hover_popup(0, spot);
             } else {
-                app.hover = None;
+                app.set_hover(None);
                 app.hide_popup();
             }
-            app.dirty_bars();
             Some(LRESULT(0))
         }
         WM_QA_CMD => {
@@ -2220,6 +2239,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
 
 thread_local! {
     static EXPLORER: Cell<isize> = const { Cell::new(0) };
+    /// When the first event the running `T_REFRESH` timer waits for came; None: not running.
+    static REFRESH_SINCE: Cell<Option<f64>> = const { Cell::new(None) };
     /// A mouse button was down at the panel timer's last look (a press counts once).
     static PANEL_DOWN: Cell<bool> = const { Cell::new(true) };
 }
@@ -2270,9 +2291,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 return Some(LRESULT(0));
             }
             let now_on = spot.map(|sp| (i, sp));
-            if now_on != app.hover {
-                app.hover = now_on;
-                app.dirty_bars();
+            if app.set_hover(now_on) {
                 match spot {
                     // Moving along the dock with previews up: follow at once.
                     Some(sp @ Spot::Item(_)) if matches!(app.popup.kind, Some(PopupKind::Previews { .. } | PopupKind::Label(_))) => app.hover_popup(i, sp),
@@ -2299,9 +2318,8 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 return Some(LRESULT(0));
             }
             if app.press.is_none() {
-                app.hover = None;
+                app.set_hover(None);
                 kill_timer(app.main, T_HOVER);
-                app.dirty_bars();
             }
             Some(LRESULT(0))
         }
@@ -2545,6 +2563,8 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             }
             if msg == WM_LBUTTONDOWN && let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
                 app.popup.slide = Some(n);
+                // The knob shows that it is held, even when the value stays.
+                app.popup.dirty = true;
                 // SAFETY: captures the pointer for our own window while the slider is dragged.
                 unsafe { SetCapture(hwnd) };
                 slide_to(app, n);
@@ -2760,7 +2780,7 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         }
         return;
     }
-    post(main, WM_REFRESH, 0);
+    post(main, WM_REFRESH, usize::from(event == EVENT_SYSTEM_FOREGROUND));
 }
 
 /// The screen (`HMONITOR`) of the window in front when last seen (`watch_moves`).
@@ -3219,6 +3239,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         buttons: Vec::new(),
         icons,
         icon_files: Default::default(),
+        bad_icons: Default::default(),
         status: if qa { status::Status::qa() } else { status::Status::read() },
         tray: Vec::new(),
         hover: None,
