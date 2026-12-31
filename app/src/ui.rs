@@ -112,6 +112,9 @@ pub struct App {
     /// The window that had the keyboard before the dock took it (Win+T, Win+B); 0: none.
     pub keys_from: isize,
     pub mixer_at: std::time::Instant,
+    /// The wheel's small steps not yet a notch, and the dock it last turned on.
+    pub notches: logic::Notches<WheelOn>,
+    pub wheeled: usize,
     /// Sofa's program, when it is installed (QA: a made-up path), and its open windows.
     pub sofa: Option<std::path::PathBuf>,
     pub sofa_windows: Vec<isize>,
@@ -246,8 +249,15 @@ impl App {
             }
             // The open panel shows the volume, which another program may have changed.
             self.popup.dirty = true;
+            let tip = self.status.tip();
             // The battery's and the input language's buttons come and go with it.
             self.keep_focus(|app| app.status = s);
+            // A status tooltip that is up says the new values.
+            if matches!(&self.popup.kind, Some(PopupKind::Label(t)) if *t == tip)
+                && let Some((bar, spot @ (Spot::Net | Spot::Volume | Spot::Battery))) = self.hover
+            {
+                self.hover_popup(bar, spot);
+            }
             self.dirty_bars();
             self.check_room();
             self.fit_overflow();
@@ -317,6 +327,8 @@ impl App {
                 "wifi": self.controls.wifi,
                 "wired": self.controls.wired.iter().map(|w| json!({ "name": w.name, "enabled": w.enabled, "connected": w.connected })).collect::<Vec<_>>(),
                 "wlans": self.controls.wlans.iter().map(|w| json!({ "ssid": w.ssid, "connected": w.connected, "saved": w.saved, "secure": w.secure })).collect::<Vec<_>>(),
+                "join": self.controls.join.as_ref().map(|j| json!({ "ssid": j.ssid, "failed": j.failed })),
+                "refused": self.controls.refused,
             } }),
             Some(PopupKind::Sound) => json!({ "sound": {
                 "volume": self.status.volume.map(|v| v.0), "muted": self.status.volume.map(|v| v.1),

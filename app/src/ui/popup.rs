@@ -250,6 +250,15 @@ impl Popup {
     }
 }
 
+/// What the wheel last turned, for adding up its small steps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum WheelOn {
+    Volume,
+    Media,
+    /// A pop-up's slider.
+    Slider(u8),
+}
+
 /// What a menu was opened on.
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuOn {
@@ -306,6 +315,8 @@ pub struct MenuLine {
     pub image: Option<PathBuf>,
     /// An on/off setting: drawn with a switch (on: `checked`).
     pub toggle: bool,
+    /// The keyboard shortcut that does the same, at the row's right end (empty: none).
+    pub keys: &'static str,
 }
 
 impl App {
@@ -373,7 +384,8 @@ impl App {
             with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
             with_icon(cmd::DECOR, "Decor", "grid"),
             sep(),
-            with_icon(cmd::QUIT, "Quit Glassbar", "quit"),
+            // The rescue key, which works when the dock does not.
+            MenuLine { keys: "Ctrl+Alt+Shift+R", ..with_icon(cmd::QUIT, "Quit Glassbar", "quit") },
         ]);
         self.show_menu(bar, spot, m, MenuOn::Bar);
     }
@@ -595,12 +607,14 @@ impl App {
 
     // ---------- Pop-ups ----------
 
+    /// Nothing is open or dragged that a tooltip or previews would replace.
+    pub(super) fn tooltip_allowed(&self) -> bool {
+        self.drag.is_none() && !self.launcher.open && !self.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky())
+    }
+
     /// The pointer rested on a dock spot: its windows' previews, or its name.
     pub fn hover_popup(&mut self, bar: usize, spot: Spot) {
-        if self.drag.is_some() || self.launcher.open {
-            return;
-        }
-        if self.popup.kind.as_ref().is_some_and(|k| *k == PopupKind::Overflow || k.sticky()) {
+        if !self.tooltip_allowed() {
             return;
         }
         match spot {
@@ -770,6 +784,30 @@ impl App {
         self.popup.dirty = true;
     }
 
+    /// The wheel over the pop-up, on `at`: a slider moves 2 points a notch (not while one is
+    /// dragged), and a list or menu scrolls.
+    pub fn popup_wheel(&mut self, at: Option<PopupSpot>, delta: i32) {
+        if self.popup.slide.is_some() {
+            return;
+        }
+        match at {
+            Some(PopupSpot::Slider(which)) => {
+                let step = 2 * self.notches.add(WheelOn::Slider(which), delta);
+                let level = match which {
+                    slider::VOLUME => self.status.volume,
+                    n if n >= slider::APP => self.mixer.apps.get((n - slider::APP) as usize).map(|a| (a.volume, a.muted)),
+                    _ => self.controls.brightness.map(|b| (b, false)),
+                };
+                // (A muted slider draws at 0: turning it down changes nothing.)
+                if let Some((level, _)) = level.filter(|(_, muted)| step != 0 && !crate::logic::hushed(*muted, step)) {
+                    self.slide(which, (level as i32 + step) as f32 / 100.0);
+                }
+            }
+            _ if matches!(self.popup.kind, Some(PopupKind::Menu | PopupKind::Previews { .. })) => crate::view::scroll_popup(self, delta),
+            _ => {}
+        }
+    }
+
     /// Lets go of a held slider; false when none was. The volume `status_tick` held back under
     /// it is looked at again.
     pub fn end_slide(&mut self) -> bool {
@@ -884,6 +922,8 @@ impl App {
     /// settings, network page), the adapters and Wi-Fi networks, or the sound outputs and apps.
     /// What the threads find later redraws it (`controls_changed`).
     fn load_page(&mut self, kind: &PopupKind) {
+        crate::controls::forget_clicks();
+        self.controls = crate::controls::snapshot();
         match kind {
             PopupKind::Control | PopupKind::Network => {
                 crate::controls::refresh(self.main.0 as isize);
@@ -977,6 +1017,14 @@ impl App {
         if net.connected {
             return;
         }
+        // Clicked before: being joined, or not joined, and then Settings can mend its password.
+        if let Some(j) = self.controls.join.as_ref().filter(|j| j.ssid == net.ssid) {
+            if j.failed {
+                self.hide_popup();
+                status::open("ms-settings:network-wifi");
+            }
+            return;
+        }
         if net.saved || !net.secure {
             crate::controls::join_wlan(&net, self.main.0 as isize);
             self.controls = crate::controls::snapshot();
@@ -1030,7 +1078,7 @@ impl App {
         }
     }
 
-    fn show_label(&mut self, bar: usize, spot: Spot, text: String) {
+    pub(super) fn show_label(&mut self, bar: usize, spot: Spot, text: String) {
         self.popup.bar = bar;
         self.set_popup(Some(PopupKind::Label(text)), Some(spot));
     }
@@ -1415,7 +1463,7 @@ impl App {
 }
 
 fn line(cmd: u32, text: &str) -> MenuLine {
-    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false }
+    MenuLine { cmd, text: text.into(), checked: false, icon: None, image: None, toggle: false, keys: "" }
 }
 
 fn with_icon(cmd: u32, text: &str, icon: &'static str) -> MenuLine {

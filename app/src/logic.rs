@@ -102,6 +102,59 @@ pub fn moves_mark(front: isize, marked: isize, listed: impl IntoIterator<Item = 
     front != marked && listed.into_iter().any(|w| w == front)
 }
 
+/// A Wi-Fi network clicked on the network page: being joined, or not joined at the last look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Join {
+    pub ssid: String,
+    /// Which click: a look left over from an earlier one says nothing about this one.
+    pub seq: u32,
+    pub failed: bool,
+}
+
+/// The networks were looked at after click `seq`: a joined one is done with, and at the `last`
+/// look any other is called failed.
+pub fn settle(join: &mut Option<Join>, connected: impl Fn(&str) -> bool, seq: u32, last: bool) {
+    let Some(j) = join.as_mut().filter(|j| j.seq == seq) else { return };
+    if connected(&j.ssid) {
+        *join = None;
+    } else if last {
+        j.failed = true;
+    }
+}
+
+/// A turn down of something muted, which is ignored: setting a level unmutes, and turning down
+/// must never make sound.
+pub fn hushed(muted: bool, step: i32) -> bool {
+    muted && step < 0
+}
+
+/// Wheel turns made into whole notches (120 each): the many small ones of a precise touchpad
+/// add up, and another target or direction starts the sum over.
+pub struct Notches<T> {
+    on: Option<T>,
+    sum: i32,
+}
+
+impl<T> Default for Notches<T> {
+    fn default() -> Self {
+        Notches { on: None, sum: 0 }
+    }
+}
+
+impl<T: PartialEq> Notches<T> {
+    /// `delta` on `on`: the notches it completes, up positive.
+    pub fn add(&mut self, on: T, delta: i32) -> i32 {
+        if self.on.as_ref() != Some(&on) || self.sum.signum() * delta.signum() < 0 {
+            self.sum = 0;
+        }
+        self.on = Some(on);
+        self.sum += delta;
+        let n = self.sum / 120;
+        self.sum %= 120;
+        n
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,6 +168,35 @@ mod tests {
         assert_eq!(clock_room("21:47"), "00:00");
         assert_eq!(clock_room("9:05:07"), "00:00:00");
         assert_eq!(clock_room(""), "");
+    }
+
+    #[test]
+    fn a_join_fails_only_at_its_last_look() {
+        let mut j = Some(Join { ssid: "Cafe".into(), seq: 2, failed: false });
+        settle(&mut j, |_| false, 2, false);
+        settle(&mut j, |_| false, 1, true);
+        assert!(j.as_ref().is_some_and(|j| !j.failed), "not the last look, nor this click's");
+        settle(&mut j, |_| false, 2, true);
+        assert!(j.as_ref().is_some_and(|j| j.failed));
+        // A late join.
+        settle(&mut j, |n| n == "Cafe", 2, true);
+        assert_eq!(j, None);
+    }
+
+    #[test]
+    fn only_a_turn_down_of_something_muted_is_ignored() {
+        assert!(hushed(true, -2));
+        assert!(!hushed(true, 2) && !hushed(false, -2) && !hushed(false, 2));
+    }
+
+    #[test]
+    fn small_wheel_steps_add_up_to_a_notch() {
+        let mut w = Notches::default();
+        assert_eq!((w.add('a', 120), w.add('a', -240)), (1, -2));
+        assert_eq!((w.add('a', 50), w.add('a', 50), w.add('a', 50)), (0, 0, 1));
+        // 30 are left over; the other way, or another target, starts from nothing.
+        assert_eq!((w.add('a', -100), w.add('a', -20)), (0, -1));
+        assert_eq!((w.add('a', 100), w.add('b', 100), w.add('b', 20)), (0, 0, 1));
     }
 
     #[test]

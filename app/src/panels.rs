@@ -342,6 +342,7 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         first = false;
         for (n, a) in c.wired.iter().enumerate() {
             let sub = match (a.enabled, a.connected) {
+                _ if c.refused.as_ref() == Some(&a.name) => "Not changed",
                 (false, _) => "Off",
                 (true, false) => "No cable",
                 (true, true) => "Connected",
@@ -382,8 +383,11 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
                 // The signal: a weak network's name is fainter.
                 let a = 0.45 + 0.55 * (net.signal as f32 / 100.0);
                 draw_icon(app, "wifi", Rect::new(p + 2.0 * s, y + 17.0 * s, 16.0 * s, 16.0 * s), paint::tone(Fill::None, a), s);
+                let join = c.join.as_ref().filter(|j| j.ssid == net.ssid);
                 let sub = match (net.connected, net.saved, net.secure) {
                     (true, _, _) => "Connected",
+                    _ if join.is_some_and(|j| j.failed) => "Could not connect",
+                    _ if join.is_some() => "Connecting…",
                     (false, true, _) => "Saved",
                     (false, false, false) => "Open",
                     (false, false, true) => "Secured, set up in Settings",

@@ -261,6 +261,11 @@ fn kill_timer(hwnd: HWND, id: usize) {
     }
 }
 
+/// Forgets a resting pointer's tooltip that has not come up yet.
+pub fn stop_hover_timer(main: HWND) {
+    kill_timer(main, T_HOVER);
+}
+
 /// Auto-hide: checks soon whether the docks can go away (a panel or menu closed).
 pub fn autohide_soon(main: HWND) {
     set_timer(main, T_AUTOHIDE, 250);
@@ -2088,6 +2093,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             }
             Some(LRESULT(0))
         }
+        WM_APP_VOLUME => {
+            app.app_volume_stepped();
+            Some(LRESULT(0))
+        }
         WM_MIXER => {
             app.take_mixer();
             Some(LRESULT(0))
@@ -2195,6 +2204,15 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     app.slide((w.0 / 1000) as u8, (w.0 % 1000) as f32 / 100.0);
                     return Some(LRESULT(0));
                 }
+                // The network page: the last look at a joining network, a refused wired switch.
+                15 => {
+                    crate::controls::qa_last_look(app.main.0 as isize);
+                    return Some(LRESULT(0));
+                }
+                16 => {
+                    crate::controls::qa_refuse(w.0, app.main.0 as isize);
+                    return Some(LRESULT(0));
+                }
                 5 => ui::PopupSpot::Month(w.0 as i32 - 1),
                 6 => ui::PopupSpot::Output(w.0),
                 8 => ui::PopupSpot::Power(w.0),
@@ -2211,8 +2229,14 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_QA_WHEEL => {
-            if let Some(spot) = Spot::from_code(w.0, &app.tray) {
-                app.wheel(spot, l.0 as i32);
+            // From 100000 up: the pop-up's slider w - 100000.
+            if let Some(n) = w.0.checked_sub(100_000) {
+                app.popup_wheel(Some(ui::PopupSpot::Slider(n as u8)), l.0 as i32);
+            } else if let Some(spot) = Spot::from_code(w.0, &app.tray) {
+                // The pointer is there, as it is for a real wheel.
+                app.hover = Some((0, spot));
+                app.wheel(0, spot, l.0 as i32);
+                app.dirty_bars();
             }
             Some(LRESULT(0))
         }
@@ -2401,7 +2425,7 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
                 let _ = windows::Win32::Graphics::Gdi::ScreenToClient(app.bars[i].hwnd, &mut p);
             }
             if let Some(spot) = app.spot_at(i, p.x as f32, p.y as f32) {
-                app.wheel(spot, ((w.0 >> 16) & 0xffff) as i16 as i32);
+                app.wheel(i, spot, ((w.0 >> 16) & 0xffff) as i16 as i32);
             }
             Some(LRESULT(0))
         }
@@ -2619,7 +2643,11 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             Some(LRESULT(0))
         }
         WM_MOUSEWHEEL => {
-            view::scroll_popup(app, ((w.0 >> 16) & 0xffff) as i16 as i32);
+            // The wheel's point is the screen's, not the window's.
+            let ((sx, sy), p) = (xy(l), &app.popup);
+            let (px, py) = ((sx - p.x) as f32, (sy - p.y) as f32);
+            let at = p.hits.iter().find(|(_, r)| px >= r.x && px < r.right() && py >= r.y && py < r.bottom()).map(|(s, _)| *s);
+            app.popup_wheel(at, ((w.0 >> 16) & 0xffff) as i16 as i32);
             Some(LRESULT(0))
         }
         WM_UIA => {
@@ -3263,6 +3291,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         pad: None,
         keys_from: 0,
         mixer_at: std::time::Instant::now(),
+        notches: Default::default(),
+        wheeled: 0,
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),
         page_spot: None,
