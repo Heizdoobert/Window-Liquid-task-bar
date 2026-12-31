@@ -19,6 +19,78 @@ The program, its folders and its menus are still named Glassbar.
 
 For GNOME on Linux there is a small extension and the mini player: see [Linux](#linux).
 
+To put it on your PC, see [Install](#install).
+
+<a id="install"></a>
+
+## Install
+
+Get the file for your system from the [Releases page](https://github.com/Heizdoobert/Window-Liquid-task-bar/releases)
+of this repository. The releases are marked *Pre-release*. Nothing here has been installed on a real
+Windows 11 PC.
+
+### Windows 11
+
+The file is `Glassbar-Setup-<version>.exe`. It installs for your account only, with no administrator
+rights, and replaces the original Glassbar if you have it.
+
+**Before you start, know the way back:** **Ctrl+Alt+Shift+R** with the left Alt key gives you the
+Windows taskbar. More ways are in [Getting the Windows taskbar back](#getting-the-windows-taskbar-back).
+
+1. Double-click the file.
+2. It is not signed. If Windows shows "Windows protected your PC", click **More info**, then
+   **Run anyway**.
+3. On a first install, setup asks one question, with **No** as the default:
+   - **Yes** starts the dock now. If it stays open for 10 seconds, **Start with Windows** is turned
+     on too. To turn that off, see [Start with Windows](#start-with-windows).
+   - **No** starts nothing. Start Glassbar from the Start menu when you want it.
+
+Where **Smart App Control** is on, Windows blocks the file and this program cannot run there.
+
+Running a newer setup file updates Glassbar. An update asks nothing, keeps your Start with Windows
+choice and starts the dock. This is also so after you answered **No**: start Glassbar from the Start
+menu, not by running setup again. Only one setup runs at a time. If setup cannot close the mini
+player, it stops before it touches the old dock: quit the mini player and run setup again.
+
+### Linux
+
+The file is `liquid-taskbar_<version>_amd64.deb`, for a 64-bit Ubuntu PC. If you once copied these
+files into your home folder, first see [Copies installed by hand](#copies-installed-by-hand).
+
+1. Double-click the file and click **Install**. The double-click has not been tried on a real desktop;
+   if it does not work, run this in the file's folder:
+   ```sh
+   sudo apt install ./liquid-taskbar_*_amd64.deb
+   ```
+2. Enter your password.
+3. **Log out and in once.**
+
+The dock needs GNOME Shell 50 (Ubuntu 26.04). **Ubuntu 24.04 gets the mini player only.** An Ubuntu
+Dock at the bottom covers the strip: see [Dock extension](#dock-extension). Other distributions have
+no package: use the [steps by hand](#linux).
+
+### Uninstall
+
+- **Windows:** Settings > Apps > Installed apps > Glassbar > Uninstall. The Windows taskbar comes
+  back. Your pinned apps, settings and the mini player's sign-in are kept. If some files could not be
+  removed, it says so.
+- **Ubuntu:** `sudo apt remove liquid-taskbar`. The dock is gone after the next sign-in.
+
+<a id="copies-installed-by-hand"></a>
+
+### Copies installed by hand (Linux)
+
+Files in `~/.local` win over the package, so the old copies would keep running and no update would
+show. Stop the mini player (this stops the music), move the copies to a backup folder, install the
+package, then log out and in. Your sign-in data is elsewhere and stays.
+
+```sh
+~/.local/bin/liquid-mini --quit
+mkdir -p ~/liquid-taskbar-backup
+mv ~/.local/bin/liquid-mini ~/.local/share/applications/liquid-mini.desktop \
+    ~/.local/share/gnome-shell/extensions/liquid-dock@heizdoobert ~/liquid-taskbar-backup/
+```
+
 <img src="docs/readme/toolbar.svg" width="100%" alt="Illustration of a wooden dock. Six slots hold a magnifying glass, a calendar, a hammer, a sprout, a lantern and a letter. On the right are sound, network and battery icons and a clock.">
 
 *An illustration, not a screenshot of the app. Each slot stands for a section below:*
@@ -49,6 +121,7 @@ automated checks in QA mode, which uses made-up windows and leaves the taskbar a
 Not tested:
 
 - a normal run on real Windows
+- the setup file on a real Windows 11: SmartScreen, Smart App Control, install, update and uninstall
 - how the dock, menus and drawing look to a person on a real desktop
 - how the glass looks and what it costs in CPU and GPU time
 - the notification area, sign-out, multiple screens, HDR and screen readers
@@ -103,6 +176,22 @@ cargo build --locked --release
 
 The result is `target\release\glassbar.exe`.
 
+**The setup file.** `LIQUID_BUNDLE` names a folder with `liquid-mini.exe` and `WebView2Loader.dll`;
+the build then puts them and the licence texts inside `glassbar.exe`. With the GNU toolchain:
+
+```powershell
+cargo build --locked --release -p liquid-mini
+mkdir bundle
+copy target\release\liquid-mini.exe bundle
+copy target\release\WebView2Loader.dll bundle
+$env:LIQUID_BUNDLE = "$PWD\bundle"
+cargo build --locked --release -p glassbar
+copy target\release\glassbar.exe Glassbar-Setup-local.exe
+Remove-Item Env:LIQUID_BUNDLE
+```
+
+Without `LIQUID_BUNDLE` a copy named "setup" installs the dock alone.
+
 **Icon and manifest.** `app/build.rs` compiles them with `zig rc`, or with `windres` if that fails.
 WinLibs includes `windres`. The Visual Studio tools include neither, and the script does not try
 their `rc.exe`, so for MSVC install [Zig](https://ziglang.org/download/) and put it on `PATH` (or
@@ -127,7 +216,8 @@ file name: a copy named that way installs itself when it is started.
 
 ### Start with Windows
 
-A first install turns **Start with Windows** on, so the taskbar is replaced from sign-in. An update
+On a first install, answering **Yes** turns **Start with Windows** on once the dock has stayed open
+for 10 seconds, so the taskbar is replaced from sign-in. Answering **No** leaves it off. An update
 keeps what you had. Running `glassbar.exe` without installing it registers nothing. **Not checked on
 Windows.**
 
@@ -198,19 +288,26 @@ been tried with a real player.
 
 ### Mini player
 
-`liquid-mini.exe` is a small YouTube Music window that keeps playing when it is closed. When it is
+`liquid-mini.exe` is a small YouTube Music window that keeps playing when it is closed. It is
+unofficial: not made or endorsed by YouTube or Google. The setup file installs it. When it is
 in the same folder as `glassbar.exe`, the dock's right-click menu has **Mini player**, which starts
 it. It must ship with `WebView2Loader.dll` beside it; the build puts that file next to the program.
 It is not lighter than a browser tab: about 343 MB of private memory with YouTube Music. Not
 checked: Google sign-in, clicks in its tray menu, and where its window goes with the dock running
-or above 100% scale. The installer does not copy it.
+or above 100% scale.
 
 <a id="linux"></a>
 
 ## Linux
 
-Two parts run on Linux: a GNOME Shell extension and the mini player. They have only been tried in
-containers with a headless GNOME Shell 50 (Ubuntu 26.04), never on a real desktop.
+Two parts run on Linux: a GNOME Shell extension and the mini player. The automated checks use
+containers with a headless GNOME Shell 50 (Ubuntu 26.04). The extension has run on one real Ubuntu
+26.04 desktop; the `.deb` has not been installed on one.
+
+On Ubuntu use the [package](#install). The steps below are for other distributions and for work on
+the code.
+
+<a id="dock-extension"></a>
 
 ### Dock extension
 

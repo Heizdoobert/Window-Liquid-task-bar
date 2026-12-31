@@ -4,11 +4,11 @@ Tài liệu này dành cho người (hoặc coding agent) tiếp tục dự án 
 
 **Điều quan trọng nhất: phiên bản này chưa từng chạy thường trên Windows 11 thật.** Code chủ yếu được viết trên Linux và cross-build sang Windows; trên Windows mới build, chạy unit test và chạy ở chế độ `--qa` (người dùng thử tay một lần; `qa\qa.ps1`, kết quả ở phần 7).
 
-**`main` đã có toàn bộ phần việc của branch `integrate`.** Việc hiện tại là đợt polish trên branch `feature/polish`, chồng lên `main`, chưa merge (phần 2).
+**`main` đã có toàn bộ phần việc của branch `integrate` và đợt polish** (PR #16, `aca169b`). Việc hiện tại là đợt đóng gói trên branch `feature/packaging` (phần 2).
 
 Việc tiếp theo, theo thứ tự:
 
-1. Thử `feature/polish` trên Windows 11 theo phần 8 (đường lui trước), ghi kết quả vào đó.
+1. Thử trên Windows 11 theo phần 8 (đường lui trước), ghi kết quả vào đó.
 2. Sửa những gì hỏng.
 3. Làm các mục còn mở ở phần 6.
 
@@ -39,7 +39,38 @@ Thay hoàn toàn taskbar của Windows 11 cho việc dùng hằng ngày: đủ c
   3. **Bộ nhớ của mini player khi ẩn** (PR #12 và #13; phần 6a).
   4. **Esc đóng panel và menu** (PR #14).
   5. **Decor: tranh pixel trên dock** (branch `feature/decor`, PR #15; phần 6c).
-- **Đợt polish, trên branch `feature/polish`: chưa merge vào `main`, chưa chạy trên Windows 11.** Sửa lỗi và làm dock phản hồi nhanh hơn (phần 6, "Đợt polish"; mục cần thử ở phần 8).
+- **Đợt polish: đã merge vào `main` (PR #16, `aca169b`), chưa chạy trên Windows 11.** Sửa lỗi và làm dock phản hồi nhanh hơn (phần 6, "Đợt polish"; mục cần thử ở phần 8).
+
+### Đợt đóng gói 1.1.0 (branch `feature/packaging`)
+
+Chưa phần nào chạy trên Windows 11 thật. Tài liệu này không ghi kết quả CI: xem lượt chạy trên pull request.
+
+**Đã làm:**
+
+| Việc | Ở đâu |
+| --- | --- |
+| `Glassbar-Setup-1.1.0.exe`: một file, mang theo `liquid-mini.exe`, `WebView2Loader.dll` và licence text | `app/build.rs` (`LIQUID_BUNDLE`), `app/src/install.rs`, `app/src/setup.rs` (luật thuần, có test), `run_setup` và nhánh `--uninstall` trong `app/src/host.rs` |
+| `liquid-taskbar_1.1.0_amd64.deb`, bật extension một lần ở lần đăng nhập đầu | `linux/build-deb.sh`, `linux/liquid-dock-enable`, `linux/liquid-dock-enable.desktop` |
+| Licence text của crate, thư viện chuẩn Rust và runtime MinGW-w64 | `licenses/`, `about.toml`, `about.hbs`, `THIRD-PARTY-NOTICES.md` |
+| Một số phiên bản cho cả workspace: 1.1.0 | `Cargo.toml` gốc |
+| CI đóng gói và kiểm; release nháp từ tag | `.github/workflows/ci.yml`, `release.yml`, `.github/release-notes.md`, `qa/setup.ps1`, `linux/test/deb.sh` |
+
+**Setup làm gì:** mỗi lúc chỉ một setup chạy. Cài lần đầu hỏi một câu, mặc định là No. Yes: chạy dock, và chỉ bật Start with Windows sau khi dock sống đủ 10 giây. No: không chạy gì; mở từ Start menu (chạy lại setup lúc này tính là cập nhật, không hỏi). Cập nhật: không hỏi, giữ lựa chọn khởi động cùng Windows, chạy dock mới. Không đóng được mini player thì dừng trước khi đụng dock cũ. Gỡ cài đặt còn sót file thì báo.
+
+**CI kiểm gì** (mỗi pull request): Windows build, clippy, test, build file setup, `licenses/check.sh`, `qa/setup.ps1` (cài `--quiet`, cập nhật, gỡ; không bao giờ chạy dock); Linux build, clippy, test `liquid-mini`, build .deb, `check.sh`, rồi `linux/test/deb.sh` trong container Ubuntu 24.04, 26.04 và GNOME headless.
+
+**Các bước phát hành:**
+
+1. Merge `feature/packaging` vào `main`.
+2. Trên commit đó: `git tag v1.1.0`, rồi push tag. Tag phải bằng `v` + phiên bản trong `Cargo.toml`.
+3. `release.yml` build lại và tạo release **nháp** (pre-release) gồm hai file và `SHA256SUMS`.
+4. Xem bản nháp, rồi bấm **Publish**.
+
+**File phát hành chỉ lấy từ CI:** licence text khớp toolchain của CI, phần thư viện chuẩn Rust ghim ở 1.98.1. Khi `stable` của CI lên bản mới thì sinh lại (`THIRD-PARTY-NOTICES.md`, mục Regenerating); `check.sh` không phát hiện việc này.
+
+**Giới hạn:** file không ký số (SmartScreen cảnh báo mỗi phiên bản; Smart App Control chặn hẳn); dock Linux chỉ cho GNOME Shell 50; bản cài tay trong `~/.local` thắng bản trong gói (README, mục Install); không có tự cập nhật, không có bản ARM64.
+
+**Chưa kiểm trên Windows thật:** SmartScreen và Smart App Control; câu hỏi khi cài lần đầu; dock hiện và taskbar trở lại; cập nhật khi dock đang chạy; Run key lúc đăng nhập; gỡ từ Installed apps; mini player từ menu của dock (mục 13 đến 13f phần 8). Trên Ubuntu desktop thật: double-click .deb, đăng xuất rồi đăng nhập.
 
 **Agent đọc file này:** làm theo [AGENTS.md](AGENTS.md) (cách bắt đầu, luật an toàn, việc phải làm sau mỗi bước). Sau mỗi bước, cập nhật phần 2, 6 và 8 trong cùng commit.
 
@@ -54,7 +85,7 @@ Wine cũng không kiểm được: tray, shell hook, `TaskbarButtonCreated`, tr�
 
 ## 3. Kiến trúc
 
-Một file exe, nhiều chế độ: dock, `--guard <pid>`, `--recover`, `--restore`, `--uninstall [--quiet]`, `--signin`, `--scan <cache>`, `--qa`, `--standin <name>`. Tên file có chữ "setup" thì tự cài đặt khi chạy. `--log` ghi vào `%TEMP%\glassbar.log`.
+Một file exe, nhiều chế độ: dock, `--guard <pid>`, `--recover`, `--restore`, `--uninstall [--quiet]`, `--quiet` (chỉ cho setup: không hộp thoại, không chạy dock), `--signin`, `--scan <cache>`, `--qa`, `--standin <name>`. Tên file có chữ "setup" thì tự cài đặt khi chạy. `--log` ghi vào `%TEMP%\glassbar.log`.
 
 Luồng chính: UI thread giữ `App` và message loop. Các thread phụ (keyboard hook, tray, icon, media, status, screen capture, ghi thiết lập, và hai thread ngắn hạn `wallpaper`, `frames`) chỉ `post` message về UI thread. `status` làm mọi lời gọi âm thanh. Chỉ vẽ khi có thay đổi (`dirty`, `WM_DRAW`).
 
@@ -206,7 +237,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 
 - **B12** (`size`, `docked`, `theme`, `edge` đã nối): xong code, chưa kiểm trên Windows (mục 49 đến 52 phần 8).
 - **A1, A2** (một guard; trả taskbar khi sign-out): `84c87a5`; từ `d171b27` sign-out luôn trả taskbar rồi thoát, kể cả khi autostart bật.
-- **A3, A4** (một thư mục dữ liệu `store::data_dir()`, mang theo `taskbar.txt`; autostart chỉ là Run key; lần cài đầu **bật**, trừ khi đã tắt trong Task Manager; cập nhật giữ lựa chọn; bản debug không tự đăng ký. Việc này đảo lại quyết định cũ "mặc định tắt", commit `2a08e88`): `59b3acf`, `07463d6`.
+- **A3, A4** (một thư mục dữ liệu `store::data_dir()`, mang theo `taskbar.txt`; autostart chỉ là Run key; lần cài đầu chỉ bật khi trả lời Yes và dock sống đủ 10 giây (đợt đóng gói, phần 2), và mục đã tắt trong Task Manager vẫn tắt; cập nhật giữ lựa chọn; bản debug không tự đăng ký. Việc này đảo lại quyết định cũ "mặc định tắt", commit `2a08e88`): `59b3acf`, `07463d6`.
 - **A5, A6** (message ID ở `messages.rs`, không dùng +60 đến +71 là message QA; lỗi khi gỡ): `777ba41`.
 - **A7** (RunOnce `--recover` sau mất điện hoặc khi app và guard cùng bị giết): `1cab159`.
 - **B1 đến B8, B10, B11** (nút Search, More, ngôn ngữ nhập, thông báo, show desktop; layout; UI Automation; phím tới dock; thumbnail): `1536054`.
@@ -247,7 +278,7 @@ Thử theo thứ tự này. Chưa đường nào được kiểm trên Windows.
 - **Nguồn kính pop-up** (`76d33ba`, `109ace4`): live khi có khung hình; nếu không thì từ wallpaper (dải của dock, `DOCK_REACH` 264 DIP phía trong, hoặc `popup_backdrop`) hay nền đặc. `popup_backdrop` chỉ gộp vùng khi không quá 2 x 520 x 720 DIP². Bộ nhớ thêm, **tính chứ chưa đo**: dải wallpaper của dock sâu hơn spec 16 DIP (264 thay vì 248), thêm khoảng 0,25 MB ở 1920 px, 100 %; `popup_backdrop` tối đa 6 MB ở 100 %, 24 MB ở 200 % (kiểm lại F1).
 - **`glass_panels` mặc định bật** (`a217084`, `de056ce`): dòng `false` do lần chạy đầu cũ ghi được hỏi một lần; `false` do người dùng viết thì giữ nguyên; `config.toml` lỗi lúc khởi động thì panel tắt. Win+A mở control center, Win+N mở lịch, bấm lại để đóng.
 - **Taskbar gốc** (`5a8a4a9`): lần ẩn đầu thất bại thì một luồng riêng chờ taskbar của Explorer rồi ẩn ngay; khởi động lỗi thì luồng dừng hẳn trước khi trả taskbar. Sau khi đổi màn hình, độ phân giải, tỉ lệ, sleep/unlock hoặc `TaskbarCreated` cùng handle, app ẩn lại (0,3 / 1 / 3 s). Đã trả taskbar thì tiến trình không ẩn lại; lần ẩn đang chạy dở tự hoàn tác.
-- **Khởi động cùng Windows** (`2a08e88`): xem A4 ở trên. Cập nhật đè lên mục đã tắt trong Task Manager thì xóa value Run (hành vi sẵn có). Test luật (`install.rs`) là `cfg(windows)`, `cargo test` trên Linux không chạy nó.
+- **Khởi động cùng Windows** (`2a08e88`): xem A4 ở trên. Cập nhật đè lên mục đã tắt trong Task Manager thì xóa value Run (hành vi sẵn có). Từ đợt đóng gói, luật này nằm ở `app/src/setup.rs` và test chạy được trên mọi hệ điều hành.
 - **`qa/media.ps1`** tách nền pop-up như dock; chưa chạy.
 - **Bài test mới, chưa chạy và chưa parse** (không có PowerShell trên Linux): `qa\qa.ps1` thêm C25 đến C29, M7 và ảnh `label`; `qa\desktop.ps1` thêm K18 đến K20. Trạng thái QA có `popup.panel` và `popup.window`. K20 chỉ gửi `WM_DISPLAYCHANGE`: đổi màn hình, tỉ lệ hay độ phân giải thật vẫn kiểm bằng tay.
 - **Chờ luồng ẩn taskbar sớm**: luồng UI vẫn trả lời message gửi đồng bộ (`taskbar::join_answering`); chưa kiểm trên Windows. Câu hỏi bật panel và câu hỏi gỡ cài đặt mở ở trên cùng.
@@ -290,7 +321,7 @@ Sửa lỗi và làm dock phản hồi nhanh hơn. Chưa mục nào dưới đâ
 
 - **Con lăn trên "đang phát"**: chỉnh âm lượng của đúng app đó. Chưa thử với trình phát thật.
 - **Theme `homestead`** (`theme = "homestead"`): có sẵn trong app, thêm tranh pixel nông trại ở hai đầu dock. File `themes\homestead.toml` của người dùng không còn được đọc. Mới chỉ xem ở 96 dpi.
-- **`liquid-mini`** (crate `mini/`): cửa sổ nhỏ cho YouTube Music, đóng cửa sổ vẫn phát tiếp. Menu chuột phải của dock có mục "Mini player" khi `liquid-mini.exe` nằm cùng thư mục với exe đang chạy (`logic::beside`; `--qa` chỉ ghi log `action launch …`). Trình cài đặt không chép file này.
+- **`liquid-mini`** (crate `mini/`): cửa sổ nhỏ cho YouTube Music, đóng cửa sổ vẫn phát tiếp. Menu chuột phải của dock có mục "Mini player" khi `liquid-mini.exe` nằm cùng thư mục với exe đang chạy (`logic::beside`; `--qa` chỉ ghi log `action launch …`). File setup từ 1.1.0 cài kèm nó (phần 2).
   - Phải phát hành kèm `WebView2Loader.dll` (build tự đặt cạnh exe).
   - Bộ nhớ khoảng 343 MB private khi mở YouTube Music: **không** nhẹ hơn một tab trình duyệt.
   - Chưa kiểm: đăng nhập Google, bấm menu ở tray, vị trí cửa sổ khi dock đang chạy hoặc scale trên 100%.
@@ -390,11 +421,11 @@ Branch `feature/decor`, PR #15. Tranh "cosy farm pixel art" do dự án tự v�
 
 ## 8. Checklist Windows 11, theo thứ tự làm
 
-Một lượt trên một PC Windows 11, gộp ba phần của `perf/smooth-panels`, decor (đã ở `main`) và đợt polish (`feature/polish`). Làm từ trên xuống. Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI. Chưa mục nào đã chạy.
+Một lượt trên một PC Windows 11, gộp ba phần của `perf/smooth-panels`, decor, đợt polish (đều đã ở `main`) và đợt đóng gói. Làm từ trên xuống. Ghi kết quả từng mục kèm build Windows, GPU, số màn hình và DPI. Chưa mục nào đã chạy.
 
 ### (a) Chuẩn bị, làm trước mọi thứ
 
-- [ ] **1.** Lấy branch. Branch là `feature/polish` (chưa merge; chưa có trên remote thì nhờ người dùng push trước). `git fetch origin`, `git switch feature/polish` (tên remote có thể khác). Phải thấy: `git log --oneline -1` là commit mới nhất của branch.
+- [ ] **1.** Lấy code. `git fetch origin`, `git switch main`, `git pull` (tên remote có thể khác; đợt đóng gói chưa merge thì dùng `feature/packaging`). Phải thấy: `git log --oneline -1` là commit mới nhất của branch.
 - [ ] **2.** Build và test bản "sau" (PowerShell tại thư mục repo, toolchain ở phần 4):
   ```powershell
   $env:CARGO_TARGET_DIR = "$env:LOCALAPPDATA\glassbar-build\target"
@@ -426,7 +457,13 @@ Một lượt trên một PC Windows 11, gộp ba phần của `perf/smooth-pane
 - [ ] **10.** Mất điện: tắt cứng máy ảo khi taskbar đang ẩn, rồi đăng nhập, autostart tắt và bật. Tắt: taskbar trở lại với thiết lập gốc, `taskbar.txt` và value RunOnce biến mất. Bật: dock chạy, sau khoảng một phút value RunOnce có mặt, `taskbar.txt` vẫn giữ thiết lập gốc; Quit thì taskbar trở lại đúng.
 - [ ] **11.** Hủy tắt máy: mở Notepad có nội dung chưa lưu hoặc app khác chặn tắt máy, chọn Shut down rồi Cancel, autostart bật. Nếu Glassbar đã thoát thì taskbar gốc phải có mặt; nếu chưa thì dock vẫn chạy bình thường.
 - [ ] **12.** `taskkill /F /IM glassbar.exe`, sign-out, sign-in: taskbar trở lại.
-- [ ] **13.** Cài đặt: `Copy-Item $new "$env:TEMP\glassbar-setup.exe"; & "$env:TEMP\glassbar-setup.exe"` (tên có "setup" thì tự cài). Cài lần đầu: Start with Windows bật. Sign-out, sign-in: đo thời gian còn thấy taskbar cũ. Tắt trong Task Manager rồi sign-in lại; cập nhật đè (cả khi đang bật và đang tắt); gỡ cài đặt.
+- [ ] **13.** Cài đặt, lần đầu. Dùng `Glassbar-Setup-<phiên bản>.exe` lấy từ CI (artifact hoặc release), trên máy chưa cài Glassbar. Double-click; câu hỏi có nút mặc định là **No** (bấm Enter là No). Chọn No: không có gì chạy, không có value Run, Glassbar có trong Start menu. Gỡ, cài lại, chọn Yes: dock hiện; value Run chỉ xuất hiện sau khoảng 10 giây; Quit hoặc làm dock lỗi trong 10 giây đầu thì ghi lại value Run có còn không. Sign-out, sign-in: đo thời gian còn thấy taskbar cũ.
+- [ ] **13a.** SmartScreen và Smart App Control, với file tải từ trình duyệt: "Windows protected your PC" > More info > Run anyway. Máy bật Smart App Control phải bị chặn. Shortcut trong Start menu mở bản đã cài có bị cảnh báo lại không.
+- [ ] **13b.** Double-click file setup hai lần liền (cả khi câu hỏi đang mở). Phải thấy: chỉ một setup chạy, một câu hỏi, cài xong không hỏng file.
+- [ ] **13c.** Cập nhật khi dock và mini player đang chạy, lần lượt với Start with Windows bật, tắt, và tắt trong Task Manager. Phải thấy: không hỏi gì, dock mới chạy, lựa chọn được giữ, taskbar gốc không kẹt. Mini player không đóng được thì setup dừng và dock cũ vẫn chạy.
+- [ ] **13d.** Gỡ từ Settings > Apps > Installed apps > Glassbar > Uninstall, khi dock và mini player đang chạy. Phải thấy: taskbar trở lại; mất shortcut, mục Installed apps, value Run, thư mục chương trình; giữ pin, thiết lập, đăng nhập của mini player. File nào không xóa được thì phải có thông báo.
+- [ ] **13e.** Menu chuột phải của dock đã cài có **Mini player** và mở được app (mục 64 trở đi áp dụng cho bản đã cài).
+- [ ] **13f.** Cài từ `$env:TEMP` bằng bản tự build (không có `LIQUID_BUNDLE`): `Copy-Item $new "$env:TEMP\glassbar-setup.exe"; & "$env:TEMP\glassbar-setup.exe"`. Chỉ cài dock, không có mini player.
 - [ ] **14.** Mở và đóng từng panel: trượt lên từ dock, không nháy, không khung trống. Giả định cần kiểm: commit motion rồi mới hiện cửa sổ thì không mất khung đầu.
 - [ ] **15.** Không còn vùng vô hình nào nhận click sau khi panel đóng: bấm cùng một nút thật nhanh năm lần (kết thúc ở trạng thái mở, không tàng hình, không kẹt); đóng panel rồi bấm vào chỗ nó vừa đứng (chương trình bên dưới nhận click sau tối đa khoảng 190 ms).
 - [ ] **16.** Từ control center mở Settings, từ launcher hay menu mở một app, và bấm Sleep trong panel nguồn: panel biến mất ngay, cửa sổ mới (hoặc màn hình khi thức dậy) bấm được ở đúng chỗ panel vừa đứng.
@@ -567,4 +604,4 @@ Bản mẫu ở `docs/prototype/` có bộ giá trị khởi đầu khác; khi k
 - **Không chép code từ dự án GPL/AGPL**, kể cả chép rồi sửa hoặc dịch sang Rust: TranslucentTB, RoundedTB, explorer.rs, Seelen UI, Zebar, Windhawk. Dự án khác thì kiểm tra licence trước.
 - Có licence tương thích và có chép code: ghi vào `THIRD-PARTY-NOTICES.md` ngay trong commit đó.
 - Giữ `taskband/LICENSE-lumbak`.
-- Trước khi phát hành exe: thêm licence text đầy đủ của các crate.
+- Licence text đầy đủ đi kèm file phát hành: `licenses/` và `THIRD-PARTY-NOTICES.md` (phần 2).
