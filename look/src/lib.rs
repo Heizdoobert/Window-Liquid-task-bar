@@ -6,6 +6,7 @@ pub mod glass;
 pub mod mode;
 pub mod motion;
 pub mod screen;
+pub mod sprites;
 pub mod style;
 pub mod theme;
 pub mod themes;

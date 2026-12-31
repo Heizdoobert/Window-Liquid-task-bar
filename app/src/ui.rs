@@ -232,6 +232,9 @@ impl App {
             s.volume = self.status.volume;
         }
         if s != self.status {
+            if s.moment != self.status.moment {
+                crate::log(&format!("decor {:?} {:?}", s.moment.phase, s.moment.season));
+            }
             // The open panel shows the volume, which another program may have changed.
             self.popup.dirty = true;
             // The battery's and the input language's buttons come and go with it.
@@ -325,6 +328,7 @@ impl App {
             "bars": self.bars.len(),
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
             "frames": self.frames,
+            "moment": [format!("{:?}", self.status.moment.phase).to_lowercase(), format!("{:?}", self.status.moment.season).to_lowercase()],
             "pad": self.pad.map(|s| s.code(&self.tray)),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })

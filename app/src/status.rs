@@ -4,6 +4,7 @@
 
 use crate::messages::WM_STATUS;
 use crate::mixer::{self, Mixer};
+use liquid_look::sprites::Moment;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, OnceLock};
@@ -36,6 +37,8 @@ pub struct Status {
     pub input: Option<String>,
     pub time: String,
     pub date: String,
+    /// The season and time of day the decor is drawn for.
+    pub moment: Moment,
 }
 
 impl Status {
@@ -43,12 +46,14 @@ impl Status {
         let (time, date) = clock();
         // Until the thread has read it, there is no volume to show.
         let live = BOARD.live.lock().ok().and_then(|l| l.clone()).unwrap_or_else(|| Live { net: network(), volume: None, input: None });
-        Status { net: live.net, volume: live.volume, battery: battery(), input: live.input, time, date }
+        Status { net: live.net, volume: live.volume, battery: battery(), input: live.input, time, date, moment: moment() }
     }
 
     /// Made-up values for QA runs (the PC's own change under the run).
     pub fn qa() -> Status {
-        Status { net: Net::Wireless, volume: Some((40, false)), battery: Some((80, false)), input: Some("ENG".into()), time: "1:08 PM".into(), date: "12/15/2026".into() }
+        // The clock text's hour; `GLASSBAR_DECOR_TIME=hour-day` for another.
+        let moment = std::env::var("GLASSBAR_DECOR_TIME").ok().and_then(|t| Moment::parse(&t)).unwrap_or_else(|| Moment::at(13, 15));
+        Status { net: Net::Wireless, volume: Some((40, false)), battery: Some((80, false)), input: Some("ENG".into()), time: "1:08 PM".into(), date: "12/15/2026".into(), moment }
     }
 
     pub fn tip(&self) -> String {
@@ -67,6 +72,12 @@ impl Status {
             None => format!("{net}  ·  {vol}"),
         }
     }
+}
+
+fn moment() -> Moment {
+    // SAFETY: reads the clock.
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    Moment::at(t.wHour.into(), t.wDay.into())
 }
 
 static CLOCK_FORMAT: Mutex<String> = Mutex::new(String::new());
