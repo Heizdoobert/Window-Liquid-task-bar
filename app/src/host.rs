@@ -3168,7 +3168,7 @@ pub fn main() -> std::process::ExitCode {
         }
         taskbar::restore(&store::data_dir());
         if !quiet {
-            message_box("Glassbar", "Glassbar was removed. Windows' taskbar is back. Your settings and the mini player's sign-in were kept.", false);
+            message_box("Glassbar", &setup::removed(&install::install_dir()), false);
         }
         return std::process::ExitCode::SUCCESS;
     }
