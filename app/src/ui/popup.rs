@@ -1256,6 +1256,7 @@ impl App {
         } else {
             self.hide_window();
         }
+        crate::capture_soon(self.main);
         crate::perf_closed(&kind);
     }
 

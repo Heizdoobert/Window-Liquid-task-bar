@@ -317,6 +317,12 @@ pub fn start_leave_timer(main: HWND) {
 
 pub fn trim_soon(main: HWND) {
     set_timer(main, T_TRIM, 4000);
+    capture_soon(main);
+}
+
+/// Some seconds after a panel closed: live glass the wooden frame does not need is closed.
+pub fn capture_soon(main: HWND) {
+    set_timer(main, T_CAPTURE, 4000);
 }
 
 /// Reads the Start menu again (in the `--scan` child) when the last read is over ten
@@ -871,21 +877,27 @@ fn glass_behind(app: &mut App, x: i32, y: i32) {
     });
     if let Some(i) = on {
         open_behind(app, i);
-        // (Set again by each drawing of a panel: it fires some seconds after the last.)
+        // (And again when the panel closes, so that it fires no sooner than that after.)
         if app.bars[i].behind.is_some() && view::metrics(app).frame {
-            set_timer(app.main, T_CAPTURE, 4000);
+            capture_soon(app.main);
         }
     }
 }
 
 /// The wooden frame is the bar's whole picture: its glass goes, the pictures and the maps.
-/// Panels keep their own, and read their own wallpaper.
+/// The wallpaper band stays where panels would show it: without it two of them at opposite ends
+/// evict each other's (`layout::UNION_MAX`).
 fn drop_bar_glass(app: &mut App, i: usize) {
     for key in ["liquid", "bend", "light"] {
         app.gfx.drop_raw(&format!("{key}:{i}"));
     }
-    app.bars[i].backdrop = None;
     app.bars[i].maps_for = None;
+    use liquid_look::mode::GlassMode;
+    let mode = liquid::style().mode;
+    // Under live glass, only once that has failed.
+    if mode == GlassMode::Wallpaper || (mode == GlassMode::Live && app.bars[i].behind_failures > 0) {
+        read_band(app, i);
+    }
 }
 
 /// Takes the new pictures of what is behind the docks that are up. On WM_BEHIND, and before
@@ -934,6 +946,8 @@ fn poll_behind(app: &mut App) {
                 b.behind_tried = now();
                 // The draw this asks for sets the timer for the next try (`open_behind`).
                 b.dirty = true;
+                // (Under the wooden frame only a panel's drawing tries to open it again.)
+                app.launcher.dirty |= app.launcher.open;
                 app.popup.dirty |= app.popup.kind.is_some();
                 lost = true;
             }
@@ -971,11 +985,35 @@ fn make_liquid(app: &mut App, i: usize) {
 /// (or the wallpaper changed: its backdrop was dropped).
 fn make_wallpaper_glass(app: &mut App, i: usize) {
     let shape = view::dock_shape(app, i);
-    let edge = view::edge(app);
-    let inset = edge.inset(app.bars[i].room as f32) as i32;
+    let inset = view::edge(app).inset(app.bars[i].room as f32) as i32;
+    read_band(app, i);
     let b = &mut app.bars[i];
     let at = (b.x, b.y, b.w, b.h);
     let key = format!("liquid:{i}");
+    if b.glass_at == at && app.gfx.has_raw(&key) {
+        return;
+    }
+    let Some(bd) = &b.backdrop else { return };
+    let s = b.screen.scale;
+    // The whole window: the shadow falls into the room beside the dock.
+    let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
+    let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
+    b.glass_at = at;
+    app.gfx.put_raw(&key, w, h, &px);
+}
+
+/// Reads the wallpaper band along dock `i`, which its glass and the pop-ups by it are made of,
+/// when there is none or the dock moved out of it.
+fn read_band(app: &mut App, i: usize) {
+    let edge = view::edge(app);
+    let b = &mut app.bars[i];
+    // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
+    // (Clamped to the screen, which is as far as a band can reach.)
+    let margin = (36.0 * b.screen.scale) as i32;
+    let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
+    if b.backdrop.as_ref().is_some_and(|bd| a < bd.y || z > bd.y + bd.h as i32) {
+        b.backdrop = None;
+    }
     if b.backdrop.is_none() {
         // The band a little past the dock (the edges bend what lies just beyond them), and on its
         // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
@@ -994,26 +1032,7 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
             log(&format!("wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
         }
         b.glass_at = (0, 0, 0, 0);
-    } else if b.glass_at == at && app.gfx.has_raw(&key) {
-        return;
     }
-    let b = &mut app.bars[i];
-    let Some(bd) = &b.backdrop else { return };
-    // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
-    let margin = (36.0 * b.screen.scale) as i32;
-    // (Clamped to the screen, which is as far as a band can reach.)
-    let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
-    if a < bd.y || z > bd.y + bd.h as i32 {
-        b.backdrop = None;
-        make_wallpaper_glass(app, i);
-        return;
-    }
-    let s = b.screen.scale;
-    // The whole window: the shadow falls into the room beside the dock.
-    let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
-    let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
-    b.glass_at = at;
-    app.gfx.put_raw(&key, w, h, &px);
 }
 
 /// The pop-up's glass picture for when there is no live one: from the wallpaper, or opaque (tint
