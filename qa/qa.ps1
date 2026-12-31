@@ -197,7 +197,7 @@ $M = @{ Win = 0x8000 + 60; Click = 0x8000 + 61; Hover = 0x8000 + 62; Cmd = 0x800
 $Spot = @{ Launcher = 1000; TaskView = 1001; Chevron = 1002; Net = 1003; Volume = 1004; Battery = 1005; Clock = 1006; Media = 1007; MediaPlay = 1008; Sofa = 1009; Control = 1010; Search = 1011; Tray = 2000 }
 # The control center's and calendar's buttons (ui::tile), and how a QA message names them.
 $Tile = @{ Wifi = 0; Bluetooth = 1; Mute = 2; Capture = 3; Settings = 4; Power = 5; Previous = 7; Play = 8; Next = 9; Notifications = 10; Today = 11; Sound = 13; Back = 14; Dock = 16; MoreNetwork = 21; MoreTaskbar = 22; WifiSwitch = 23 }
-$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13 }
+$PopupAs = @{ Tile = 3; Slider = 4; Month = 5; Output = 6; AppMute = 7; Power = 8; Menu = 9; Wired = 10; Wlan = 11; Setting = 12; Engine = 13; LastLook = 15; Refuse = 16 }
 $Press = @{ Left = 0; Middle = 1; Right = 2; Shift = 3; Double = 4; CtrlShift = 5 }
 $Cmd = @{ OpenNew = 1; Pin = 2; Close = 3; AutoHide = 22; AllDisplays = 23; Autostart = 24; Google = 26; Bing = 25; Quit = 29; DockSettings = 30 }
 
@@ -530,6 +530,24 @@ Main-Post $M.Popup 0 $PopupAs.Wired 300
 Mark; Main-Post $M.Popup 1 $PopupAs.Wlan 400
 $s = State
 Check 'N3 a saved Wi-Fi network is joined from the page' ((Logged 'action wifi-join Studio') -and $s.popup.network.wlans[1].connected)
+# The made-up "Cafe" stays joining until its last look is sent.
+$cafe = [array]::IndexOf(@($s.popup.network.wlans.ssid), 'Cafe')
+Main-Post $M.Popup $cafe $PopupAs.Wlan 300
+$s = State
+Check 'N5 a clicked network says it is being joined' ($s.popup.network.join.ssid -eq 'Cafe' -and -not $s.popup.network.join.failed)
+Shot $script:popup 'network-connecting'
+Main-Post $M.Popup 0 $PopupAs.LastLook 300
+$s = State
+Check 'N6 at the last look it could not connect' ($s.popup.network.join.failed)
+Shot $script:popup 'network-failed'
+Mark; Main-Post $M.Popup $cafe $PopupAs.Wlan 400
+Check 'N7 a second click opens Windows'' Wi-Fi settings' (Logged 'action open ms-settings:network-wifi$')
+Main-Post $M.Click $Spot.Net $Press.Left 500
+Main-Post $M.Popup 0 $PopupAs.Wired 300
+Main-Post $M.Popup 0 $PopupAs.Refuse 300
+$s = State
+Check 'N8 a refused wired switch says so; a page opened again had forgotten the failure' ($s.popup.network.refused -eq 'Ethernet' -and $null -eq $s.popup.network.join)
+Shot $script:popup 'network-refused'
 Mark; Main-Post $M.Popup $Tile.WifiSwitch $PopupAs.Tile 300
 Check 'N4 the page''s Wi-Fi switch turns the radio' (Logged 'action radio Wifi off')
 Main-Post $M.Popup $Tile.WifiSwitch $PopupAs.Tile 300

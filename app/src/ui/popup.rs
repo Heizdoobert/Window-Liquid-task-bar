@@ -906,6 +906,8 @@ impl App {
     /// settings, network page), the adapters and Wi-Fi networks, or the sound outputs and apps.
     /// What the threads find later redraws it (`controls_changed`).
     fn load_page(&mut self, kind: &PopupKind) {
+        crate::controls::forget_clicks();
+        self.controls = crate::controls::snapshot();
         match kind {
             PopupKind::Control | PopupKind::Network => {
                 crate::controls::refresh(self.main.0 as isize);
@@ -997,6 +999,14 @@ impl App {
     fn network_wlan(&mut self, n: usize) {
         let Some(net) = self.controls.wlans.get(n).cloned() else { return };
         if net.connected {
+            return;
+        }
+        // Clicked before: being joined, or not joined, and then Settings can mend its password.
+        if let Some(j) = self.controls.join.as_ref().filter(|j| j.ssid == net.ssid) {
+            if j.failed {
+                self.hide_popup();
+                status::open("ms-settings:network-wifi");
+            }
             return;
         }
         if net.saved || !net.secure {

@@ -6,8 +6,10 @@
 //! A QA run never touches the radios or the screens: it logs `action …` and shows made-up
 //! values.
 
+use crate::logic::{Join, settle};
 use crate::messages::WM_CONTROLS;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
@@ -24,6 +26,10 @@ pub struct Controls {
     pub wired: Vec<Wired>,
     /// The Wi-Fi networks in reach, the one in use first, read for the network page.
     pub wlans: Vec<Wlan>,
+    /// The Wi-Fi network clicked and not joined (yet).
+    pub join: Option<Join>,
+    /// The wired adapter whose switch Windows did not change.
+    pub refused: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -90,13 +96,48 @@ fn spawn(name: &str, job: impl FnOnce() + Send + 'static) {
     });
 }
 
+/// Forgets how the last clicks on the network page went (a page opens).
+pub fn forget_clicks() {
+    if let Ok(mut g) = STATE.lock()
+        && let Some(c) = g.as_mut()
+    {
+        (c.join, c.refused) = (None, None);
+    }
+}
+
+/// QA: the last look after the click on a network comes, and finds it not joined.
+pub fn qa_last_look(hwnd: isize) {
+    update(
+        |c| {
+            if let Some(seq) = c.join.as_ref().map(|j| j.seq) {
+                settle(&mut c.join, |_| false, seq, true);
+            }
+        },
+        hwnd,
+    );
+}
+
+/// QA: Windows says no to the n-th wired adapter's switch, just clicked.
+pub fn qa_refuse(n: usize, hwnd: isize) {
+    update(
+        |c| {
+            if let Some(w) = c.wired.get_mut(n) {
+                w.enabled = !w.enabled;
+                w.connected = w.enabled;
+                c.refused = Some(w.name.clone());
+            }
+        },
+        hwnd,
+    );
+}
+
 /// Reads everything again (the control center opened).
 pub fn refresh(hwnd: isize) {
     if crate::qa() {
         update(
             |c| {
                 let (wired, wlans) = (std::mem::take(&mut c.wired), std::mem::take(&mut c.wlans));
-                *c = Controls { wifi: Some(true), bluetooth: Some(false), network: Some("Home".into()), brightness: Some(70), wired, wlans };
+                *c = Controls { wifi: Some(true), bluetooth: Some(false), network: Some("Home".into()), brightness: Some(70), wired, wlans, join: c.join.take(), refused: c.refused.take() };
             },
             hwnd,
         );
@@ -447,6 +488,7 @@ pub fn set_wired(name: &str, on: bool, hwnd: isize) {
     let shown = name.to_owned();
     update(
         |c| {
+            c.refused = None;
             if let Some(w) = c.wired.iter_mut().find(|w| w.name == shown) {
                 w.enabled = on;
                 if !on {
@@ -471,11 +513,21 @@ pub fn set_wired(name: &str, on: bool, hwnd: isize) {
                 off.push(name.clone());
             }
         }
+        // Said with the first look, as the switch goes back.
+        let mut refused = (!done).then(|| name.clone());
         for wait in [1u64, 3] {
             std::thread::sleep(std::time::Duration::from_secs(wait));
             let wired = wired_list();
             let network = network_name();
-            update(|c| (c.wired, c.network) = (wired, network), hwnd);
+            update(
+                |c| {
+                    (c.wired, c.network) = (wired, network);
+                    if let Some(name) = refused.take() {
+                        c.refused = Some(name);
+                    }
+                },
+                hwnd,
+            );
         }
     });
 }
@@ -485,10 +537,20 @@ pub fn set_wired(name: &str, on: bool, hwnd: isize) {
 pub fn join_wlan(net: &Wlan, hwnd: isize) {
     use windows::Win32::NetworkManagement::WiFi::*;
     crate::log(&format!("action wifi-join {}", private(&net.ssid)));
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let seq = SEQ.fetch_add(1, Ordering::SeqCst);
+    // Said at once; the looks below say how it went.
+    let join = Join { ssid: net.ssid.clone(), seq, failed: false };
+    update(|c| c.join = Some(join), hwnd);
     if crate::qa() {
         let ssid = net.ssid.clone();
+        // "Cafe" goes on joining until the QA run says its last look came (`qa_last_look`).
+        if ssid == "Cafe" {
+            return;
+        }
         update(
             |c| {
+                c.join = None;
                 for w in &mut c.wlans {
                     w.connected = w.ssid == ssid;
                 }
@@ -513,7 +575,13 @@ pub fn join_wlan(net: &Wlan, hwnd: isize) {
             std::thread::sleep(std::time::Duration::from_secs(wait));
             let wlans = wlan_list();
             let network = network_name();
-            update(|c| (c.wlans, c.network) = (wlans, network), hwnd);
+            update(
+                |c| {
+                    settle(&mut c.join, |ssid| wlans.iter().any(|w| w.ssid == ssid && w.connected), seq, wait == 4);
+                    (c.wlans, c.network) = (wlans, network);
+                },
+                hwnd,
+            );
         }
     });
 }

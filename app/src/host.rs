@@ -2128,6 +2128,15 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                     app.slide((w.0 / 1000) as u8, (w.0 % 1000) as f32 / 100.0);
                     return Some(LRESULT(0));
                 }
+                // The network page: the last look at a joining network, a refused wired switch.
+                15 => {
+                    crate::controls::qa_last_look(app.main.0 as isize);
+                    return Some(LRESULT(0));
+                }
+                16 => {
+                    crate::controls::qa_refuse(w.0, app.main.0 as isize);
+                    return Some(LRESULT(0));
+                }
                 5 => ui::PopupSpot::Month(w.0 as i32 - 1),
                 6 => ui::PopupSpot::Output(w.0),
                 8 => ui::PopupSpot::Power(w.0),

@@ -318,6 +318,8 @@ impl App {
                 "wifi": self.controls.wifi,
                 "wired": self.controls.wired.iter().map(|w| json!({ "name": w.name, "enabled": w.enabled, "connected": w.connected })).collect::<Vec<_>>(),
                 "wlans": self.controls.wlans.iter().map(|w| json!({ "ssid": w.ssid, "connected": w.connected, "saved": w.saved, "secure": w.secure })).collect::<Vec<_>>(),
+                "join": self.controls.join.as_ref().map(|j| json!({ "ssid": j.ssid, "failed": j.failed })),
+                "refused": self.controls.refused,
             } }),
             Some(PopupKind::Sound) => json!({ "sound": {
                 "volume": self.status.volume.map(|v| v.0), "muted": self.status.volume.map(|v| v.1),

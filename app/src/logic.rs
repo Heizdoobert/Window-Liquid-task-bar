@@ -75,6 +75,26 @@ pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_
     !qa && !in_front && front_thread != 0 && front_thread != me && !button_down && !off
 }
 
+/// A Wi-Fi network clicked on the network page: being joined, or not joined at the last look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Join {
+    pub ssid: String,
+    /// Which click: a look left over from an earlier one says nothing about this one.
+    pub seq: u32,
+    pub failed: bool,
+}
+
+/// The networks were looked at after click `seq`: a joined one is done with, and at the `last`
+/// look any other is called failed.
+pub fn settle(join: &mut Option<Join>, connected: impl Fn(&str) -> bool, seq: u32, last: bool) {
+    let Some(j) = join.as_mut().filter(|j| j.seq == seq) else { return };
+    if connected(&j.ssid) {
+        *join = None;
+    } else if last {
+        j.failed = true;
+    }
+}
+
 /// Wheel turns made into whole notches (120 each): the many small ones of a precise touchpad
 /// add up, and another target or direction starts the sum over.
 pub struct Notches<T> {
@@ -105,6 +125,19 @@ impl<T: PartialEq> Notches<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_fails_only_at_its_last_look() {
+        let mut j = Some(Join { ssid: "Cafe".into(), seq: 2, failed: false });
+        settle(&mut j, |_| false, 2, false);
+        settle(&mut j, |_| false, 1, true);
+        assert!(j.as_ref().is_some_and(|j| !j.failed), "not the last look, nor this click's");
+        settle(&mut j, |_| false, 2, true);
+        assert!(j.as_ref().is_some_and(|j| j.failed));
+        // A late join.
+        settle(&mut j, |n| n == "Cafe", 2, true);
+        assert_eq!(j, None);
+    }
 
     #[test]
     fn small_wheel_steps_add_up_to_a_notch() {
