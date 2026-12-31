@@ -174,6 +174,9 @@ applies at once. Quitting Glassbar gives them back too.
 
 Limits:
 
+- **Esc** closes an open panel or menu, also one opened with the mouse; the program in front does
+  not get that key. While a program run as administrator is in front it does not: click outside the
+  panel instead. **Not checked on Windows.**
 - **Keyboard and Narrator:** the panels have no arrow-key navigation, unlike Windows' own. A panel
   opens and closes with its key, and screen readers can list its parts. If you need to work it from
   the keyboard, use `glass_panels = false`.
