@@ -89,6 +89,8 @@ pub enum PopupSpot {
     Setting(u8),
     /// The dock page: a web search engine (`WEB`, then off).
     Engine(usize),
+    /// The decor page: an item of the shelf, by its place in `sprites::SHELF`.
+    Item(usize),
     /// A preview, by its window: the list may change before the click.
     Window(isize),
     /// A preview's close button, by its window.
@@ -132,15 +134,19 @@ pub mod tile {
     pub const MORE_TASKBAR: u8 = 22;
     /// The network page's Wi-Fi switch.
     pub const WIFI_SWITCH: u8 = 23;
+    /// The dock page's link to the decor page.
+    pub const DECOR: u8 = 24;
 }
 
-/// The dock page's switches.
+/// The dock and decor pages' switches.
 pub mod setting {
     pub const ALWAYS_SHOW: u8 = 0;
     pub const ALL_DISPLAYS: u8 = 1;
     pub const AUTOSTART: u8 = 2;
     pub const OVER_FULL_SCREEN: u8 = 3;
     pub const GARDEN: u8 = 4;
+    pub const SHELF: u8 = 5;
+    pub const WOOD_FRAME: u8 = 6;
 }
 
 pub mod slider {
@@ -168,6 +174,8 @@ pub enum PopupKind {
     Network,
     /// The control center's dock page: the dock's few settings.
     Dock,
+    /// The dock page's page of decor: its switches and the shelf's items.
+    Decor,
     /// A menu (`App::menu`), drawn as glass like the panels.
     Menu,
 }
@@ -175,7 +183,7 @@ pub enum PopupKind {
 impl PopupKind {
     /// A panel stays open until clicked off, not just pointed off.
     pub fn sticky(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Menu)
+        matches!(self, PopupKind::Control | PopupKind::Calendar { .. } | PopupKind::Sound | PopupKind::Power { .. } | PopupKind::Network | PopupKind::Dock | PopupKind::Decor | PopupKind::Menu)
     }
     /// One of the large panels: the longer tint ramp, a sheen and a rim of light.
     pub fn panel(&self) -> bool {
@@ -183,7 +191,7 @@ impl PopupKind {
     }
     /// A page of the control center (it keeps its edge by the dock when it changes size).
     pub fn page(&self) -> bool {
-        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock)
+        matches!(self, PopupKind::Control | PopupKind::Sound | PopupKind::Power { back: true } | PopupKind::Network | PopupKind::Dock | PopupKind::Decor)
     }
     /// The name in the `perf` lines. None for names and previews, which are not timed (and hold
     /// window titles).
@@ -197,6 +205,7 @@ impl PopupKind {
             PopupKind::Power { .. } => "power",
             PopupKind::Network => "network",
             PopupKind::Dock => "dock",
+            PopupKind::Decor => "decor",
             PopupKind::Menu => "menu",
         })
     }
@@ -274,6 +283,8 @@ pub mod cmd {
     pub const OVER_FULL_SCREEN: u32 = 31;
     /// Starts `liquid-mini.exe`, when it is beside our own program.
     pub const MINI_PLAYER: u32 = 32;
+    /// The decor page.
+    pub const DECOR: u32 = 33;
 
     pub const RECENT: u32 = 1000;
 }
@@ -360,6 +371,7 @@ impl App {
             sep(),
             toggle(cmd::AUTO_HIDE, "Always show the dock", "dock", !self.store.flag("autoHide")),
             with_icon(cmd::DOCK_SETTINGS, "Dock settings", "settings"),
+            with_icon(cmd::DECOR, "Decor", "grid"),
             sep(),
             with_icon(cmd::QUIT, "Quit Glassbar", "quit"),
         ]);
@@ -546,10 +558,11 @@ impl App {
                     self.store.flush();
                 }
             }
-            (_, cmd::DOCK_SETTINGS) => {
+            (_, cmd::DOCK_SETTINGS | cmd::DECOR) => {
                 let bar = self.popup.bar.min(self.bars.len().saturating_sub(1));
                 self.page_spot = Some(Spot::Clock);
-                self.open_panel(bar, PopupKind::Dock, Spot::Clock);
+                let kind = if c == cmd::DECOR { PopupKind::Decor } else { PopupKind::Dock };
+                self.open_panel(bar, kind, Spot::Clock);
             }
             (_, cmd::QUIT) => {
                 self.quit = true;
@@ -707,6 +720,10 @@ impl App {
         if crate::view::edge(self) == Edge::Bottom {
             self.popup.y += self.popup.h - h;
         }
+        // The decor page is wider than the others: the panel keeps its right edge, on screen.
+        if let Some(b) = self.bars.get(self.popup.bar) {
+            self.popup.x = (self.popup.x + self.popup.w - w).max(b.screen.area.left);
+        }
         (self.popup.w, self.popup.h) = (w, h);
         self.move_popup();
     }
@@ -779,8 +796,9 @@ impl App {
                 self.hide_popup();
                 status::open("ms-settings:taskbar");
             }
-            // Back from the dock or power page.
-            tile::BACK => self.go_page(PopupKind::Control),
+            // Back from the decor page to the dock page, from that and the power page further.
+            tile::BACK => self.go_page(if self.popup.kind == Some(PopupKind::Decor) { PopupKind::Dock } else { PopupKind::Control }),
+            tile::DECOR => self.go_page(PopupKind::Decor),
             tile::MORE_SOUND => {
                 self.hide_popup();
                 status::open("ms-settings:sound");
@@ -871,14 +889,25 @@ impl App {
         }
     }
 
-    /// The dock page's switches.
+    /// The dock and decor pages' switches.
     fn dock_setting(&mut self, n: u8) {
         crate::log(&format!("action dock-setting {n}"));
-        if n == setting::GARDEN {
-            let on = !self.store.flag("garden");
-            self.store.set("garden", on.into());
+        let decor = match n {
+            setting::GARDEN => Some("garden"),
+            setting::SHELF => Some("shelf"),
+            setting::WOOD_FRAME => Some("wood_frame"),
+            _ => None,
+        };
+        if let Some(key) = decor {
+            let on = !self.store.flag(key);
+            self.store.set(key, on.into());
             self.store.flush();
-            crate::watch_moves(self);
+            match n {
+                setting::GARDEN => crate::watch_moves(self),
+                // The buttons move past the posts and the glass goes: new docks.
+                setting::WOOD_FRAME => crate::post(self.main.0 as isize, crate::messages::WM_SCREENS, 0),
+                _ => {}
+            }
             self.dirty_bars();
             self.popup.dirty = true;
             return;
@@ -895,6 +924,29 @@ impl App {
         self.run_command(c);
         self.popup.kind = kind;
         self.popup.dirty = true;
+    }
+
+    /// The decor page's item tiles: one on the shelf goes, another stands at the first free
+    /// place of the page's dock, if there is one.
+    fn shelf_item(&mut self, n: usize) {
+        let Some(&(name, _)) = liquid_look::sprites::SHELF.get(n) else { return };
+        let mut items = self.store.config().shelf_items.clone();
+        if items.iter().any(|(i, _)| i == name) {
+            crate::log(&format!("action shelf remove {name}"));
+            items.retain(|(i, _)| i != name);
+        } else {
+            let bar = self.popup.bar;
+            if bar >= self.bars.len() {
+                return;
+            }
+            let l = crate::view::bar_layout(self, bar);
+            let Some(at) = crate::view::shelf_room(self, bar, &l, name) else { return };
+            crate::log(&format!("action shelf add {name} {at}"));
+            items.push((name.to_owned(), at));
+        }
+        self.store.set("shelf_items", crate::config::shelf_entries(&items).into());
+        self.store.flush();
+        self.dirty_bars();
     }
 
     /// The network page: a wired adapter's switch (Windows asks for consent).
@@ -1219,7 +1271,8 @@ impl App {
             }
             (Some(PopupKind::Network), PopupSpot::Wired(n)) => self.network_wired(n),
             (Some(PopupKind::Network), PopupSpot::Wlan(n)) => self.network_wlan(n),
-            (Some(PopupKind::Dock), PopupSpot::Setting(n)) => self.dock_setting(n),
+            (Some(PopupKind::Dock | PopupKind::Decor), PopupSpot::Setting(n)) => self.dock_setting(n),
+            (Some(PopupKind::Decor), PopupSpot::Item(n)) => self.shelf_item(n),
             (Some(PopupKind::Dock), PopupSpot::Engine(n)) => {
                 let url = WEB.get(n).map_or("", |(_, _, u)| *u);
                 crate::log(&format!("action web-search {}", WEB.get(n).map_or("off", |(_, name, _)| *name)));

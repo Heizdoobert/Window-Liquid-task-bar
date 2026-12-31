@@ -302,6 +302,10 @@ impl App {
                 "switches": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Setting(_))).count(),
                 "engines": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Engine(_))).count(),
             } }),
+            Some(PopupKind::Decor) => json!({ "decor": {
+                "switches": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Setting(_))).count(),
+                "items": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Item(_))).count(),
+            } }),
             Some(PopupKind::Network) => json!({ "network": {
                 "wifi": self.controls.wifi,
                 "wired": self.controls.wired.iter().map(|w| json!({ "name": w.name, "enabled": w.enabled, "connected": w.connected })).collect::<Vec<_>>(),

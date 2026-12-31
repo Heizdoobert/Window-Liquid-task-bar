@@ -281,12 +281,10 @@ pub fn shelf(l: &Layout, items: &[(u32, (u32, u32))], w: f32, h: f32, k: u32, en
 
 /// The first place from the left where one more item of `size` cells has room beside `items`.
 pub fn shelf_free(l: &Layout, items: &[(u32, (u32, u32))], size: (u32, u32), w: f32, h: f32, k: u32, ends: f32) -> Option<u32> {
-    let mut all = items.to_vec();
-    all.push((0, size));
-    (0..=1000).find(|&at| {
-        all[items.len()].0 = at;
-        shelf(l, &all, w, h, k, ends).last().is_some_and(|p| p.0 == items.len())
-    })
+    // The items standing there take their room like buttons; the new one comes after them all.
+    let mut with = l.clone();
+    with.places.extend(shelf(l, items, w, h, k, ends).into_iter().map(|(_, rect)| Place { target: Target::Start, rect, hit: rect, label: false }));
+    (0..=1000).find(|&at| !shelf(&with, &[(at, size)], w, h, k, ends).is_empty())
 }
 
 /// Places the buttons, `inner` pixels in from the dock's two ends.
@@ -1025,6 +1023,10 @@ mod tests {
         let (l, bar) = (c.run(), c.frame().bar);
         let items: Vec<(&str, u32)> = crate::config::Config::default().shelf_items.iter().map(|(n, at)| (sprites::SHELF.iter().find(|s| s.0 == n).unwrap().0, *at)).collect();
         assert_eq!(shelf(&l, &sizes(&items), bar.w, bar.h, sprites::cell(bar.h), 0.0).len(), 4);
+        // And between the frame's posts.
+        let c = Case { metrics: Metrics { frame: true, ..Metrics::STANDARD }, ..c };
+        let ends = (sprites::cell(bar.h) * liquid_look::frame::POST) as f32;
+        assert_eq!(shelf(&c.run(), &sizes(&items), bar.w, bar.h, sprites::cell(bar.h), ends).len(), 4);
     }
 
     #[test]

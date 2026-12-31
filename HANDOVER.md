@@ -313,6 +313,18 @@ WebKit của `liquid-mini` trên Linux có giới hạn bộ nhớ 1500 MB (web 
 
 **Extension dựa vào trường private của GNOME Shell**: `Main.panel.statusArea.dateMenu._messageList._messageView._mediaSource` (`MprisSource`), và `_playerProxy`, `_mprisProxy`, `_busName` của từng player. Bản GNOME khác có thể đổi; `metadata.json` chỉ khai báo `shell-version` 50.
 
+## 6c. Decor: tranh pixel trên dock
+
+Branch `feature/decor-shelf` (gộp `feature/decor` và `feature/decor-frame`). Tranh "cosy farm pixel art" do dự án tự vẽ (`look/src/sprites.rs`); không chép hay vẽ lại hình của game nào.
+
+- **Mùa và giờ**: mùa theo tuần trong tháng (ngày 1-7 xuân, 8-14 hè, 15-21 thu, 22 trở đi đông); buổi 5-7 sáng, 8-16 ngày, 17-18 chạng vạng, còn lại đêm. `GLASSBAR_DECOR_TIME=22-30` đặt giờ-ngày cho lượt `--qa` (mặc định 13-15). Không có timer và không có chuyển động.
+- **Vườn** (`garden`): cửa sổ riêng click xuyên qua, đứng trên mép trên của dock; chỉ khi dock ở đáy; ẩn dưới cửa sổ phóng to (`app/src/garden.rs`, `look/src/garden.rs`).
+- **Kệ** (`shelf`, `shelf_items`): 12 món trong chỗ trống của dock. `layout::shelf` chỉ đặt món khi nó cách mọi nút, tranh hai đầu, cột khung và món trước đó ít nhất 1 ô; mở nhiều app thì món bị che biến mất, đóng bớt thì hiện lại. Tên kèm vị trí 0-1000 theo bề ngang dock, dùng chung cho mọi màn hình. Tắt công tắc không mất danh sách.
+- **Khung gỗ** (`wood_frame`): thay kính của riêng dock bằng gỗ và giấy; panel, menu, launcher giữ kính. Tắt khi high contrast.
+- **Trang Decor**: từ dòng "Decor" trên trang dock hoặc menu chuột phải của dock. Ba công tắc và lưới 6 x 2: bấm để thêm vào chỗ trống đầu tiên bên trái, bấm món đang có để bỏ; hết chỗ thì ô mờ, ghi "No room now".
+- **Chưa làm**: kéo món từ lưới xuống dock và dọc dock (bước 4 của thiết kế). Trang Decor, cũng như các panel khác, chỉ có Esc cho bàn phím: chưa có focus bằng phím và chưa công bố phần tử UI Automation.
+- **Chưa kiểm**: chưa lần chạy nào của bản đã gộp, trên Windows lẫn Wine. Cần kiểm trong `--qa`: món trên kệ ở 13-10 và 22-30, trên kính (có gờ gỗ) và trên khung (đứng trên thanh ray dưới, món cao đè lên ray trên); mở app đến khi hết chỗ rồi đóng lại; trang Decor ở 1366x768 (rộng 468 DIP) và chuyển Dock <-> Decor giữ mép phải; bật/tắt `wood_frame` từ trang (dock được dựng lại, trang còn mở). Trên Windows 11 thật: click xuyên vườn, auto-hide, full screen, hai màn hình khác scale, sleep qua lúc đổi buổi, live glass khi có vườn. QA popup code 14 = bấm món thứ n; code 3 với 24 = dòng "Decor".
+
 ## 7. Lỗi và rủi ro đã biết
 
 - **Always show the dock giữ dock luôn hiện (2026-12-24)**: bỏ việc dock tránh sang bên khi có cửa sổ phóng to; dải app bar được giữ nguyên. build `--release --locked`, clippy `-D warnings`, test đều exit 0: 140 passed, 1 ignored (app) + 35 (`liquid-look`) + 11 (`liquid-mini`) + 6 (`liquid-taskband`). `qa\qa.ps1 -NoBuild` một lượt: 92 PASS, 1 FAIL (F3: 11 thread, lỗi đã biết), 4 SKIP (D6, D8, B13, L2: Windows từ chối đổi focus). B13 (phóng to thì dock vẫn hiện) chưa chạy được. Chưa thử trên desktop thật: cửa sổ phóng to dừng trên dock, phóng to rồi full screen, `edge = "top"`, nhiều màn hình; `qa\desktop.ps1` chưa chạy.

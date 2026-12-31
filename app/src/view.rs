@@ -458,26 +458,55 @@ pub fn draw_bar(app: &mut App, i: usize) {
     uia::publish(app.bars[i].hwnd, "Taskbar", elements);
 }
 
-/// The shelf's items with room on dock `i`, laid out as `l`: the name and where it stands
-/// (dock pixels). None when the shelf is off or in high contrast.
-pub fn shelf_spots(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Rect)> {
-    let c = app.store.config();
-    let Some(b) = app.bars.get(i).filter(|_| c.shelf && !crate::liquid::style().high_contrast()) else { return Vec::new() };
+/// What `layout::shelf` needs of dock `i`, and each item's name: the items as `config.toml`
+/// has them, the dock's size, its cell and what the frame's posts take.
+struct ShelfInput {
+    names: Vec<&'static str>,
+    items: Vec<(u32, (u32, u32))>,
+    w: f32,
+    h: f32,
+    k: u32,
+    ends: f32,
+}
+
+/// A shelf item's picture in cells, at the moment.
+fn shelf_cells(app: &App, name: &str) -> Option<(u32, u32)> {
+    let moment = app.status.moment;
+    sprites::picture(sprites::shelf_sprite(name, moment.phase), moment).map(|p| (p.w, p.h))
+}
+
+fn shelf_input(app: &App, i: usize) -> Option<ShelfInput> {
+    let b = app.bars.get(i)?;
     let (w, h) = (b.w as f32, b.h as f32);
     let k = sprites::cell(h);
     // The frame's posts are taken; its bottom rail is where the items stand.
     let ends = if metrics(app).frame { (k * frame::POST) as f32 } else { 0.0 };
-    let moment = app.status.moment;
-    let (names, items): (Vec<&'static str>, Vec<(u32, (u32, u32))>) = c
+    let (names, items) = app
+        .store
+        .config()
         .shelf_items
         .iter()
         .filter_map(|(name, at)| {
             let name = sprites::SHELF.iter().find(|s| s.0 == name)?.0;
-            let p = sprites::picture(sprites::shelf_sprite(name, moment.phase), moment)?;
-            Some((name, (*at, (p.w, p.h))))
+            Some((name, (*at, shelf_cells(app, name)?)))
         })
         .unzip();
-    layout::shelf(l, &items, w, h, k, ends).into_iter().map(|(n, r)| (names[n], r)).collect()
+    Some(ShelfInput { names, items, w, h, k, ends })
+}
+
+/// The shelf's items with room on dock `i`, laid out as `l`: the name and where it stands
+/// (dock pixels). None when the shelf is off or in high contrast.
+pub fn shelf_spots(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Rect)> {
+    let on = app.store.config().shelf && !crate::liquid::style().high_contrast();
+    let Some(s) = shelf_input(app, i).filter(|_| on) else { return Vec::new() };
+    layout::shelf(l, &s.items, s.w, s.h, s.k, s.ends).into_iter().map(|(n, r)| (s.names[n], r)).collect()
+}
+
+/// Where a `name` added to the shelf would stand on dock `i`, laid out as `l`: the first place
+/// from the left with room. None when there is none, or the list is full.
+pub fn shelf_room(app: &App, i: usize, l: &Layout, name: &str) -> Option<u32> {
+    let s = shelf_input(app, i).filter(|_| app.store.config().shelf_items.len() < crate::config::SHELF_MAX)?;
+    layout::shelf_free(l, &s.items, shelf_cells(app, name)?, s.w, s.h, s.k, s.ends)
 }
 
 /// A shelf item's picture at the moment, `k` pixels to a cell, inside `r` (which fits it).
@@ -977,6 +1006,7 @@ fn wanted_size(app: &mut App, kind: &PopupKind, room: (f32, f32), s: f32) -> (f3
         }
         PopupKind::Network => crate::panels::network_size(app, s),
         PopupKind::Dock => crate::panels::dock_size(s),
+        PopupKind::Decor => crate::panels::decor_size(s),
         PopupKind::Menu => menu_size(app, room.1, s),
         PopupKind::Control => crate::panels::control_size(app, s),
         PopupKind::Calendar { .. } => crate::panels::calendar_size(s),
@@ -1069,6 +1099,7 @@ pub fn draw_popup(app: &mut App) {
         }
         PopupKind::Network => crate::panels::draw_network(app, w, s, &mut hits),
         PopupKind::Dock => crate::panels::draw_dock(app, w, s, &mut hits),
+        PopupKind::Decor => crate::panels::draw_decor(app, w, s, &mut hits),
         PopupKind::Menu => draw_menu(app, w, h, s, &mut hits),
         PopupKind::Control => crate::panels::draw_control(app, w, s, &mut hits),
         PopupKind::Calendar { month } => crate::panels::draw_calendar(app, *month, w, h, s, &mut hits),

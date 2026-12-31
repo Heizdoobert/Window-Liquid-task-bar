@@ -51,7 +51,8 @@ each screen. It does what the taskbar does, faster, and nothing else.
 - CPU, memory or uptime read-outs, phone links, widgets, weather, news.
 - A settings window. The few settings are on the control center's dock page (and
   Always show the dock in the dock's right-click menu): always show, all displays, start with
-  Windows, the decor's switches (the garden on the dock), web search engine. The theme is only the `theme` key in `config.toml`, a file name in
+  Windows, web search engine. The dock page links to the decor page (also in the dock's
+  right-click menu): the garden, shelf and wood frame switches, and the shelf's items. The theme is only the `theme` key in `config.toml`, a file name in
   `themes\`, not a theme picker.
 
 ## Not in 0.1 yet
