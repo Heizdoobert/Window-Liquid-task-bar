@@ -51,9 +51,10 @@ libs=$(ldd /usr/bin/liquid-mini)
 if grep 'not found' <<<"$libs"; then exit 1; fi
 desktop-file-validate /usr/share/applications/liquid-mini.desktop \
     /etc/xdg/autostart/liquid-dock-enable.desktop
-# The copyright file is the licence texts as they are, not Debian's format.
-lintian --allow-root --fail-on error \
-    --suppress-tags copyright-not-using-common-license-for-apache2,no-changelog /liquid.deb
+# The two copyright tags: that file is the licence texts verbatim, not Debian's format.
+# no-changelog: the package ships none; changes are in the GitHub release.
+tags=copyright-file-contains-full-apache-2-license,copyright-not-using-common-license-for-apache2
+lintian --allow-root --fail-on error --suppress-tags "$tags,no-changelog" /liquid.deb
 
 apt-get remove -y -q liquid-taskbar </dev/null
 conffile=/etc/xdg/autostart/liquid-dock-enable.desktop
