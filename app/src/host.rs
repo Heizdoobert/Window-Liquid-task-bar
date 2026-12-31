@@ -3178,6 +3178,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         buttons: Vec::new(),
         icons,
         icon_files: Default::default(),
+        bad_icons: Default::default(),
         status: if qa { status::Status::qa() } else { status::Status::read() },
         tray: Vec::new(),
         hover: None,

@@ -75,6 +75,8 @@ pub struct App {
     pub buttons: Vec<Button>,
     pub icons: Icons,
     pub icon_files: HashMap<String, IconState>,
+    /// Icon files that are there but could not be loaded.
+    pub bad_icons: HashSet<PathBuf>,
     pub status: Status,
     pub tray: Vec<tray::Icon>,
     /// The spot under the pointer, and on which dock.

@@ -614,7 +614,13 @@ fn draw_item(app: &mut App, n: usize, r: Rect, label: bool, st: &ButtonState, on
     let ir = centered(Rect::new(slot.x, slot.y - 2.0 * s, slot.w, slot.h), m.icon * s);
     let drawn = match app.icon_of(&it.icon_key).cloned() {
         // Dim while its program is not there.
-        Some(path) => app.gfx.image(&path, ir, Fit::Contain, 0.0, if app.is_missing(n) { 0.4 } else { 1.0 }).is_some(),
+        Some(path) => {
+            let loaded = app.gfx.image(&path, ir, Fit::Contain, 0.0, if app.is_missing(n) { 0.4 } else { 1.0 }).is_some();
+            if !loaded {
+                app.icon_load_failed(&it.icon_key, &path);
+            }
+            loaded
+        }
         None => false,
     };
     if !drawn {
