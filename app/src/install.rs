@@ -1,9 +1,11 @@
 //! Installing, starting with Windows and uninstalling (from Sofa). Glassbar is one
 //! executable: running `Glassbar-Setup-<version>.exe` copies it to
-//! `%LOCALAPPDATA%\Programs\Glassbar\Glassbar.exe`, adds a Start menu shortcut and an entry in
-//! Installed apps, and starts it. `Glassbar.exe --uninstall` undoes it all except the settings,
-//! and gives Windows' taskbar back.
+//! `%LOCALAPPDATA%\Programs\Glassbar\Glassbar.exe`, with the files built into it (the mini
+//! player, `LIQUID_BUNDLE` in `build.rs`), and adds a Start menu shortcut and an entry in Installed
+//! apps. `Glassbar.exe --uninstall` undoes it all except the settings and the mini player's
+//! sign-in, and gives Windows' taskbar back.
 
+use crate::setup;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -18,6 +20,9 @@ const RUN_ONCE: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce";
 const APPROVED: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 const UNINSTALL: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Glassbar";
 const NO_WINDOW: u32 = 0x0800_0000;
+const MINI: &str = "liquid-mini.exe";
+
+include!(concat!(env!("OUT_DIR"), "/bundle.rs"));
 
 pub fn install_dir() -> PathBuf {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_default().join("Programs").join("Glassbar")
@@ -234,51 +239,97 @@ fn start_menu_link() -> PathBuf {
     std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join(r"Microsoft\Windows\Start Menu\Programs\Glassbar.lnk")
 }
 
-/// Whether an install leaves "Start with Windows" on: a first install does, unless it was switched
-/// off in Task Manager; an update keeps what the person had.
-fn starts_with_windows(fresh: bool, was_on: bool, switched_off: bool) -> bool {
-    was_on || (fresh && !switched_off)
+/// Stops the mini player installed in `dir`, which holds its files while it runs: asks it to
+/// quit, then ends it. False when its file is still held.
+fn stop_mini(dir: &Path) -> bool {
+    let mini = dir.join(MINI);
+    let free = |tries: u32| {
+        (0..tries).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            !held(&mini)
+        })
+    };
+    if !held(&mini) {
+        return true;
+    }
+    // Not waited for: a copy that does not answer must not stop setup.
+    let _ = Command::new(&mini).arg("--quit").creation_flags(NO_WINDOW).spawn();
+    if free(15) {
+        return true;
+    }
+    let _ = system("taskkill.exe").args(["/F", "/IM", MINI]).status();
+    free(15)
 }
 
-/// Installs this executable and returns the installed copy's path. `autostart` is what
-/// `autostart()` says now: an update keeps it, a first install does not need it.
-pub fn install(version: &str, autostart: bool) -> std::result::Result<PathBuf, Failure> {
+/// What `install` did.
+pub struct Installed {
+    pub target: PathBuf,
+    /// No Glassbar was installed here before. "Start with Windows" is then off.
+    pub fresh: bool,
+    /// Installed, but something the person has to know about did not work.
+    pub warning: Option<String>,
+}
+
+/// Writes the Installed apps entry, without which there is no uninstall button. `size` in KiB.
+fn add_uninstall_entry(version: &str, target: &Path, size: u32) -> bool {
+    let Some(key) = open_key(UNINSTALL, true) else { return false };
+    let ok = set_string(key, "DisplayName", "Glassbar")
+        && set_string(key, "UninstallString", &format!("\"{}\" --uninstall", target.display()));
+    set_string(key, "DisplayVersion", version);
+    set_string(key, "Publisher", "Heizdoobert");
+    set_string(key, "DisplayIcon", &target.display().to_string());
+    set_string(key, "InstallLocation", &install_dir().display().to_string());
+    set_string(key, "URLInfoAbout", "https://github.com/Heizdoobert/Window-Liquid-task-bar");
+    set_dword(key, "EstimatedSize", size);
+    set_dword(key, "NoModify", 1);
+    set_dword(key, "NoRepair", 1);
+    close(key);
+    ok
+}
+
+/// Installs this executable and what is built into it. `autostart` is what `autostart()` says
+/// now: an update keeps it. Everything is written beside the old files first, so a failure there
+/// leaves the running Glassbar as it was.
+pub fn install(version: &str, autostart: bool) -> std::result::Result<Installed, Failure> {
     let dir = install_dir();
     let target = installed_exe();
-    // Asked before the copy below makes the file.
-    let autostart = starts_with_windows(!target.exists(), autostart, switched_off());
-    // A running Glassbar holds its file: stop it first. One started as administrator cannot be
-    // stopped from here; the person quits it and tries again.
-    if !stop_others(|| !held(&target)) {
-        return Err(Failure::StillOpen);
-    }
+    // Asked before the files are put there.
+    let fresh = !target.exists();
+    let program = std::fs::read(this_exe()).map_err(|e| Failure::Error(format!("Couldn't copy Glassbar: {e}. Nothing was changed.")))?;
+    // The program last: until it is replaced, the old one still works.
+    let mut files = BUNDLE.to_vec();
+    files.push(("Glassbar.exe", program.as_slice()));
+    let names: Vec<&str> = files.iter().map(|f| f.0).collect();
     // The old uninstaller may still be removing its folder: try a few times.
-    let mut copied = Err(String::new());
-    for _ in 0..10 {
-        copied = std::fs::create_dir_all(&dir).and_then(|_| std::fs::copy(this_exe(), &target)).map(|_| ()).map_err(|e| format!("Couldn't copy Glassbar: {e}"));
-        if copied.is_ok() {
+    let mut staged = setup::stage(&dir, &files);
+    for _ in 0..9 {
+        if staged.is_ok() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(700));
+        staged = setup::stage(&dir, &files);
     }
-    copied.map_err(Failure::Error)?;
-    let _ = shortcut(&target, &start_menu_link());
-    if let Some(key) = open_key(UNINSTALL, true) {
-        set_string(key, "DisplayName", "Glassbar");
-        set_string(key, "DisplayVersion", version);
-        set_string(key, "Publisher", "AGregDev");
-        set_string(key, "DisplayIcon", &target.display().to_string());
-        set_string(key, "InstallLocation", &dir.display().to_string());
-        set_string(key, "UninstallString", &format!("\"{}\" --uninstall", target.display()));
-        set_string(key, "URLInfoAbout", "https://github.com/AGregDev/glassbar");
-        let size = std::fs::metadata(&target).map(|m| (m.len() / 1024) as u32).unwrap_or(0);
-        set_dword(key, "EstimatedSize", size);
-        set_dword(key, "NoModify", 1);
-        set_dword(key, "NoRepair", 1);
-        close(key);
+    staged.map_err(|e| Failure::Error(format!("Couldn't copy Glassbar: {e}. Nothing was changed.")))?;
+    // A mini player that stays open shows below, as a file that cannot be replaced.
+    stop_mini(&dir);
+    // A running Glassbar holds its file: stop it. One started as administrator cannot be
+    // stopped from here; the person quits it and tries again.
+    if !stop_others(|| !held(&target)) {
+        setup::discard(&dir, &names);
+        return Err(Failure::StillOpen);
     }
-    set_autostart(autostart);
-    Ok(target)
+    setup::commit(&dir, &names, 10, std::time::Duration::from_millis(700))
+        .map_err(|(name, e)| Failure::Error(format!("Couldn't replace {name}: {e}. Windows' taskbar is on screen. Run setup again.")))?;
+    if let Err(e) = shortcut(&target, &start_menu_link()) {
+        crate::log(&format!("setup: no Start menu shortcut: {e}"));
+    }
+    let size = files.iter().map(|f| f.1.len()).sum::<usize>() / 1024;
+    let warning = (!add_uninstall_entry(version, &target, size as u32)).then(|| {
+        format!("Glassbar is installed, but it could not be added to Installed apps. To remove it, run \"{}\" --uninstall.", target.display())
+    });
+    // A first install starts with Windows only after a yes (`setup::next`).
+    set_autostart(setup::autostart(fresh, autostart, false));
+    Ok(Installed { target, fresh, warning })
 }
 
 /// A detached shell that removes a folder, trying every two seconds.
@@ -292,9 +343,12 @@ fn remove_later(dir: &Path, tries: u32) {
         .spawn();
 }
 
-/// Gives Windows' taskbar back, then removes Glassbar: shortcut, start with Windows, Installed apps entry and the program
-/// folder. Settings in `%APPDATA%\glassbar` stay, so a reinstall picks up where it left off.
+/// Gives Windows' taskbar back, then removes Glassbar: shortcut, start with Windows, Installed apps entry, the program
+/// folder and the icon cache. Settings in `%APPDATA%\glassbar` and the mini player's sign-in
+/// (`%LOCALAPPDATA%\liquid-taskbar\mini`) stay, so a reinstall picks up where it left off.
 pub fn uninstall() -> std::result::Result<(), Failure> {
+    // Its files are in the folder removed below. One that stays open keeps only its own.
+    stop_mini(&install_dir());
     // A running Glassbar holds its file: stop it (not this process). Nothing is removed while one
     // started as administrator stays open.
     if !stop_others(|| !crate::platform::running_except("Glassbar.exe", std::process::id())) {
@@ -334,6 +388,12 @@ pub fn uninstall() -> std::result::Result<(), Failure> {
             remove_later(&old, 300);
         }
     }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+        let data = local.join("glassbar");
+        let _ = std::fs::remove_dir_all(data.join("cache"));
+        // Only when nothing else is in it.
+        let _ = std::fs::remove_dir(data);
+    }
     Ok(())
 }
 
@@ -343,20 +403,8 @@ mod tests {
     use std::os::windows::fs::OpenOptionsExt;
 
     #[test]
-    fn starts_with_windows_rule() {
-        // (fresh, was_on, switched_off) -> on
-        for (fresh, was_on, off, on) in [
-            (true, false, false, true),
-            (true, false, true, false),
-            (true, true, false, true),
-            (true, true, true, true),
-            (false, false, false, false),
-            (false, false, true, false),
-            (false, true, false, true),
-            (false, true, true, true),
-        ] {
-            assert_eq!(starts_with_windows(fresh, was_on, off), on, "{fresh} {was_on} {off}");
-        }
+    fn bundled_names_are_plain_file_names() {
+        assert!(BUNDLE.iter().all(|(name, _)| setup::plain_name(name) && !name.eq_ignore_ascii_case("Glassbar.exe")));
     }
 
     #[test]
