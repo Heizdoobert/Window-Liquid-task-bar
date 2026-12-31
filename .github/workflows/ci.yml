@@ -5,13 +5,34 @@ on:
     branches: [main, integrate]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+  # release.yml builds its files with these same jobs.
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.version.outputs.version }}
 
 permissions:
   contents: read
 
 jobs:
+  # The one version in the root Cargo.toml, for the file names and the release tag.
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 | jq -er '.packages[] | select(.name == "glassbar").version')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
   windows:
+    needs: version
     runs-on: windows-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       # Windows PowerShell 5.1, as users run the QA scripts. Parses each and compiles the C# given to
@@ -49,16 +70,42 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
+      # glassbar is built a second time, now carrying the mini player and the licence texts.
+      # mini/build.rs has put WebView2Loader.dll beside liquid-mini.exe.
+      - name: Build the setup file
+        shell: bash
+        run: |
+          cargo build --locked --release -p liquid-mini
+          mkdir bundle dist
+          cp target/release/liquid-mini.exe target/release/WebView2Loader.dll bundle/
+          LIQUID_BUNDLE="$(cygpath -w "$PWD/bundle")" cargo build --locked --release -p glassbar
+          cp target/release/glassbar.exe "dist/Glassbar-Setup-$VERSION.exe"
+      - name: Check the licence texts
+        shell: bash
+        run: sh licenses/check.sh
+      # Installs, updates and uninstalls on this throw-away runner. The dock is never started.
+      - name: Check the setup file
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File qa\setup.ps1 -Setup "dist\Glassbar-Setup-$env:VERSION.exe"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-windows
+          path: dist/Glassbar-Setup-${{ env.VERSION }}.exe
+          retention-days: 7
+          if-no-files-found: error
 
   linux:
+    needs: version
     # Pinned: WebKitGTK 4.1 and these package names are what this image has.
     runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@v7
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libdbus-1-dev
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libdbus-1-dev dpkg-dev
       - name: Install Rust
         run: |
           rustup toolchain install stable --profile minimal --component clippy
@@ -70,3 +117,33 @@ jobs:
         run: cargo clippy --locked -p liquid-mini --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked -p liquid-mini
+      - name: Build the package
+        run: sh linux/build-deb.sh target/release/liquid-mini "$VERSION" dist
+      - name: Check the licence texts
+        run: sh licenses/check.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-linux
+          path: dist/liquid-taskbar_${{ env.VERSION }}_amd64.deb
+          retention-days: 7
+          if-no-files-found: error
+
+  # Throw-away containers; lintian runs inside the install checks.
+  deb:
+    needs: [version, linux]
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [install-24.04, install-26.04, gnome]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: package-linux
+          path: dist
+      - name: Check the package
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          CHECK: ${{ matrix.check }}
+        run: bash linux/test/deb.sh "dist/liquid-taskbar_${VERSION}_amd64.deb" "$CHECK"
