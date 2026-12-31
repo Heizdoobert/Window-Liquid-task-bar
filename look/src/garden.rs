@@ -13,21 +13,25 @@ pub const ROWS: u32 = 34;
 const DRAWN: i32 = 954;
 
 const SPRING: &[(&str, i32)] = &[
-    ("tree", 40), ("tulip", 80), ("sprout", 104), ("lantern", 134), ("hen", 182), ("grass2", 220),
-    ("tree", 440), ("tallbloom", 480), ("grass", 504), ("tallbloom", 668), ("tree", 700), ("tallbloom", 1180),
-    ("tree", 1210), ("grass", 1370), ("grass", 1626), ("cat", 1680), ("daisy", 1724), ("fence", 1754),
-    ("tulip", 1786), ("tree", 1846),
+    ("tree", 38), ("bluebell", 74), ("tulip", 96), ("lantern", 134), ("hen", 182), ("sprout", 220),
+    ("tree", 434), ("tallbloom", 468), ("bluebell", 488), ("pot", 710), ("tulip", 742),
+    ("tallbloom", 942), ("tree", 962), ("bluebell", 996), ("tree", 1214), ("tulip", 1250), ("daisy", 1268),
+    ("bluebell", 1458), ("tallbloom", 1480), ("grass", 1622), ("cat", 1678), ("daisy", 1710),
+    ("fence", 1738), ("tulip", 1778), ("bluebell", 1818), ("tree", 1850),
 ];
 const SUMMER: &[(&str, i32)] = &[
-    ("sunflower", 36), ("sunflower", 66), ("melon", 90), ("lantern", 134), ("hen", 182), ("melon", 220),
-    ("berry", 440), ("grass", 476), ("sunflower", 670), ("sunflower", 696), ("melon", 726), ("berry", 1180),
-    ("melon", 1216), ("sunflower", 1370), ("berry", 1626), ("cat", 1680), ("melon", 1724), ("fence", 1762),
-    ("sunflower", 1796), ("berry", 1850),
+    ("sunflower", 38), ("sunflower", 62), ("melon", 86), ("lantern", 134), ("hen", 182), ("pot", 220),
+    ("sunflower", 434), ("grass2", 458), ("berry", 482), ("scarecrow", 706), ("melon", 748),
+    ("berry", 942), ("bluebell", 976), ("pot", 998), ("sunflower", 1214), ("melon", 1240),
+    ("berry", 1450), ("sunflower", 1484), ("pot", 1622), ("cat", 1678), ("melon", 1708),
+    ("fence", 1750), ("sunflower", 1798), ("grass", 1820), ("berry", 1854),
 ];
 const AUTUMN: &[(&str, i32)] = &[
-    ("maple", 40), ("pumpkin", 78), ("lantern", 134), ("hen", 182), ("mushroom", 224), ("maple", 448),
-    ("pumpkin", 486), ("maple", 690), ("mushroom", 728), ("pumpkin", 1180), ("maple", 1220), ("mushroom", 1370),
-    ("pumpkin", 1626), ("cat", 1680), ("mushroom", 1724), ("fence", 1762), ("pumpkin", 1796), ("maple", 1846),
+    ("maple", 38), ("pumpkin", 76), ("lantern", 134), ("hen", 182), ("mushroom", 220),
+    ("scarecrow", 434), ("sheaf", 476), ("grass", 504), ("maple", 718), ("mushroom", 754),
+    ("mushroom", 938), ("maple", 966), ("sheaf", 1004), ("pumpkin", 1214), ("mushroom", 1246),
+    ("maple", 1450), ("sheaf", 1488), ("grass2", 1622), ("cat", 1678), ("mushroom", 1710),
+    ("fence", 1746), ("pumpkin", 1792), ("maple", 1842),
 ];
 const WINTER: &[(&str, i32)] = &[
     ("pine", 40), ("snowman", 82), ("lantern_on", 134), ("pine", 188), ("pine", 450), ("snowman", 690),
@@ -49,6 +53,9 @@ const LEAVES: &[(&str, i32)] = &[
     ("leafr", 616), ("leaf", 1818), ("leafr", 426), ("leafr", 762),
 ];
 
+/// The groups of the middle: the places each starts and ends at.
+const GROUPS: [(i32, i32); 5] = [(434, 504), (706, 754), (938, 1004), (1214, 1268), (1450, 1488)];
+
 /// A sprite in the scene: name, left column and the row just under it.
 #[derive(Debug, PartialEq, Eq)]
 struct Piece {
@@ -56,6 +63,15 @@ struct Piece {
     x: i32,
     floor: i32,
     picture: Picture,
+}
+
+/// The column of a piece drawn at `x`: its group's share of the width, and its own place in the
+/// group at every width.
+fn standing(x: i32, w: i32) -> i32 {
+    match GROUPS.iter().find(|g| (g.0..=g.1).contains(&x)) {
+        Some(&(first, _)) => column(first, w) + (x - first) / 2,
+        None => column(x, w),
+    }
 }
 
 /// The column of the drawing's place `x` on a bar `w` cells wide.
@@ -102,7 +118,7 @@ fn pieces(moment: Moment, w: i32) -> Vec<Piece> {
     let piece = |&(name, at): &(&'static str, i32)| {
         let name = stands(name, at, moment)?;
         let picture = picture(name, moment)?;
-        let x = column(at, w);
+        let x = standing(at, w);
         (x >= 0 && x + picture.w as i32 <= w).then_some((at, Piece { name, x, floor, picture }))
     };
     let mut out = Vec::new();
@@ -217,12 +233,43 @@ fn snow(canvas: &mut Canvas, phase: Phase) {
     }
 }
 
+/// Cells of grass above the soil row at a column: 0 to 2, from fixed waves.
+fn grass_up(c: i32) -> i32 {
+    let x = (c + 3) as f32;
+    if (c + 3) % 17 == 0 || (c + 3) % 23 == 5 {
+        return 2;
+    }
+    let jag = ((c * 7 + c / 3) % 5 - 2) as f32 * 0.3;
+    (0.8 + 0.6 * (x / 11.0).sin() + 0.4 * (x / 3.1 + 2.0).sin() + jag).round().clamp(0.0, 2.0) as i32
+}
+
+/// Grass and soil on the top edge, 1 to 3 cells: only the soil row lies on the bar.
+fn ground(canvas: &mut Canvas, moment: Moment) {
+    let [tip, blade, soil] = match moment.season {
+        Season::Spring => [0xb6dc58, 0x6fa536, 0x6b4527],
+        Season::Summer => [0x86c23e, 0x4a8a2e, 0x5e3b22],
+        Season::Autumn => [0xecc055, 0xbc8430, 0x6b4224],
+        Season::Winter => return,
+    };
+    for c in 3..canvas.w - 3 {
+        let up = grass_up(c);
+        for y in ABOVE - up..=ABOVE {
+            let rgb = match y {
+                ABOVE if up > 0 => soil,
+                _ if y == ABOVE - up && (up > 0 || c % 3 == 0) => tip,
+                _ => blade,
+            };
+            canvas.dot(c, y, tinted(rgb, moment.phase, false), 255);
+        }
+    }
+}
+
 /// One cell of morning dew on a plant: its first leaf green from the top, or for one with no
 /// green (the autumn plants and the blossom trees) its first cell inside the outline.
 fn dew(canvas: &mut Canvas, p: &Piece, moment: Moment) {
-    const PLANTS: [&str; 13] = [
+    const PLANTS: [&str; 14] = [
         "grass", "grass2", "sprout", "sunflower", "tulipshut", "daisyshut", "tree", "berry", "melon", "maple",
-        "pumpkin", "mushroom", "bluebell",
+        "pumpkin", "mushroom", "bluebell", "sheaf",
     ];
     if !PLANTS.contains(&p.name) {
         return;
@@ -261,6 +308,7 @@ pub fn scene(moment: Moment, w: u32) -> Picture {
     if season == Season::Winter {
         snow(&mut canvas, phase);
     }
+    ground(&mut canvas, moment);
     // Petals fall on everything; fallen leaves lie behind what stands there.
     if season == Season::Autumn {
         for &(name, at) in LEAVES {
@@ -276,8 +324,11 @@ pub fn scene(moment: Moment, w: u32) -> Picture {
         }
     }
     if let (Season::Spring, Some(light), Some(dark)) = (season, shade(b'P', moment, false), shade(b'p', moment, false)) {
-        for &(at, up) in PETALS {
-            let (x, y) = (column(at, wide), ABOVE - up / 2);
+        // Most petals lie on the grass; a few of the high ones are still falling.
+        for (n, &(at, up)) in PETALS.iter().enumerate() {
+            let falling = up > 0 && n % 6 == 2;
+            let c = column(at, wide);
+            let (x, y) = (c, if falling { ABOVE - up / 2 } else { ABOVE - grass_up(c) });
             canvas.dot(x, y, light, 255);
             canvas.dot(x + 1, y, light, 255);
             canvas.dot(x, y + 1, dark, 255);
@@ -344,6 +395,26 @@ mod tests {
     fn the_drawn_width_keeps_every_piece() {
         for (day, list) in DAYS.into_iter().zip([SPRING, SUMMER, AUTUMN, WINTER]) {
             assert_eq!(names(13, day).len(), list.len(), "{day}");
+        }
+    }
+
+    #[test]
+    fn a_group_keeps_its_spacing_at_any_width() {
+        for w in [700, DRAWN, 1700, 2560] {
+            for (first, last) in GROUPS {
+                assert_eq!(standing(last, w) - standing(first, w), (last - first) / 2, "{w}");
+            }
+        }
+    }
+
+    #[test]
+    fn grass_lies_along_the_edge_except_in_winter() {
+        for (day, green) in [(1, true), (8, true), (15, true), (22, false)] {
+            let p = scene(Moment::at(13, day), 954);
+            // The soil row is on the bar's first row, between any two pieces.
+            let soil = (3..951).all(|x| p.px[(ABOVE as usize * 954 + x) * 4 + 3] == 255);
+            assert!(soil || !green, "{day}");
+            assert!((0..6).all(|up| (0..954).all(|x| grass_up(x) <= 2 + up)));
         }
     }
 

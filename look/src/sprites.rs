@@ -566,6 +566,21 @@ pub const SPRITES: &[(&str, &[&str])] = &[
         "...cXXcccdd...",
         "....ccddd.....",
     ]),
+    ("sheaf", &[
+        "..Y...Y..y....",
+        ".Y.Y..Y.y..y..",
+        "..Y.Y.y.y.y.z.",
+        "..yY.Yyyy.yz..",
+        "...yYYyyyyz...",
+        "....YYyyzz....",
+        "....rrrrrs....",
+        "....YYyyzz....",
+        "...YYzyyzzz...",
+        "...Yyzyyzyz...",
+        "..YYyzyyzyzz..",
+        "..Yyzyyzyyzz..",
+        ".YyyzyyzyyzZz.",
+    ]),
     ("sprout", &[
         ".GG....GG.",
         "GGGg..GGGg",
@@ -832,7 +847,7 @@ mod tests {
             }
             assert!(SPRITES[..i].iter().all(|s| s.0 != *name), "{name}");
         }
-        assert_eq!(SPRITES.len(), 37);
+        assert_eq!(SPRITES.len(), 38);
     }
 
     #[test]
