@@ -79,13 +79,17 @@ try {
   }
   # An update keeps "Start with Windows".
   Set-ItemProperty $run -Name Glassbar -Value "`"$exe`" --signin"
+  # A changed file: proves that the update replaces what is there.
+  $licence = Join-Path $dir 'LICENSE'
+  $original = (Get-FileHash $licence).Hash
+  Set-Content $licence 'changed by qa\setup.ps1'
   Check 'update: exit code 0' ((Invoke-Wait $Setup '--quiet') -eq 0)
   Test-Installed 'update'
+  Check 'update: LICENSE is replaced' ((Get-FileHash $licence).Hash -eq $original)
   Check 'update: still starts with Windows' ([bool](Get-RunValue))
   if ($player) { Check 'update: the mini player was stopped' ($player.WaitForExit(5000)) }
 
   Check 'uninstall: exit code 0' ((Invoke-Wait $exe '--uninstall --quiet') -eq 0)
-  for ($i = 0; $i -lt 40 -and (Test-Path $dir); $i++) { Start-Sleep -Milliseconds 500 }
   Check 'uninstall: the program folder is gone' (-not (Test-Path $dir))
   Check 'uninstall: no Installed apps entry' (-not (Test-Path $entry))
   Check 'uninstall: no Run value' (-not (Get-RunValue))
