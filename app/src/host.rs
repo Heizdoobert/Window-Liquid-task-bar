@@ -2157,7 +2157,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             if let Some(n) = w.0.checked_sub(100_000) {
                 app.popup_wheel(Some(ui::PopupSpot::Slider(n as u8)), l.0 as i32);
             } else if let Some(spot) = Spot::from_code(w.0, &app.tray) {
+                // The pointer is there, as it is for a real wheel.
+                app.hover = Some((0, spot));
                 app.wheel(0, spot, l.0 as i32);
+                app.dirty_bars();
             }
             Some(LRESULT(0))
         }
@@ -3211,7 +3214,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         keys_from: 0,
         mixer_at: std::time::Instant::now(),
         notches: Default::default(),
-        wheeled: (0, Spot::Volume),
+        wheeled: 0,
         sofa: apps::sofa_exe(qa),
         sofa_windows: Vec::new(),
         page_spot: None,

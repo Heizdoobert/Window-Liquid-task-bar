@@ -96,12 +96,14 @@ fn spawn(name: &str, job: impl FnOnce() + Send + 'static) {
     });
 }
 
-/// Forgets how the last clicks on the network page went (a page opens).
+/// Forgets how the last clicks on the network page went (a page opens). A join still going on
+/// stays.
 pub fn forget_clicks() {
     if let Ok(mut g) = STATE.lock()
         && let Some(c) = g.as_mut()
     {
-        (c.join, c.refused) = (None, None);
+        c.join.take_if(|j| j.failed);
+        c.refused = None;
     }
 }
 
@@ -522,7 +524,10 @@ pub fn set_wired(name: &str, on: bool, hwnd: isize) {
             update(
                 |c| {
                     (c.wired, c.network) = (wired, network);
-                    if let Some(name) = refused.take() {
+                    if done {
+                        // An earlier refused click may have said so since this one.
+                        c.refused.take_if(|r| *r == name);
+                    } else if let Some(name) = refused.take() {
                         c.refused = Some(name);
                     }
                 },
@@ -571,7 +576,8 @@ pub fn join_wlan(net: &Wlan, hwnd: isize) {
             unsafe { WlanConnect(h, &guid, &p, None) }
         });
         crate::log(&format!("wifi-join: {r:?}"));
-        for wait in [2u64, 3, 4] {
+        // The last is for a slow join: failure is told after the third.
+        for wait in [2u64, 3, 4, 11] {
             std::thread::sleep(std::time::Duration::from_secs(wait));
             let wlans = wlan_list();
             let network = network_name();

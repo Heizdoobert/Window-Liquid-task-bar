@@ -517,6 +517,13 @@ Check 'C24 the sound panel has the volume slider too' ((Logged 'action set-volum
 Mark; Main-Post $M.Wheel 100000 120
 $s = State
 Check 'C25 the wheel over a panel''s slider moves it' ((Logged 'action set-volume 62') -and $s.popup.sound.volume -eq 62) "$($s.popup.sound.volume)"
+Main-Post $M.Popup $Tile.Mute $PopupAs.Tile 300
+Mark; Main-Post $M.Wheel 100000 -120
+Main-Post $M.Wheel $Spot.Volume -120
+Main-Post $M.Wheel 100018 -120
+$s = State
+Check 'C26b turning down while muted changes nothing' ($s.popup.sound.muted -and $s.popup.sound.volume -eq 62 -and $s.popup.sound.apps[2].muted -and -not (Logged 'action (set-volume|app-volume Browser)')) "$($s.popup | ConvertTo-Json -Compress -Depth 4)"
+Main-Post $M.Popup $Tile.Mute $PopupAs.Tile 300
 # The network panel: wired adapters and Wi-Fi networks, switched here.
 Main-Post $M.Click $Spot.Net $Press.Left 500
 $s = State
@@ -536,6 +543,10 @@ Main-Post $M.Popup $cafe $PopupAs.Wlan 300
 $s = State
 Check 'N5 a clicked network says it is being joined' ($s.popup.network.join.ssid -eq 'Cafe' -and -not $s.popup.network.join.failed)
 Shot $script:popup 'network-connecting'
+Main-Post $M.Hover 9999 0
+Main-Post $M.Click $Spot.Net $Press.Left 500
+$s = State
+Check 'N5b a page opened again still says it is being joined' ($s.popup.network.join.ssid -eq 'Cafe' -and -not $s.popup.network.join.failed)
 Main-Post $M.Popup 0 $PopupAs.LastLook 300
 $s = State
 Check 'N6 at the last look it could not connect' ($s.popup.network.join.failed)

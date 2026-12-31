@@ -95,6 +95,12 @@ pub fn settle(join: &mut Option<Join>, connected: impl Fn(&str) -> bool, seq: u3
     }
 }
 
+/// A turn down of something muted, which is ignored: setting a level unmutes, and turning down
+/// must never make sound.
+pub fn hushed(muted: bool, step: i32) -> bool {
+    muted && step < 0
+}
+
 /// Wheel turns made into whole notches (120 each): the many small ones of a precise touchpad
 /// add up, and another target or direction starts the sum over.
 pub struct Notches<T> {
@@ -137,6 +143,12 @@ mod tests {
         // A late join.
         settle(&mut j, |n| n == "Cafe", 2, true);
         assert_eq!(j, None);
+    }
+
+    #[test]
+    fn only_a_turn_down_of_something_muted_is_ignored() {
+        assert!(hushed(true, -2));
+        assert!(!hushed(true, 2) && !hushed(false, -2) && !hushed(false, 2));
     }
 
     #[test]

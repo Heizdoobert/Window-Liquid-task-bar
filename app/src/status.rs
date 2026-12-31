@@ -2,6 +2,7 @@
 //! them opens Glassbar's control center and calendar; Windows' notifications stay one click
 //! away in the calendar (`open_notifications`).
 
+use crate::logic::hushed;
 use crate::messages::WM_STATUS;
 use crate::mixer::{self, Mixer};
 use liquid_look::sprites::Moment;
@@ -152,8 +153,11 @@ pub fn nudge_volume(step: i32, now: Option<(u32, bool)>) -> Option<(u32, bool)> 
     ask(Cmd::Step(step))
 }
 
-/// A volume `step` points on: it unmutes above 0.
+/// A volume `step` points on: it unmutes above 0. Turning down while muted changes nothing.
 fn stepped((level, muted): (u32, bool), step: i32) -> (u32, bool) {
+    if hushed(muted, step) {
+        return (level, muted);
+    }
     let to = (level as i32 + step).clamp(0, 100) as u32;
     (to, muted && to == 0)
 }
@@ -557,7 +561,7 @@ impl Audio for Sound {
                 }
             }
             Cmd::Step(step) => {
-                if let Some((ep, (now, _))) = ep.and_then(|ep| Some((ep, volume_of(ep)?))) {
+                if let Some((ep, (now, _))) = ep.and_then(|ep| Some((ep, volume_of(ep)?))).filter(|(_, (_, muted))| !hushed(*muted, *step)) {
                     let to = (now as i32 + step).clamp(0, 100) as f32 / 100.0;
                     // SAFETY: plain setters on the default output.
                     unsafe {

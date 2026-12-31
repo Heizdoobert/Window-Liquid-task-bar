@@ -324,7 +324,7 @@ pub fn nudge_app_volume(app: &str, step: i32, main: isize) {
         static QA: AtomicU32 = AtomicU32::new(50);
         let level = QA.load(Ordering::SeqCst).saturating_add_signed(step).min(100);
         QA.store(level, Ordering::SeqCst);
-        stepped(app, level);
+        stepped(app, Some(level));
         return;
     }
     ask(Cmd::AppStep(app.to_owned(), step));
@@ -332,16 +332,17 @@ pub fn nudge_app_volume(app: &str, step: i32, main: isize) {
 
 /// The window to tell, and the app and level the wheel set last, until the UI takes them.
 static TELL: AtomicIsize = AtomicIsize::new(0);
-static STEPPED: Mutex<Option<(String, u32)>> = Mutex::new(None);
+static STEPPED: Mutex<Option<(String, Option<u32>)>> = Mutex::new(None);
 
-fn stepped(app: &str, level: u32) {
+/// `level`: None when the app is muted and stays so.
+fn stepped(app: &str, level: Option<u32>) {
     if let Ok(mut s) = STEPPED.lock() {
         *s = Some((app.to_owned(), level));
     }
     crate::post(TELL.load(Ordering::SeqCst), crate::messages::WM_APP_VOLUME, 0);
 }
 
-pub fn take_stepped() -> Option<(String, u32)> {
+pub fn take_stepped() -> Option<(String, Option<u32>)> {
     STEPPED.lock().ok()?.take()
 }
 
@@ -351,13 +352,19 @@ pub(crate) fn apply_app_step(app: &str, step: i32) {
         let (_, _, c) = sessions.iter().find(|s| s.0 == key)?;
         // SAFETY: a plain getter on a session this function holds.
         let level = unsafe { c.cast::<ISimpleAudioVolume>().ok()?.GetMasterVolume().ok()? };
-        Some((key, (level * 100.0).round() as i32))
+        // Muted as on the sound page: only if every session of the program is.
+        let muted = sessions.iter().filter(|s| s.0 == key).all(|(_, _, c)| {
+            // SAFETY: a plain getter on a session this function holds.
+            c.cast::<ISimpleAudioVolume>().is_ok_and(|v| unsafe { v.GetMute() }.is_ok_and(|m| m.as_bool()))
+        });
+        Some((key, (level * 100.0).round() as i32, muted))
     });
     match found {
-        Some((key, now)) => {
+        Some((_, _, muted)) if crate::logic::hushed(muted, step) => stepped(app, None),
+        Some((key, now, _)) => {
             let to = (now + step).clamp(0, 100) as u32;
             apply_app_volume(key, to);
-            stepped(app, to);
+            stepped(app, Some(to));
         }
         None => crate::log(&format!("no sound session for {app}: volume unchanged")),
     }

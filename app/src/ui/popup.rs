@@ -782,11 +782,12 @@ impl App {
             Some(PopupSpot::Slider(which)) => {
                 let step = 2 * self.notches.add(WheelOn::Slider(which), delta);
                 let level = match which {
-                    slider::VOLUME => self.status.volume.map(|v| v.0),
-                    n if n >= slider::APP => self.mixer.apps.get((n - slider::APP) as usize).map(|a| a.volume),
-                    _ => self.controls.brightness,
+                    slider::VOLUME => self.status.volume,
+                    n if n >= slider::APP => self.mixer.apps.get((n - slider::APP) as usize).map(|a| (a.volume, a.muted)),
+                    _ => self.controls.brightness.map(|b| (b, false)),
                 };
-                if let Some(level) = level.filter(|_| step != 0) {
+                // (A muted slider draws at 0: turning it down changes nothing.)
+                if let Some((level, _)) = level.filter(|(_, muted)| step != 0 && !crate::logic::hushed(*muted, step)) {
                     self.slide(which, (level as i32 + step) as f32 / 100.0);
                 }
             }

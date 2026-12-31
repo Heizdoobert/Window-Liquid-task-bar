@@ -909,14 +909,14 @@ impl App {
         if step == 0 || self.popup.slide.is_some() {
             return;
         }
-        // (A resting pointer's tooltip must not come over the answer.)
-        crate::stop_hover_timer(self.main);
-        self.wheeled = (bar, spot);
+        self.wheeled = bar;
         if spot == Spot::Volume {
             if let Some(v) = status::nudge_volume(step, self.status.volume) {
                 self.status.volume = Some(v);
                 self.popup.dirty = true;
                 self.dirty_bars();
+                // (A resting pointer's tooltip must not come over the answer.)
+                crate::stop_hover_timer(self.main);
                 self.hover_popup(bar, spot);
             }
         } else if let Some(p) = &self.playing {
@@ -926,11 +926,16 @@ impl App {
 
     /// The level of what is playing came back from the wheel (`WM_APP_VOLUME`).
     pub fn app_volume_stepped(&mut self) {
+        // Only while the pointer is still on what is playing: elsewhere another tooltip or
+        // previews may be up.
         if let Some((name, level)) = crate::mixer::take_stepped()
+            && let Some((bar, spot @ (Spot::Media | Spot::MediaPlay))) = self.hover
+            && bar == self.wheeled
             && self.tooltip_allowed()
         {
-            let (bar, spot) = self.wheeled;
-            self.show_label(bar, spot, format!("{name}  ·  Volume {level}%"));
+            crate::stop_hover_timer(self.main);
+            let now = level.map_or_else(|| "Muted".to_owned(), |v| format!("Volume {v}%"));
+            self.show_label(bar, spot, format!("{name}  ·  {now}"));
         }
     }
 
