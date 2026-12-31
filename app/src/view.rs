@@ -2,7 +2,7 @@
 //! also has the acrylic of `glass.rs`). One accent (amber) marks state only: a window asking for attention. Lucide line
 //! icons at 1.5 px, Figtree for text.
 
-use crate::draw::{Align, Color, Fit, Rect};
+use crate::draw::{Align, Color, Fit, Rect, line_stroke};
 use crate::glass;
 use liquid_look::{frame, sprites};
 use crate::icons::icon;
@@ -100,7 +100,7 @@ pub mod paint {
 
 pub fn draw_icon(app: &mut App, name: &'static str, r: Rect, c: Color, s: f32) {
     if let Some((n, svg)) = icon(name) {
-        app.gfx.icon(n, svg, r, c, false, 1.5 * s.max(1.0) * (r.w / (24.0 * s)).clamp(0.6, 1.2));
+        app.gfx.icon(n, svg, r, c, false, line_stroke(r.w.min(r.h), s));
     }
 }
 

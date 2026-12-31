@@ -27,7 +27,7 @@ use windows::core::*;
 use windows_numerics::{Matrix3x2, Vector2};
 
 pub use crate::draw::{Align, Color, Fit, Rect};
-use crate::draw::{PathSink, Pt, icon_path_data, walk_path};
+use crate::draw::{PathSink, Pt, fit_size, icon_path_data, walk_path, whole_pixels};
 use liquid_look::mode::GlassMode;
 use liquid_look::motion::Curve;
 use liquid_look::screen::{Edges, to_native, upright};
@@ -110,9 +110,7 @@ fn decode(wic: &IWICImagingFactory, key: &ImageKey) -> Result<(u32, u32, Vec<u8>
             return Err(Error::from(E_FAIL));
         }
         // Never upscale: draw-time scaling handles small sources.
-        let s = if key.cover { (key.w as f32 / sw as f32).max(key.h as f32 / sh as f32) } else { (key.w as f32 / sw as f32).min(key.h as f32 / sh as f32) };
-        let s = s.min(1.0);
-        let (w, h) = (((sw as f32 * s).round() as u32).max(1), ((sh as f32 * s).round() as u32).max(1));
+        let (w, h) = fit_size(sw, sh, key.w, key.h, key.cover);
         let scaler = wic.CreateBitmapScaler()?;
         scaler.Initialize(&frame, w, h, WICBitmapInterpolationModeFant)?;
         let conv = wic.CreateFormatConverter()?;
@@ -1496,7 +1494,8 @@ impl Gfx {
         Some(geom)
     }
 
-    /// Draws a 24-unit icon into `r`: stroked (Lucide) or filled (brand marks).
+    /// Draws a 24-unit icon into `r`: stroked (Lucide) or filled (brand marks). `stroke` is in
+    /// the icon's 24-unit grid (`draw::line_stroke`).
     pub fn icon(&mut self, name: &'static str, svg: &str, r: Rect, c: Color, filled: bool, stroke: f32) {
         let Some(g) = self.icon_geometry(name, svg, filled) else { return };
         let s = r.w.min(r.h) / 24.0;
@@ -1574,23 +1573,16 @@ impl Gfx {
         }
     }
 
-    /// Draws an image into `r` (requesting it when not decoded yet). Returns 1 once drawn,
-    /// 0 while loading, or None when it cannot be loaded.
+    /// Draws an image into `r`, moved to whole pixels and decoded at that size (requesting it
+    /// when not decoded yet). Returns 1 once drawn, 0 while loading, or None when it cannot be
+    /// loaded.
     pub fn image(&mut self, path: &Path, r: Rect, fit: Fit, radius: f32, opacity: f32) -> Option<f32> {
-        self.image_sized(path, r, (r.w, r.h), fit, radius, opacity)
-    }
-
-    /// Like `image`, decoded at `base` size whatever size it is drawn at, so art that zooms
-    /// (a focused tile, the hero settling) is decoded once.
-    #[allow(clippy::too_many_arguments)]
-    pub fn image_sized(&mut self, path: &Path, r: Rect, base: (f32, f32), fit: Fit, radius: f32, opacity: f32) -> Option<f32> {
-        if r.w < 1.0 || r.h < 1.0 || base.0 < 1.0 || base.1 < 1.0 {
+        let r = whole_pixels(r);
+        if r.w < 1.0 || r.h < 1.0 {
             return Some(0.0);
         }
         let cover = matches!(fit, Fit::Cover | Fit::CoverAt(_));
-        let key = ImageKey { path: path.to_path_buf(), w: base.0.ceil() as u32, h: base.1.ceil() as u32, cover };
-        // Close sizes share one decode (focus scaling changes the size by a few percent).
-        let key = ImageKey { w: key.w.div_ceil(16) * 16, h: key.h.div_ceil(16) * 16, ..key };
+        let key = ImageKey { path: path.to_path_buf(), w: r.w as u32, h: r.h as u32, cover };
         let frame = self.frame;
         match self.images.get_mut(&key) {
             None => {
@@ -1615,7 +1607,7 @@ impl Gfx {
                     Fit::Contain | Fit::ContainLeftBottom => {
                         let s = (r.w / bw).min(r.h / bh);
                         let (dw, dh) = (bw * s, bh * s);
-                        let at = if fit == Fit::Contain { Rect::new(r.x + (r.w - dw) / 2.0, r.y + (r.h - dh) / 2.0, dw, dh) } else { Rect::new(r.x, r.bottom() - dh, dw, dh) };
+                        let at = if fit == Fit::Contain { Rect::new(r.x + ((r.w - dw) / 2.0).round(), r.y + ((r.h - dh) / 2.0).round(), dw, dh) } else { Rect::new(r.x, r.bottom() - dh, dw, dh) };
                         (Rect::new(0.0, 0.0, bw, bh), at)
                     }
                 };
@@ -1634,7 +1626,7 @@ impl Gfx {
                             self.dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: dst.d2d(), radiusX: radius, radiusY: radius }, &brush);
                         }
                     } else {
-                        // Cubic when shrinking (icons decoded at their magnified size stay crisp).
+                        // Cubic when shrinking; an icon decoded at its drawn size is copied as it is.
                         let mode = if dst.w < src.w * 0.98 { D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC } else { D2D1_INTERPOLATION_MODE_LINEAR };
                         self.dc.DrawBitmap(&bmp, Some(&dst.d2d()), opacity, mode, Some(&src.d2d()), None);
                     }
