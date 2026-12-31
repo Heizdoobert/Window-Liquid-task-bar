@@ -148,7 +148,7 @@ but none has been checked in a normal run.**
 | `garden` | `true`, `false` | Pixel art standing on the dock's top edge, by season (week of the month) and time of day. Hidden under a maximized window; bottom edge only. Also a switch on the decor page |
 | `wood_frame` | `true`, `false` | A wooden frame round parchment instead of glass, for the dock only. Panels, menus and the launcher stay glass. The end art of `homestead` is left off under it, and the frame is off in high contrast |
 | `shelf` | `true`, `false` | Small things standing in the dock's free space. An item shows only where it is clear of every button. Also a switch on the decor page |
-| `shelf_items` | `["chest 26", "crops 138", "can 286", "pumpkin 684"]` | What stands on the shelf: a name and a place, 0 to 1000 along the dock. Names: `pot`, `cactus`, `chest`, `tank`, `crops`, `scarecrow`, `lantern`, `cat`, `hen`, `can`, `mushroom`, `pumpkin`. A click on the decor page adds or removes one; with the page open, items drag from it to the dock and along the dock |
+| `shelf_items` | `["chest 26", "crops 138", "can 286", "pumpkin 684"]` | What stands on the shelf: a name and a place, 0 to 1000 along the dock. Names: `pot`, `cactus`, `chest`, `tank`, `crops`, `scarecrow`, `lantern`, `cat`, `hen`, `can`, `mushroom`, `pumpkin`. A click on the decor page adds or removes one; with the page open, items drag from it to the dock and along the dock. A click on the cat on the dock wakes it or puts it to sleep, and on the lantern lights it or puts it out, until the time of day changes |
 | `theme` | `"default"`, `"homestead"` or a file name | `homestead` adds farm pixel art at both ends of the dock. Another name is a theme file in `%APPDATA%\liquid-taskbar\themes\` |
 | `edge` | `"bottom"`, `"top"` | The screen edge of the dock |
 | `glass_panels` | `true`, `false` | The app's own network, sound, quick settings and calendar panels, and Win+A and Win+N for them |
@@ -169,6 +169,9 @@ With `glass_panels = true`, the default, the network, sound, battery and clock b
 app's panels instead of Windows'. **Win+A** opens the control center and **Win+N** the calendar; the
 same key closes the panel. **Not checked on Windows.**
 
+On the network page a clicked saved or open network says Connecting, then Connected or Could not
+connect; click a failed one again for Windows' Wi-Fi settings. **Not checked on Windows.**
+
 If your `config.toml` still has the `glass_panels = false` line that earlier versions wrote on the
 first start, the app asks once whether to use the panels. A `false` you wrote yourself is kept and
 not asked about.
@@ -182,15 +185,16 @@ Limits:
   not get that key. While a program run as administrator is in front it does not: click outside the
   panel instead. **Not checked on Windows.**
 - **Keyboard and Narrator:** the panels have no arrow-key navigation, unlike Windows' own. A panel
-  opens and closes with its key, and screen readers can list its parts. If you need to work it from
-  the keyboard, use `glass_panels = false`.
+  opens and closes with its key, and screen readers cannot list its parts. If you need to work it
+  from the keyboard or with a screen reader, use `glass_panels = false`.
 - While a program run as administrator is in front, the app does not see the keys, so Windows' own
   panel opens.
 
 ### Wheel volume
 
-Turning the mouse wheel over what is playing on the dock changes that app's volume. It has not been
-tried with a real player.
+The wheel over the speaker or over what is playing shows the new level in a tooltip; in a panel it
+moves the slider under the pointer. Over what is playing it changes that app's volume. It has not
+been tried with a real player.
 
 ### Mini player
 
