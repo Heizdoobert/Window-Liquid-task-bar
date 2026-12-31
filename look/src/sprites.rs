@@ -215,6 +215,21 @@ pub fn shelf_sprite(name: &str, phase: Phase) -> &str {
     }
 }
 
+/// A shelf item at `moment`: the time of day shades it, but its greens stay summer's all year.
+pub fn shelf_picture(name: &str, moment: Moment) -> Option<Picture> {
+    picture(shelf_sprite(name, moment.phase), Moment { season: Season::Summer, ..moment })
+}
+
+/// The cells `name` takes on the shelf: the widest and tallest of its forms in any phase, so
+/// that it keeps its place when its sprite changes.
+pub fn shelf_cells(name: &str) -> Option<(u32, u32)> {
+    [Phase::Morning, Phase::Day, Phase::Dusk, Phase::Night]
+        .into_iter()
+        .filter_map(|phase| shelf_picture(name, Moment { phase, season: Season::Summer }))
+        .map(|p| (p.w, p.h))
+        .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)))
+}
+
 /// Every sprite by name.
 pub const SPRITES: &[(&str, &[&str])] = &[
     ("grass", &[
@@ -852,6 +867,23 @@ mod tests {
         }
         let greens = DAYS.map(|d| shade(b'G', Moment::at(13, d), false).unwrap());
         assert_eq!(greens, [[0xc4, 0xea, 0x60], [0xb4, 0xde, 0x4e], [0xe8, 0xb5, 0x3c], [0x9c, 0xc2, 0xa8]]);
+    }
+
+    #[test]
+    fn shelf_items_keep_their_greens_and_their_place() {
+        for (name, _) in SHELF {
+            let (w, h) = shelf_cells(name).unwrap();
+            for hour in [6, 13, 18, 23] {
+                let summer = shelf_picture(name, Moment::at(hour, 8)).unwrap();
+                assert!(summer.w <= w && summer.h <= h, "{name} at {hour}");
+                for day in [1, 15, 22] {
+                    assert_eq!(shelf_picture(name, Moment::at(hour, day)).unwrap(), summer, "{name} at {hour}-{day}");
+                }
+            }
+        }
+        let width = |hour| shelf_picture("cat", Moment::at(hour, 1)).unwrap().w;
+        assert_eq!(shelf_cells("cat").unwrap().0, width(13).max(width(23)));
+        assert!(width(13) != width(23));
     }
 
     #[test]

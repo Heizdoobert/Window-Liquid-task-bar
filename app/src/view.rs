@@ -469,12 +469,6 @@ struct ShelfInput {
     ends: f32,
 }
 
-/// A shelf item's picture in cells, at the moment.
-fn shelf_cells(app: &App, name: &str) -> Option<(u32, u32)> {
-    let moment = app.status.moment;
-    sprites::picture(sprites::shelf_sprite(name, moment.phase), moment).map(|p| (p.w, p.h))
-}
-
 fn shelf_input(app: &App, i: usize) -> Option<ShelfInput> {
     let b = app.bars.get(i)?;
     let (w, h) = (b.w as f32, b.h as f32);
@@ -488,7 +482,7 @@ fn shelf_input(app: &App, i: usize) -> Option<ShelfInput> {
         .iter()
         .filter_map(|(name, at)| {
             let name = sprites::SHELF.iter().find(|s| s.0 == name)?.0;
-            Some((name, (*at, shelf_cells(app, name)?)))
+            Some((name, (*at, sprites::shelf_cells(name)?)))
         })
         .unzip();
     Some(ShelfInput { names, items, w, h, k, ends })
@@ -506,20 +500,22 @@ pub fn shelf_spots(app: &App, i: usize, l: &Layout) -> Vec<(&'static str, Rect)>
 /// from the left with room. None when there is none, or the list is full.
 pub fn shelf_room(app: &App, i: usize, l: &Layout, name: &str) -> Option<u32> {
     let s = shelf_input(app, i).filter(|_| app.store.config().shelf_items.len() < crate::config::SHELF_MAX)?;
-    layout::shelf_free(l, &s.items, shelf_cells(app, name)?, s.w, s.h, s.k, s.ends)
+    layout::shelf_free(l, &s.items, sprites::shelf_cells(name)?, s.w, s.h, s.k, s.ends)
 }
 
-/// A shelf item's picture at the moment, `k` pixels to a cell, inside `r` (which fits it).
+/// A shelf item's picture at the moment, `k` pixels to a cell, standing in the middle of the
+/// foot of `r` (which fits it).
 pub fn draw_shelf_item(app: &mut App, name: &str, k: u32, r: Rect, opacity: f32) {
     let moment = app.status.moment;
-    let sprite = sprites::shelf_sprite(name, moment.phase);
-    let key = format!("shelf:{name}:{k}:{:?}:{:?}", moment.phase, moment.season);
+    let key = format!("shelf:{name}:{k}:{:?}", moment.phase);
     // Gone after the graphics were made again, or with the last moment.
     if !app.gfx.has_raw(&key) {
-        let Some(p) = sprites::picture(sprite, moment) else { return };
+        let Some(p) = sprites::shelf_picture(name, moment) else { return };
         app.gfx.put_raw(&key, p.w * k, p.h * k, &sprites::enlarge(&p, k));
     }
-    app.gfx.raw(&key, r, opacity);
+    let Some((w, h)) = app.gfx.raw_size(&key) else { return };
+    let (w, h) = (w as f32, h as f32);
+    app.gfx.raw(&key, Rect::new((r.x + (r.w - w) / 2.0).round(), r.bottom() - h, w, h), opacity);
 }
 
 /// The shelf: each item on the glass bar stands on a little wooden ledge; on the frame its
@@ -683,7 +679,13 @@ fn draw_target(app: &mut App, bar: usize, place: &layout::Place, r: Rect, hidden
         Target::Chevron => draw_icon(app, "chevronUp", centered(r, small), paint::text(on), s),
         Target::Tray(id) => {
             if let Some(key) = app.tray_icon(id).map(|t| t.picture_key()) {
-                app.gfx.raw(&key, centered(r, m.icon * s * 2.0 / 3.0), 1.0);
+                let side = m.icon * s * 2.0 / 3.0;
+                // Windows' icons are white in dark mode and near black in light: a plate of the
+                // frame's wood shows both, which the parchment does not.
+                if m.frame {
+                    app.gfx.fill(centered(r, side + 8.0 * s), Color::hex(frame::WOOD), 6.0 * s);
+                }
+                app.gfx.raw(&key, centered(r, side), 1.0);
             }
         }
         Target::Net => {

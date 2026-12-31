@@ -171,7 +171,7 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::frame::PARCHMENT_SHADE;
+    use crate::frame::{PARCHMENT_SHADE, WOOD};
     use crate::theme::MIN_TINT;
 
     fn channels(c: Color) -> [f32; 3] {
@@ -212,6 +212,17 @@ mod tests {
             })
             .into_iter()
             .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn white_and_near_black_tray_icons_show_on_the_frames_wood() {
+        let rgb = |v: u32| {
+            let [_, r, g, b] = v.to_be_bytes();
+            channels(Color { r, g, b })
+        };
+        for icon in [0xffffff, 0x1a1a1a] {
+            assert!(ratio(rgb(icon), rgb(WOOD)) >= 3.0, "{icon:06x}: {}", ratio(rgb(icon), rgb(WOOD)));
+        }
     }
 
     #[test]

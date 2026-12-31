@@ -2631,13 +2631,18 @@ fn maximized_on(hwnd: HWND) -> isize {
     unsafe { if IsZoomed(hwnd).as_bool() { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize } else { 0 } }
 }
 
-/// Sets or drops the hook on windows moving, as wanted: for the process of `front` only, so that
-/// other programs' moves wake nothing. (Only the window in front is looked at.)
+/// Sets or drops the hook on windows moving, as wanted: for the process of `front` only (all for a
+/// console window), so that other programs' moves wake nothing. (Only the window in front is looked at.)
 fn hook_front(front: HWND) {
     let on = WATCH_SCREEN.load(Ordering::Relaxed) || WATCH_ZOOM.load(Ordering::Relaxed);
     let mut pid = 0;
     // SAFETY: writes the window's process ID into a local.
     unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    // A classic console window names its client program's process, while the events come from
+    // conhost's: all processes then.
+    if tasks::class_of(front) == "ConsoleWindowClass" {
+        pid = 0;
+    }
     let hook = MOVE_HOOK.load(Ordering::Relaxed);
     // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
     // removed with the handle it gave.
@@ -2647,7 +2652,8 @@ fn hook_front(front: HWND) {
             MOVE_HOOK.store(0, Ordering::Relaxed);
         }
         if on && MOVE_HOOK.load(Ordering::Relaxed) == 0 {
-            // (`pid` 0, nothing in front: all processes, until a window comes forward.)
+            // (`pid` 0, nothing or a console in front: all processes, until another window comes
+            // forward.)
             let h = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
             MOVE_HOOK.store(h.0 as isize, Ordering::Relaxed);
             HOOKED_PID.store(pid, Ordering::Relaxed);

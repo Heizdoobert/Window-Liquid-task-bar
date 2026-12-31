@@ -387,6 +387,10 @@ fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
     match table.get_mut(leaf) {
         // The comment after a value belongs to the value.
         Some(Item::Value(old)) => {
+            if let (Value::Array(a), Value::Array(b)) = (&mut *old, &new) {
+                set_list(a, b);
+                return Ok(());
+            }
             *new.decor_mut() = old.decor().clone();
             *old = new;
         }
@@ -395,6 +399,97 @@ fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Makes the list `a` hold `new`'s strings where it stands. An entry that stays (the same text,
+/// or the same first word: a shelf item moved) keeps its lines and comments; the comments of one
+/// that goes stay in the file.
+fn set_list(a: &mut Array, new: &Array) {
+    // Without a last comma, what closes the list is the last entry's own: it belongs to the list.
+    if let Some(v) = a.len().checked_sub(1).and_then(|i| a.get_mut(i)) {
+        let s = v.decor().suffix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+        if s.contains('\n') {
+            v.decor_mut().set_suffix("");
+            let end = s + a.trailing().as_str().unwrap_or("");
+            a.set_trailing(end);
+        }
+    }
+    let mut old: Vec<Option<Value>> = a.iter().cloned().map(Some).collect();
+    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+    let name = |v: &Value| text(v).split(' ').next().unwrap_or("").to_owned();
+    let found: Vec<Option<usize>> = {
+        let at = |same: &dyn Fn(&Value) -> bool| old.iter().position(|o| o.as_ref().is_some_and(same));
+        new.iter().map(|n| at(&|o| text(o) == text(n)).or_else(|| at(&|o| name(o) == name(n)))).collect()
+    };
+    let prefix = |v: &Value| v.decor().prefix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+    let suffix = |v: &Value| v.decor().suffix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+    // `after` behind `comment`, which must end its line.
+    let join = |comment: &str, after: &str| match comment {
+        "" => after.to_owned(),
+        c if after.starts_with(['\n', '\r']) => format!("{}{after}", c.trim_end()),
+        c => format!("{}\n{after}", c.trim_end()),
+    };
+    let first = a.iter().next().map(prefix);
+    // How a new entry is set off, as the last one is.
+    let gap = match a.iter().last().map(prefix) {
+        Some(p) => p.rfind('\n').map_or(" ".to_owned(), |i| p[i..].to_owned()),
+        None => String::new(),
+    };
+    let mut kept: Vec<Value> = new.iter().zip(&found).map(|(n, i)| match i.and_then(|i| old[i].take()) {
+        Some(v) if text(&v) == text(n) => v,
+        Some(v) => {
+            let mut to = Value::from(text(n));
+            *to.decor_mut() = v.decor().clone();
+            to
+        }
+        None => {
+            let mut v = Value::from(text(n));
+            v.decor_mut().set_prefix(gap.clone());
+            v
+        }
+    }).collect();
+    // The comments of the entries that go, in front of what stood after each.
+    let mut lost = String::new();
+    for (i, v) in a.iter().enumerate() {
+        if old[i].is_some() {
+            lost += &comments(std::iter::once(v.decor()));
+            if suffix(v).contains('#') {
+                lost += &suffix(v);
+            }
+        } else if !lost.is_empty()
+            && let Some(k) = found.iter().position(|f| *f == Some(i))
+        {
+            let p = join(&std::mem::take(&mut lost), &prefix(&kept[k]));
+            kept[k].decor_mut().set_prefix(p);
+        }
+    }
+    let mut end = a.trailing().as_str().unwrap_or("").to_owned();
+    // A comment after the last entry stays above the ones added behind it.
+    if found.last() == Some(&None) && end.contains('#') {
+        let at = found.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+        let p = format!("{}{}", end.trim_end(), if gap.contains('\n') { gap.as_str() } else { "\n  " });
+        kept[at].decor_mut().set_prefix(p);
+        end = "\n".to_owned();
+    }
+    // A comment after an entry without a comma would swallow the comma it now gets.
+    for k in 1..kept.len() {
+        let s = suffix(&kept[k - 1]);
+        if s.contains('#') {
+            let p = join(&s, &prefix(&kept[k]));
+            kept[k - 1].decor_mut().set_suffix("");
+            kept[k].decor_mut().set_prefix(p);
+        }
+    }
+    if let (Some(v), Some(first)) = (kept.first_mut(), first)
+        && !prefix(v).contains(['\n', '#'])
+    {
+        v.decor_mut().set_prefix(first);
+    }
+    a.clear();
+    for v in kept {
+        a.push_formatted(v);
+    }
+    a.set_trailing(join(&lost, &end));
 }
 
 /// Sets `glass_panels` with the template's comment, so it is not asked about again.
@@ -618,6 +713,26 @@ mod tests {
         }
         assert!(parse(&format!("shelf_items = [{}]", "\"pot 1\",".repeat(25))).is_err());
         assert!(parse("shelf_items = \"pot 1\"").is_err() && parse("shelf = []").is_err());
+    }
+
+    #[test]
+    fn a_hand_written_shelf_keeps_its_lines_and_comments() {
+        let set = |text: &str, items: &[&str]| edit(text, &Edit::Set("shelf_items".into(), json!(items))).unwrap().0;
+        let hand = "shelf_items = [\n  # by the start button\n  \"chest 26\", # seeds\n  # the field\n  'crops 138',\n  \"can 286\" # water\n] # mine\n";
+        // One goes, one is added, one moves.
+        assert_eq!(set(hand, &["chest 26", "can 286"]), "shelf_items = [\n  # by the start button\n  \"chest 26\", # seeds\n  # the field\n  \"can 286\" # water\n] # mine\n");
+        assert_eq!(set(hand, &["chest 26", "crops 138", "can 286", "hen 5"]), "shelf_items = [\n  # by the start button\n  \"chest 26\", # seeds\n  # the field\n  'crops 138',\n  \"can 286\", # water\n  \"hen 5\"\n] # mine\n");
+        assert_eq!(set(hand, &["chest 900", "crops 138", "can 286"]), hand.replace("chest 26", "chest 900"));
+        // With a comma after the last one, and with everything gone.
+        let comma = "shelf_items = [\r\n  \"pot 1\", # a\r\n  \"hen 2\", # b\r\n]\r\n";
+        assert_eq!(set(comma, &["pot 1", "hen 2", "cat 3"]), "shelf_items = [\r\n  \"pot 1\", # a\r\n  \"hen 2\", # b\r\n  \"cat 3\",\r\n]\r\n");
+        for gone in [set(comma, &[]), set(hand, &[])] {
+            assert!(gone.contains("# a") || gone.contains("# water"), "{gone}");
+            assert_eq!(parse(&gone).unwrap().shelf_items, []);
+            assert!(parse(&set(&gone, &["cat 3"])).unwrap().shelf_items.len() == 1);
+        }
+        // One line stays one line.
+        assert_eq!(set("shelf_items = [\"pot 1\", \"hen 2\"]\n", &["hen 2", "cat 3"]), "shelf_items = [\"hen 2\", \"cat 3\"]\n");
     }
 
     #[test]

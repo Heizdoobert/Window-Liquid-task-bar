@@ -412,8 +412,7 @@ const DOCK_SWITCHES: [(u8, &str); 4] = [(crate::ui::setting::ALWAYS_SHOW, "Alway
 const ENGINES: [&str; 4] = ["Bing", "Google", "DuckDuckGo", "Off"];
 
 pub fn dock_size(s: f32) -> (f32, f32) {
-    // The switches and the link to the decor page.
-    let h = 8.0 + HEAD_H + (DOCK_SWITCHES.len() + 1) as f32 * OUT_H + 8.0 + LABEL_H + ENGINES.len() as f32 * OUT_H + 8.0 + LINK_H;
+    let h = 8.0 + HEAD_H + DOCK_SWITCHES.len() as f32 * OUT_H + 8.0 + LABEL_H + ENGINES.len() as f32 * OUT_H + 8.0 + LINK_H;
     (CONTROL_W * s, h * s)
 }
 
@@ -421,6 +420,15 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
     let hover = app.popup.hover;
     let p = PAD * s;
     let mut y = draw_head(app, "Dock", true, w, s, hits);
+    // The link to the decor page ends the title's line: a row of its own would not fit 1080p
+    // at 200 %.
+    let r = Rect::new(w - p - 80.0 * s, 12.0 * s, 88.0 * s, 36.0 * s);
+    if hover == Some(PopupSpot::Tile(tile::DECOR)) {
+        app.gfx.fill(r, paint::hover(), 10.0 * s);
+    }
+    app.gfx.text("Decor", r.x + 12.0 * s, r.y + 9.0 * s, 48.0 * s, 13.0 * s, 400, paint::text(Fill::None), Align::Left, 1, 0.0);
+    draw_icon(app, "chevronRight", Rect::new(w - p - 16.0 * s, r.y + 10.0 * s, 16.0 * s, 16.0 * s), paint::dim(Fill::None), s);
+    hits.push((PopupSpot::Tile(tile::DECOR), r));
     for (n, label) in DOCK_SWITCHES {
         let on = match n {
             crate::ui::setting::ALWAYS_SHOW => !app.store.flag("autoHide"),
@@ -438,14 +446,6 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
         hits.push((PopupSpot::Setting(n), r));
         y += OUT_H * s;
     }
-    let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
-    if hover == Some(PopupSpot::Tile(tile::DECOR)) {
-        app.gfx.fill(r, paint::hover(), 10.0 * s);
-    }
-    app.gfx.text("Decor", p, y + 11.0 * s, w - 2.0 * p - 28.0 * s, 13.0 * s, 400, paint::text(Fill::None), Align::Left, 1, 0.0);
-    draw_icon(app, "chevronRight", Rect::new(w - p - 16.0 * s, y + 12.0 * s, 16.0 * s, 16.0 * s), paint::dim(Fill::None), s);
-    hits.push((PopupSpot::Tile(tile::DECOR), r));
-    y += OUT_H * s;
     y += 8.0 * s;
     draw_label(app, "Web search in the launcher", y, w, s, true);
     y += LABEL_H * s;

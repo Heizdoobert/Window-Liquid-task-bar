@@ -12,7 +12,8 @@ pub const RAIL: u32 = 3;
 pub const POST: u32 = 11;
 
 const OUTLINE: u32 = 0x3b2018;
-const WOOD: u32 = 0xab6c34;
+/// The rails' and posts' wood, and the plate behind a tray icon.
+pub const WOOD: u32 = 0xab6c34;
 const LIT: u32 = 0xd99a55;
 const DARK: u32 = 0x8a5226;
 const PALE: u32 = 0xeab572;
