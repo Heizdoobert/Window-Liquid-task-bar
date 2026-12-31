@@ -288,6 +288,7 @@ impl App {
             "phase": format!("{:?}", moment.phase).to_lowercase(),
             "season": format!("{:?}", moment.season).to_lowercase(),
             "garden": self.bars.first().is_some_and(|b| b.garden.shown),
+            "gardenAlpha": self.bars.first().map_or(0, |b| if b.garden.shown { b.garden.alpha } else { 0 }),
         });
         let rows: Vec<Value> = self.launcher.rows.iter().take(12).map(|r| json!({ "name": r.name, "kind": r.kind.label() })).collect();
         let mut popup = match &self.popup.kind {

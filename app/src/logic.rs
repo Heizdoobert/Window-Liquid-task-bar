@@ -2,6 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
+use liquid_look::motion::{Animated, Curve};
+
 /// `v` kept between `lo` and `hi`. When they cross (a pop-up wider than its screen), `lo` wins:
 /// the left or top edge stays in view. (`clamp` panics then.)
 pub fn fit(v: i32, lo: i32, hi: i32) -> i32 {
@@ -24,6 +26,21 @@ pub struct Front {
 pub fn garden_hidden(screens: &[isize], windows: &[Front]) -> Vec<bool> {
     let decides = |s: isize| windows.iter().find(|w| w.screen == s && (w.blocks || !w.pinned));
     screens.iter().map(|&s| decides(s).is_some_and(|w| w.blocks)).collect()
+}
+
+/// The garden's fade, ms: in, and out a little faster.
+pub const GARDEN_IN_MS: f32 = 160.0;
+pub const GARDEN_OUT_MS: f32 = 120.0;
+
+/// Aims a garden's strength (0 away, 1 full) at `shown`, from wherever it is; `at_once` ends
+/// there now. Asking again for where it already heads changes nothing.
+pub fn fade(strength: &mut Animated, now_ms: f64, shown: bool, at_once: bool, curve: Curve) {
+    let to = if shown { 1.0 } else { 0.0 };
+    if at_once {
+        *strength = Animated::new(to, false);
+    } else {
+        strength.retarget(now_ms, to, if shown { GARDEN_IN_MS } else { GARDEN_OUT_MS }, curve);
+    }
 }
 
 /// Moves `from` to where `to` is in `order`, the order running apps were dragged into. `shown`
@@ -137,6 +154,35 @@ mod tests {
         assert_eq!(hidden(&[at(1, false, false), at(1, true, false), at(2, true, false)]), [false, true]);
         // A small window kept on top is passed over, a filling one is not.
         assert_eq!(hidden(&[at(2, false, true), at(2, true, false), at(1, true, true)]), [true, true]);
+    }
+
+    #[test]
+    fn a_garden_fades_reverses_from_the_middle_and_finishes() {
+        let curve = Curve::from([0.0, 0.0, 1.0, 1.0]);
+        let mut a = Animated::new(0.0, false);
+        fade(&mut a, 1000.0, true, false, curve);
+        // Asked again on every sync: no new start.
+        fade(&mut a, 1080.0, true, false, curve);
+        assert!((a.value(1080.0) - 0.5).abs() < 1e-3);
+        assert!(!a.settled(1159.0) && a.settled(1160.0));
+        let before = a.value(1080.0);
+        fade(&mut a, 1080.0, false, false, curve);
+        assert_eq!(a.value(1080.0), before, "no jump");
+        assert!(a.value(1100.0) < before);
+        assert!(!a.settled(1199.0) && a.settled(1200.0));
+        assert_eq!(a.value(1200.0), 0.0);
+    }
+
+    #[test]
+    fn a_garden_without_motion_or_under_full_screen_changes_at_once() {
+        let curve = Curve::from([0.0, 0.0, 1.0, 1.0]);
+        let mut a = Animated::new(0.0, false);
+        fade(&mut a, 0.0, true, true, curve);
+        assert!(a.settled(0.0) && a.value(0.0) == 1.0);
+        // Cuts a fade already on its way out.
+        fade(&mut a, 10.0, false, false, curve);
+        fade(&mut a, 20.0, false, true, curve);
+        assert!(a.settled(20.0) && a.value(20.0) == 0.0);
     }
 
     #[test]
