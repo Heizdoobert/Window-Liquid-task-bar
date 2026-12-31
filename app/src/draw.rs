@@ -91,6 +91,42 @@ pub enum Fit {
     ContainLeftBottom,
 }
 
+// ---------- Sizes in device pixels ----------
+
+/// The design rule: a line icon's line, in device-independent pixels at every icon size.
+const LINE_DIP: f32 = 1.5;
+
+/// The thickest line in the 24-unit grid: a tiny icon (the 9 DIP plug) clogs above it.
+const MAX_STROKE: f32 = 3.0;
+
+/// The stroke to give a `side`-pixel line icon on a screen at `scale`, in the icon's 24-unit grid
+/// (the icon's transform scales it to the screen).
+pub fn line_stroke(side: f32, scale: f32) -> f32 {
+    (LINE_DIP * scale * 24.0 / side).min(MAX_STROKE)
+}
+
+/// The charge inside the battery icon drawn into `b`, clear of its line. The outline is 16 x 10
+/// of 24, from x 2, y 7. Never narrower than 1 DIP, so a nearly empty battery still shows.
+pub fn battery_level(b: Rect, scale: f32, percent: f32) -> Rect {
+    let u = b.w / 24.0;
+    let inset = line_stroke(b.w, scale) / 2.0 + 0.9;
+    let full = (16.0 - 2.0 * inset) * u;
+    let w = (full * (percent / 100.0).min(1.0)).max(scale);
+    Rect::new(b.x + (2.0 + inset) * u, b.y + (7.0 + inset) * u, w, (10.0 - 2.0 * inset) * u)
+}
+
+/// `r` on whole pixels, so a picture decoded at its size is copied, not resampled again.
+pub fn whole_pixels(r: Rect) -> Rect {
+    Rect::new(r.x.round(), r.y.round(), r.w.round(), r.h.round())
+}
+
+/// The size a `sw` x `sh` picture is decoded at for a `w` x `h` box. Never larger than it is.
+pub fn fit_size(sw: u32, sh: u32, w: u32, h: u32, cover: bool) -> (u32, u32) {
+    let (x, y) = (w as f32 / sw as f32, h as f32 / sh as f32);
+    let s = if cover { x.max(y) } else { x.min(y) }.min(1.0);
+    (((sw as f32 * s).round() as u32).max(1), ((sh as f32 * s).round() as u32).max(1))
+}
+
 // ---------- Icons: SVG path data ----------
 
 pub type Pt = (f32, f32);
@@ -310,6 +346,55 @@ pub fn icon_path_data(svg: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const SCALES: [f32; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+
+    #[test]
+    fn a_line_icons_line_is_one_weight_at_every_scale_and_size() {
+        for s in SCALES {
+            for dip in [12.0, 13.2, 14.0, 16.0, 18.0, 19.92, 24.0] {
+                let side = dip * s;
+                let device = line_stroke(side, s) * side / 24.0;
+                assert!((device / s - LINE_DIP).abs() < 1e-4, "{dip} at {s}: {}", device / s);
+            }
+            // The 9 DIP plug is capped, so thinner: 3 of its 24 units.
+            assert_eq!(line_stroke(9.0 * s, s), MAX_STROKE, "at {s}");
+        }
+    }
+
+    #[test]
+    fn the_battery_level_stays_clear_of_its_outline() {
+        for s in SCALES {
+            // Compact, standard and touch.
+            for dip in [13.2, 19.8, 23.1] {
+                let b = Rect::new(0.0, 0.0, dip * s, dip * s);
+                let u = b.w / 24.0;
+                let line = line_stroke(b.w, s) * u;
+                for percent in [0.0, 1.0, 50.0, 100.0] {
+                    let r = battery_level(b, s, percent);
+                    assert!(r.w >= s && r.h >= 2.0 * s, "{dip} at {s}, {percent}%: {r:?}");
+                    // A gap of 0.9 units on every side of the outline's inner edge.
+                    let gap = r.y - (7.0 * u + line / 2.0);
+                    assert!((gap - 0.9 * u).abs() < 1e-3);
+                    assert!(r.right() <= 18.0 * u - line / 2.0 - 0.9 * u + 1e-3);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_icon_is_decoded_at_the_size_it_is_drawn() {
+        for s in SCALES {
+            for dip in [16.0, 24.0, 26.0, 28.0] {
+                let r = whole_pixels(Rect::new(10.3, 7.5, dip * s, dip * s));
+                assert_eq!((r.x, r.y, r.w), (10.0, 8.0, (dip * s).round()));
+                let side = r.w as u32;
+                assert_eq!(fit_size(256, 256, side, side, false), (side, side), "{dip} at {s}");
+            }
+        }
+        assert_eq!(fit_size(256, 200, 30, 30, false), (30, 23));
+        assert_eq!(fit_size(16, 16, 30, 30, false), (16, 16));
+    }
 
     #[test]
     fn hsl_matches_the_electron_colours() {

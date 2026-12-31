@@ -69,7 +69,7 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
             app.gfx.fill(r, if on { paint::ink(0.06) } else { paint::hover() }, 14.0 * s);
         }
         draw_icon(app, icon_name, Rect::new(r.x + 14.0 * s, r.y + 13.0 * s, 20.0 * s, 20.0 * s), fg, s);
-        app.gfx.text(title, r.x + 14.0 * s, r.y + 39.0 * s, r.w - 28.0 * s, 13.0 * s, 500, fg, Align::Left, 1, 0.0);
+        app.gfx.text(title, r.x + 14.0 * s, r.y + 39.0 * s, r.w - 28.0 * s, 13.0 * s, 600, fg, Align::Left, 1, 0.0);
         app.gfx.text(&sub, r.x + 14.0 * s, r.y + 55.0 * s, r.w - 28.0 * s, 12.0 * s, 400, sub_c, Align::Left, 1, 0.0);
         hits.push((PopupSpot::Tile(main), r));
     }
@@ -97,7 +97,7 @@ pub fn draw_control(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
         let controls_x = card.right() - 8.0 * s - 3.0 * bw;
         let tx = if with_art { art.right() + 12.0 * s } else { card.x + 16.0 * s };
         let tw = controls_x - tx - 6.0 * s;
-        app.gfx.text(&np.title, tx, card.y + 18.0 * s, tw, 14.0 * s, 500, paint::text(Fill::None), Align::Left, 1, 0.0);
+        app.gfx.text(&np.title, tx, card.y + 18.0 * s, tw, 14.0 * s, 600, paint::text(Fill::None), Align::Left, 1, 0.0);
         let by = if np.app.is_empty() { np.artist.clone() } else if np.artist.is_empty() { np.app.clone() } else { format!("{} · {}", np.artist, np.app) };
         app.gfx.text(&by, tx, card.y + 40.0 * s, tw, 12.0 * s, 400, paint::dim(Fill::None), Align::Left, 1, 0.0);
         for (n, (t, name)) in [(tile::PREVIOUS, "skipBack"), (tile::PLAY, if np.playing { "pause" } else { "play" }), (tile::NEXT, "skipForward")].into_iter().enumerate() {
@@ -174,7 +174,7 @@ pub fn draw_sound(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect
     y += ROW_H * s + 8.0 * s;
     // The outputs: the one in use has a check.
     app.gfx.fill(Rect::new(0.0, y, w, 1.0), paint::line(), 0.0);
-    app.gfx.text("Output", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 500, paint::dim(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text("Output", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 600, paint::dim(Fill::None), Align::Left, 1, 0.0);
     y += LABEL_H * s;
     let outputs = app.mixer.outputs.clone();
     if outputs.is_empty() {
@@ -201,7 +201,7 @@ pub fn draw_sound(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect
     // Each app's volume.
     y += 8.0 * s;
     app.gfx.fill(Rect::new(0.0, y, w, 1.0), paint::line(), 0.0);
-    app.gfx.text("Apps", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 500, paint::dim(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text("Apps", p, y + 8.0 * s, w - 2.0 * p, 12.0 * s, 600, paint::dim(Fill::None), Align::Left, 1, 0.0);
     y += LABEL_H * s;
     let apps = app.mixer.apps.clone();
     if apps.is_empty() {
@@ -259,7 +259,7 @@ fn draw_head(app: &mut App, title: &str, back: bool, w: f32, s: f32, hits: &mut 
         hits.push((PopupSpot::Tile(tile::BACK), b));
         x = b.right() + 6.0 * s;
     }
-    app.gfx.text(title, x, y + 12.0 * s, w - x - p, 15.0 * s, 500, paint::text(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text(title, x, y + 12.0 * s, w - x - p, 15.0 * s, 600, paint::text(Fill::None), Align::Left, 1, 0.0);
     y + HEAD_H * s
 }
 
@@ -268,7 +268,7 @@ fn draw_label(app: &mut App, text: &str, y: f32, w: f32, s: f32, line: bool) {
     if line {
         app.gfx.fill(Rect::new(0.0, y, w, 1.0), paint::line(), 0.0);
     }
-    app.gfx.text(text, PAD * s, y + 8.0 * s, w - 2.0 * PAD * s, 12.0 * s, 500, paint::dim(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text(text, PAD * s, y + 8.0 * s, w - 2.0 * PAD * s, 12.0 * s, 600, paint::dim(Fill::None), Align::Left, 1, 0.0);
 }
 
 /// An on/off switch, its right edge at `right`, centred on `cy`.
@@ -325,8 +325,8 @@ fn device_row(app: &mut App, icon_name: &'static str, name: &str, sub: &str, on:
     let fg = if on { paint::text(Fill::None) } else { paint::dim(Fill::None) };
     draw_icon(app, icon_name, Rect::new(p, y + 15.0 * s, 20.0 * s, 20.0 * s), fg, s);
     let tw = w - 2.0 * p - 32.0 * s - 56.0 * s;
-    app.gfx.text(name, p + 32.0 * s, y + 8.0 * s, tw, 13.0 * s, 500, paint::text(Fill::None), Align::Left, 1, 0.0);
-    app.gfx.text(sub, p + 32.0 * s, y + 27.0 * s, tw, 11.5 * s, 400, paint::dim(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text(name, p + 32.0 * s, y + 8.0 * s, tw, 13.0 * s, 600, paint::text(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text(sub, p + 32.0 * s, y + 27.0 * s, tw, 12.0 * s, 400, paint::dim(Fill::None), Align::Left, 1, 0.0);
     let hovered = app.popup.hover == Some(spot);
     let sw = draw_switch(app, w - p, y + NET_ROW_H * s / 2.0, on, hovered, s);
     hits.push((spot, sw.inset(-6.0 * s)));
@@ -389,8 +389,8 @@ pub fn draw_network(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Re
                     (false, false, true) => "Secured, set up in Settings",
                 };
                 let tw = w - 2.0 * p - 32.0 * s - 30.0 * s;
-                app.gfx.text(&net.ssid, p + 32.0 * s, y + 8.0 * s, tw, 13.0 * s, if net.connected { 500 } else { 400 }, paint::text(Fill::None), Align::Left, 1, 0.0);
-                app.gfx.text(sub, p + 32.0 * s, y + 27.0 * s, tw, 11.5 * s, 400, paint::dim(Fill::None), Align::Left, 1, 0.0);
+                app.gfx.text(&net.ssid, p + 32.0 * s, y + 8.0 * s, tw, 13.0 * s, 600, paint::text(Fill::None), Align::Left, 1, 0.0);
+                app.gfx.text(sub, p + 32.0 * s, y + 27.0 * s, tw, 12.0 * s, 400, paint::dim(Fill::None), Align::Left, 1, 0.0);
                 let mark = Rect::new(w - p - 18.0 * s, y + 16.0 * s, 18.0 * s, 18.0 * s);
                 if net.connected {
                     draw_icon(app, "check", mark, paint::text(Fill::None), s);
@@ -475,7 +475,8 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
 
 // ---------- The decor page ----------
 
-const DECOR_W: f32 = 468.0;
+/// Wide enough for the longest label under an item ("No room now", "Watering can") at 12.
+const DECOR_W: f32 = 528.0;
 const ITEM_H: f32 = 72.0;
 const ITEM_GAP: f32 = 6.0;
 const ITEM_COLS: usize = 6;
@@ -529,7 +530,7 @@ pub fn draw_decor(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect
             crate::view::draw_shelf_item(app, name, k, at, if full { 0.35 } else { 1.0 });
         }
         let (text, colour) = if full { ("No room now", paint::dim(Fill::None)) } else { (label, paint::text(Fill::None)) };
-        app.gfx.text(text, r.x, r.y + 53.0 * s, r.w, 11.0 * s, 400, colour, Align::Center, 1, 0.0);
+        app.gfx.text(text, r.x, r.y + 53.0 * s, r.w, 12.0 * s, 400, colour, Align::Center, 1, 0.0);
         hits.push((PopupSpot::Item(n), r));
     }
 }
@@ -556,7 +557,7 @@ pub fn draw_power(app: &mut App, back: bool, w: f32, s: f32, hits: &mut Vec<(Pop
         }
         draw_icon(app, "chevronLeft", centered(b, 18.0 * s), paint::text(Fill::None), s);
         hits.push((PopupSpot::Tile(tile::BACK), b));
-        app.gfx.text("Power", b.right() + 6.0 * s, y + 12.0 * s, w - b.right() - p, 15.0 * s, 500, paint::text(Fill::None), Align::Left, 1, 0.0);
+        app.gfx.text("Power", b.right() + 6.0 * s, y + 12.0 * s, w - b.right() - p, 15.0 * s, 600, paint::text(Fill::None), Align::Left, 1, 0.0);
         y += HEAD_H * s;
     }
     for (n, (icon, name)) in POWER_ROWS.iter().enumerate() {
@@ -669,12 +670,12 @@ pub fn draw_calendar(app: &mut App, month: i32, w: f32, h: f32, s: f32, hits: &m
     if month != 0 && hover == Some(PopupSpot::Tile(tile::TODAY)) {
         app.gfx.fill(today_r, paint::hover(), 8.0 * s);
     }
-    app.gfx.text(&long, p, 20.0 * s, w - 2.0 * p, 15.0 * s, 500, paint::text(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text(&long, p, 20.0 * s, w - 2.0 * p, 15.0 * s, 600, paint::text(Fill::None), Align::Left, 1, 0.0);
     hits.push((PopupSpot::Tile(tile::TODAY), today_r));
     app.gfx.fill(Rect::new(0.0, 60.0 * s, w, 1.0), paint::line(), 0.0);
     // The month, with previous and next.
     let (y, m) = add_months(ty, tm, month);
-    app.gfx.text(&date_text(y, m, 1, "MMMM yyyy"), p, 78.0 * s, w - 2.0 * p - 72.0 * s, 15.0 * s, 500, paint::text(Fill::None), Align::Left, 1, 0.0);
+    app.gfx.text(&date_text(y, m, 1, "MMMM yyyy"), p, 78.0 * s, w - 2.0 * p - 72.0 * s, 15.0 * s, 600, paint::text(Fill::None), Align::Left, 1, 0.0);
     for (n, (d, name)) in [(-1, "chevronLeft"), (1, "chevronRight")].into_iter().enumerate() {
         let b = Rect::new(w - p - 64.0 * s + n as f32 * 34.0 * s, 72.0 * s, 30.0 * s, 30.0 * s);
         if hover == Some(PopupSpot::Month(d)) {
