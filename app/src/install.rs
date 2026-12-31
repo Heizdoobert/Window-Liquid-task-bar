@@ -391,7 +391,7 @@ pub fn uninstall() -> std::result::Result<(), Failure> {
             remove_later(&old, 300);
         }
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from) {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).filter(|p| p.is_absolute()) {
         let data = local.join("glassbar");
         let _ = std::fs::remove_dir_all(data.join("cache"));
         // Only when nothing else is in it.
