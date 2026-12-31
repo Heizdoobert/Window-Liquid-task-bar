@@ -335,14 +335,16 @@ pub fn install(version: &str, autostart: bool) -> std::result::Result<Installed,
     Ok(Installed { target, fresh, warning })
 }
 
-/// A detached shell that removes a folder, trying every two seconds.
+/// A shell of its own, without a window, that removes a folder, trying every two seconds. It goes on
+/// after this program has ended.
 fn remove_later(dir: &Path, tries: u32) {
     // cmd.exe does not understand the `\"` quoting Rust gives arguments, so the line goes in as
     // written. /D: no AutoRun commands. `timeout` needs a console; ping waits without one.
     let (ping, dir) = (system_dir().join("ping.exe"), dir.display());
     let _ = system("cmd.exe")
         .raw_arg(format!("/D /S /C \"for /L %i in (1,1,{tries}) do @(\"{}\" -n 3 127.0.0.1 >nul & rmdir /s /q \"{dir}\" 2>nul & if not exist \"{dir}\" exit)\"", ping.display()))
-        .creation_flags(NO_WINDOW | 0x0000_0008)
+        // Not DETACHED_PROCESS too: Windows then ignores NO_WINDOW, and ping opens a console.
+        .creation_flags(NO_WINDOW)
         .spawn();
 }
 
