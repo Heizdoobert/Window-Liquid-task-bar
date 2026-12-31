@@ -145,6 +145,10 @@ but none has been checked in a normal run.**
 | --- | --- | --- |
 | `size` | `"standard"`, `"compact"`, `"touch"` | Size of the dock and its buttons |
 | `docked` | `false`, `true` | Attached to the screen edge instead of floating |
+| `garden` | `true`, `false` | Pixel art standing on the dock's top edge, by season (week of the month) and time of day. Hidden under a maximized window; bottom edge only. Also a switch on the decor page |
+| `wood_frame` | `true`, `false` | A wooden frame round parchment instead of glass, for the dock only. Panels, menus and the launcher stay glass. The end art of `homestead` is left off under it, and the frame is off in high contrast |
+| `shelf` | `true`, `false` | Small things standing in the dock's free space. An item shows only where it is clear of every button. Also a switch on the decor page |
+| `shelf_items` | `["chest 26", "crops 138", "can 286", "pumpkin 684"]` | What stands on the shelf: a name and a place, 0 to 1000 along the dock. Names: `pot`, `cactus`, `chest`, `tank`, `crops`, `scarecrow`, `lantern`, `cat`, `hen`, `can`, `mushroom`, `pumpkin`. A click on the decor page adds or removes one; with the page open, items drag from it to the dock and along the dock |
 | `theme` | `"default"`, `"homestead"` or a file name | `homestead` adds farm pixel art at both ends of the dock. Another name is a theme file in `%APPDATA%\liquid-taskbar\themes\` |
 | `edge` | `"bottom"`, `"top"` | The screen edge of the dock |
 | `glass_panels` | `true`, `false` | The app's own network, sound, quick settings and calendar panels, and Win+A and Win+N for them |

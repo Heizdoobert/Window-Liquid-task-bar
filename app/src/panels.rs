@@ -4,6 +4,7 @@
 //! date, the month).
 
 use crate::draw::{Align, Fit, Rect};
+use liquid_look::sprites;
 use crate::status::Net;
 use crate::ui::{App, PopupSpot, slider, tile};
 use crate::view::paint::{self, Fill};
@@ -419,6 +420,15 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
     let hover = app.popup.hover;
     let p = PAD * s;
     let mut y = draw_head(app, "Dock", true, w, s, hits);
+    // The link to the decor page ends the title's line: a row of its own would not fit 1080p
+    // at 200 %.
+    let r = Rect::new(w - p - 80.0 * s, 12.0 * s, 88.0 * s, 36.0 * s);
+    if hover == Some(PopupSpot::Tile(tile::DECOR)) {
+        app.gfx.fill(r, paint::hover(), 10.0 * s);
+    }
+    app.gfx.text("Decor", r.x + 12.0 * s, r.y + 9.0 * s, 48.0 * s, 13.0 * s, 400, paint::text(Fill::None), Align::Left, 1, 0.0);
+    draw_icon(app, "chevronRight", Rect::new(w - p - 16.0 * s, r.y + 10.0 * s, 16.0 * s, 16.0 * s), paint::dim(Fill::None), s);
+    hits.push((PopupSpot::Tile(tile::DECOR), r));
     for (n, label) in DOCK_SWITCHES {
         let on = match n {
             crate::ui::setting::ALWAYS_SHOW => !app.store.flag("autoHide"),
@@ -461,6 +471,67 @@ pub fn draw_dock(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)
     }
     y += 8.0 * s;
     draw_link(app, "Windows taskbar settings", tile::MORE_TASKBAR, y, w, s, hits);
+}
+
+// ---------- The decor page ----------
+
+const DECOR_W: f32 = 468.0;
+const ITEM_H: f32 = 72.0;
+const ITEM_GAP: f32 = 6.0;
+const ITEM_COLS: usize = 6;
+const DECOR_SWITCHES: [(u8, &str, &str); 3] = [(crate::ui::setting::GARDEN, "garden", "Garden"), (crate::ui::setting::SHELF, "shelf", "Shelf"), (crate::ui::setting::WOOD_FRAME, "wood_frame", "Wood frame")];
+
+pub fn decor_size(s: f32) -> (f32, f32) {
+    let rows = sprites::SHELF.len().div_ceil(ITEM_COLS) as f32;
+    let h = 8.0 + HEAD_H + DECOR_SWITCHES.len() as f32 * OUT_H + 8.0 + rows * ITEM_H + (rows - 1.0) * ITEM_GAP + PAD;
+    (DECOR_W * s, h * s)
+}
+
+/// The decor's switches, and the shelf's items: a click puts one on the dock or takes it off.
+pub fn draw_decor(app: &mut App, w: f32, s: f32, hits: &mut Vec<(PopupSpot, Rect)>) {
+    let hover = app.popup.hover;
+    let p = PAD * s;
+    let mut y = draw_head(app, "Decor", true, w, s, hits);
+    app.gfx.text("Drag items onto the dock", p, 22.0 * s, w - 2.0 * p, 12.0 * s, 400, paint::dim(Fill::None), Align::Right, 1, 0.0);
+    for (n, key, label) in DECOR_SWITCHES {
+        let r = Rect::new(p - 8.0 * s, y, w - 2.0 * p + 16.0 * s, OUT_H * s);
+        let hovered = hover == Some(PopupSpot::Setting(n));
+        if hovered {
+            app.gfx.fill(r, paint::hover(), 10.0 * s);
+        }
+        app.gfx.text(label, p, y + 11.0 * s, w - 2.0 * p - 56.0 * s, 13.0 * s, 400, paint::text(Fill::None), Align::Left, 1, 0.0);
+        draw_switch(app, w - p, y + OUT_H * s / 2.0, app.store.flag(key), hovered, s);
+        hits.push((PopupSpot::Setting(n), r));
+        y += OUT_H * s;
+    }
+    y += 8.0 * s;
+    let bar = app.popup.bar;
+    let layout = (bar < app.bars.len()).then(|| crate::view::bar_layout(app, bar));
+    // Pixels to a cell of the sprites: whole, so that they stay sharp.
+    let k = ((2.0 * s) as u32).max(1);
+    let tw = (w - 2.0 * p - (ITEM_COLS - 1) as f32 * ITEM_GAP * s) / ITEM_COLS as f32;
+    for (n, (name, label)) in sprites::SHELF.into_iter().enumerate() {
+        let r = Rect::new(p + (n % ITEM_COLS) as f32 * (tw + ITEM_GAP * s), y + (n / ITEM_COLS) as f32 * (ITEM_H + ITEM_GAP) * s, tw, ITEM_H * s);
+        let on = app.store.config().shelf_items.iter().any(|(i, _)| i == name);
+        let full = !on && layout.as_ref().is_some_and(|l| crate::view::shelf_room(app, bar, l, name).is_none());
+        app.gfx.fill(r, paint::tone(Fill::None, if on { 0.18 } else { 0.07 }), 10.0 * s);
+        if hover == Some(PopupSpot::Item(n)) && !full {
+            app.gfx.fill(r, paint::hover(), 10.0 * s);
+        }
+        if on {
+            app.gfx.stroke(r.inset(0.5 * s), paint::tone(Fill::None, 0.60), 10.0 * s, 1.0 * s);
+        }
+        let moment = app.status.moment;
+        if let Some(picture) = sprites::picture(sprites::shelf_sprite(name, moment.phase), moment) {
+            let (pw, ph) = ((picture.w * k) as f32, (picture.h * k) as f32);
+            // Standing on one line above the label.
+            let at = Rect::new((r.x + (r.w - pw) / 2.0).round(), (r.y + 50.0 * s - ph).round(), pw, ph);
+            crate::view::draw_shelf_item(app, name, k, at, if full { 0.35 } else { 1.0 });
+        }
+        let (text, colour) = if full { ("No room now", paint::dim(Fill::None)) } else { (label, paint::text(Fill::None)) };
+        app.gfx.text(text, r.x, r.y + 53.0 * s, r.w, 11.0 * s, 400, colour, Align::Center, 1, 0.0);
+        hits.push((PopupSpot::Item(n), r));
+    }
 }
 
 // ---------- Power ----------

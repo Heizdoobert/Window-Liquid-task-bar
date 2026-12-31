@@ -8,7 +8,7 @@ use crate::draw::Rect;
 use crate::logic;
 use crate::taskgroup::{Combine, Show};
 use crate::traydata::TrayId;
-use liquid_look::decor;
+use liquid_look::{decor, frame, sprites};
 use liquid_look::theme::{EndArt, Theme};
 use std::ops::Range;
 
@@ -36,10 +36,12 @@ pub struct Metrics {
     pub strip: f32,
     /// Pixel art at both ends, where there is room to spare.
     pub art: bool,
+    /// The wooden frame instead of glass (`liquid_look::frame`): its posts stay free.
+    pub frame: bool,
 }
 
 impl Metrics {
-    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, button_radius: 12.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0, art: false };
+    pub const STANDARD: Metrics = Metrics { bar_h: 48.0, button: 40.0, icon: 24.0, small: 28.0, margin: 6.0, radius: 16.0, button_radius: 12.0, gap: 4.0, zone_gap: 12.0, label_text: 12.0, label_max: 160.0, strip: 12.0, art: false, frame: false };
     pub const COMPACT: Metrics = Metrics { bar_h: 36.0, button: 32.0, icon: 16.0, small: 24.0, ..Metrics::STANDARD };
     pub const TOUCH: Metrics = Metrics { bar_h: 56.0, button: 48.0, icon: 28.0, small: 40.0, ..Metrics::STANDARD };
 
@@ -216,7 +218,15 @@ fn shown(items: &[ItemIn], k: usize) -> Vec<usize> {
 
 /// Places everything. Nothing is ever outside the dock, whatever its size.
 pub fn layout(i: &Input) -> Layout {
-    with_art(i).unwrap_or_else(|| place(i, (i.metrics.gap * i.scale).round()))
+    with_art(i).unwrap_or_else(|| place(i, inner(i)))
+}
+
+/// How far in from the dock's two ends the buttons start: past the frame's posts when it is on.
+fn inner(i: &Input) -> f32 {
+    let gap = (i.metrics.gap * i.scale).round();
+    let post = (sprites::cell(i.h) * frame::POST) as f32;
+    // (On a dock of a few buttons' width the buttons go over the posts rather than give way.)
+    if i.metrics.frame && i.w >= 10.0 * post { post.max(gap) } else { gap }
 }
 
 /// The layout with the art at both ends; None when it is off or anything would have to give way
@@ -246,6 +256,63 @@ fn with_art(i: &Input) -> Option<Layout> {
     let y = ((h - ah) / 2.0).floor();
     l.art = Some(Art { left: Rect::new(pad, y, aw, ah), right: Rect::new(w - pad - aw, y, aw, ah), scale: k });
     Some(l)
+}
+
+/// Where the shelf's items stand on a finished layout: `(index, rect)` of those with room.
+/// `items` are each one's place (0 to 1000 along the dock of width `w`) and size in cells of `k`
+/// pixels. They stand 3 cells above a bar's bottom (`h`), each with a cell of air on both sides,
+/// clear of the buttons, the end art and the items before; `ends` pixels at both ends are taken.
+pub fn shelf(l: &Layout, items: &[(u32, (u32, u32))], w: f32, h: f32, k: u32, ends: f32) -> Vec<(usize, Rect)> {
+    let cell = k as f32;
+    let mut taken: Vec<(f32, f32)> = l.places.iter().map(|p| (p.rect.x, p.rect.right())).collect();
+    taken.extend(l.art.iter().flat_map(|a| [a.left, a.right]).map(|r| (r.x, r.right())));
+    let mut out = Vec::new();
+    for (n, &(at, (cw, ch))) in items.iter().enumerate() {
+        let x = (at as f32 * w / 1000.0 / cell).floor() * cell;
+        let r = Rect::new(x, h - ((ch + 3) * k) as f32, (cw * k) as f32, (ch * k) as f32);
+        let (from, to) = (r.x - cell, r.right() + cell);
+        if k > 0 && from >= ends && to <= w - ends && taken.iter().all(|&(a, b)| to <= a || from >= b) {
+            taken.push((r.x, r.right()));
+            out.push((n, r));
+        }
+    }
+    out
+}
+
+/// The first place from the left where one more item of `size` cells has room beside `items`.
+pub fn shelf_free(l: &Layout, items: &[(u32, (u32, u32))], size: (u32, u32), w: f32, h: f32, k: u32, ends: f32) -> Option<u32> {
+    let with = beside(l, items, w, h, k, ends);
+    (0..=1000).find(|&at| !shelf(&with, &[(at, size)], w, h, k, ends).is_empty())
+}
+
+/// The layout with the items standing there taking their room like buttons: one more item comes
+/// after them all.
+fn beside(l: &Layout, items: &[(u32, (u32, u32))], w: f32, h: f32, k: u32, ends: f32) -> Layout {
+    let mut with = l.clone();
+    with.places.extend(shelf(l, items, w, h, k, ends).into_iter().map(|(_, rect)| Place { target: Target::Start, rect, hit: rect, label: false }));
+    with
+}
+
+/// Where an item of `size` cells dragged to have its left edge at `x` would stand beside `items`
+/// (the others): the free place nearest to `x`, and its rect. None when the nearest is more than
+/// half the item's width away: the place under the pointer is taken, or there is none.
+#[allow(clippy::too_many_arguments)]
+pub fn shelf_target(l: &Layout, items: &[(u32, (u32, u32))], size: (u32, u32), x: f32, w: f32, h: f32, k: u32, ends: f32) -> Option<(u32, Rect)> {
+    let with = beside(l, items, w, h, k, ends);
+    (0..=1000)
+        .filter_map(|at| shelf(&with, &[(at, size)], w, h, k, ends).pop().map(|(_, r)| (at, r)))
+        .min_by(|a, b| (a.1.x - x).abs().total_cmp(&(b.1.x - x).abs()))
+        .filter(|(_, r)| (r.x - x).abs() <= (size.0 * k) as f32 / 2.0)
+}
+
+/// `items` without what is being dragged: the one entry `name` at `from` when taken from a dock,
+/// the first `name` when brought from the page.
+pub fn shelf_without(items: &[(String, u32)], name: &str, from: Option<u32>) -> Vec<(String, u32)> {
+    let mut out = items.to_vec();
+    if let Some(n) = out.iter().position(|(i, a)| i == name && from.is_none_or(|at| *a == at)) {
+        out.remove(n);
+    }
+    out
 }
 
 /// Places the buttons, `inner` pixels in from the dock's two ends.
@@ -626,7 +693,7 @@ pub fn app_room(i: &Input) -> usize {
     right.extend(i.tray.iter().map(|&t| (Target::Tray(t), small)));
     right.extend_from_slice(i.end);
     let taken = if right.is_empty() { 0.0 } else { row(&right, gap) + zone };
-    let room = i.w.max(0.0) - 2.0 * gap - taken;
+    let room = i.w.max(0.0) - 2.0 * inner(i) - taken;
     (((room + gap) / (button + gap)).max(0.0) as usize).saturating_sub(i.start.len())
 }
 
@@ -868,6 +935,7 @@ impl Frame {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use liquid_look::sprites;
     use crate::taskgroup;
 
     const START: [Target; 3] = [Target::Start, Target::Search, Target::TaskView];
@@ -912,6 +980,114 @@ mod tests {
         assert!(move_watch(SameMonitor, 2));
     }
 
+    fn sizes(names: &[(&str, u32)]) -> Vec<(u32, (u32, u32))> {
+        let m = sprites::Moment::at(13, 15);
+        names.iter().map(|&(n, at)| (at, sprites::picture(sprites::shelf_sprite(n, m.phase), m).map(|p| (p.w, p.h)).unwrap())).collect()
+    }
+
+    /// A layout of nothing but buttons at these places (left, width).
+    fn buttons(at: &[(f32, f32)]) -> Layout {
+        let place = |&(x, w): &(f32, f32)| Place { target: Target::Start, rect: Rect::new(x, 4.0, w, 40.0), hit: Rect::new(x, 0.0, w, 48.0), label: false };
+        Layout { places: at.iter().map(place).collect(), ..Layout::default() }
+    }
+
+    fn standing(l: &Layout, items: &[(u32, (u32, u32))], w: f32) -> Vec<usize> {
+        shelf(l, items, w, 48.0, 2, 0.0).into_iter().map(|p| p.0).collect()
+    }
+
+    #[test]
+    fn a_shelf_item_stands_on_a_whole_cell_above_the_floor_or_not_at_all() {
+        let ten = |at| (at, (10, 10));
+        let none = Layout::default();
+        assert_eq!(shelf(&none, &[ten(101)], 1000.0, 48.0, 2, 0.0), [(0, Rect::new(100.0, 22.0, 20.0, 20.0))]);
+        // Off the dock with its air, at either end.
+        assert_eq!(standing(&none, &[ten(0), ten(980), ten(1000)], 1000.0), Vec::<usize>::new());
+        assert_eq!(standing(&none, &[ten(2), ten(978)], 1000.0), [0, 1]);
+        // Two at one place: the first stays. A cell of air between two is enough.
+        assert_eq!(standing(&none, &[ten(100), ten(100), ten(120), ten(122)], 1000.0), [0, 3]);
+        // No gap, one gap, and over a button.
+        assert_eq!(standing(&buttons(&[(0.0, 1000.0)]), &[ten(100), ten(500)], 1000.0), Vec::<usize>::new());
+        let one_gap = buttons(&[(0.0, 400.0), (424.0, 576.0)]);
+        assert_eq!(standing(&one_gap, &[ten(100), ten(402), ten(800)], 1000.0), [1]);
+        assert_eq!(standing(&one_gap, &[ten(400)], 1000.0), Vec::<usize>::new());
+        // The frame's posts, and the end art.
+        assert_eq!(shelf(&none, &[ten(2), ten(100)], 1000.0, 48.0, 2, 24.0).len(), 1);
+        let art = Layout { art: Some(Art { left: Rect::new(0.0, 0.0, 120.0, 40.0), right: Rect::new(880.0, 0.0, 120.0, 40.0), scale: 1 }), ..Layout::default() };
+        assert_eq!(standing(&art, &[ten(100), ten(122)], 1000.0), [1]);
+    }
+
+    #[test]
+    fn shelf_items_never_overlap_on_any_dock_and_an_added_one_takes_the_first_free_place() {
+        let items = sizes(&[("chest", 26), ("crops", 138), ("can", 286), ("pumpkin", 684)]);
+        for metrics in [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH] {
+            for width in [600.0, 1024.0, 1366.0, 1920.0, 3840.0] {
+                for n in [0, 5, 40] {
+                    let c = Case { metrics, ..Case::new(width, 1.0, n) };
+                    let (l, bar) = (c.run(), c.frame().bar);
+                    let k = sprites::cell(bar.h);
+                    let on = shelf(&l, &items, bar.w, bar.h, k, 0.0);
+                    for (i, (_, r)) in on.iter().enumerate() {
+                        assert!(r.x >= 0.0 && r.right() <= bar.w && r.y >= 0.0 && r.bottom() <= bar.h);
+                        assert!(l.places.iter().all(|p| r.right() <= p.rect.x || r.x >= p.rect.right()));
+                        assert!(on[..i].iter().all(|(_, o)| r.right() < o.x || r.x > o.right()));
+                    }
+                    if let Some(at) = shelf_free(&l, &items, (10, 10), bar.w, bar.h, k, 0.0) {
+                        let mut more = items.clone();
+                        more.push((at, (10, 10)));
+                        assert_eq!(shelf(&l, &more, bar.w, bar.h, k, 0.0).last().map(|p| p.0), Some(items.len()));
+                    }
+                }
+            }
+        }
+        let none = Layout::default();
+        assert_eq!(shelf_free(&none, &[], (10, 10), 1000.0, 48.0, 2, 0.0), Some(2));
+        assert_eq!(shelf_free(&none, &[(2, (10, 10))], (10, 10), 1000.0, 48.0, 2, 0.0), Some(24));
+        assert_eq!(shelf_free(&buttons(&[(0.0, 1000.0)]), &[], (10, 10), 1000.0, 48.0, 2, 0.0), None);
+    }
+
+    #[test]
+    fn a_dragged_item_goes_to_the_nearest_free_place_under_the_pointer_or_nowhere() {
+        let none = Layout::default();
+        let to = |l: &Layout, items: &[(u32, (u32, u32))], x: f32| shelf_target(l, items, (10, 10), x, 1000.0, 48.0, 2, 0.0);
+        // A whole cell, and the place gives the same rect again when read back.
+        let (at, r) = to(&none, &[], 101.0).unwrap();
+        assert_eq!(r, Rect::new(100.0, 22.0, 20.0, 20.0));
+        assert_eq!(shelf(&none, &[(at, (10, 10))], 1000.0, 48.0, 2, 0.0), [(0, r)]);
+        // Just into a neighbour: beside it, a cell of air between. Well inside it: nowhere.
+        assert_eq!(to(&none, &[(100, (10, 10))], 116.0).map(|t| t.1.x), Some(122.0));
+        assert_eq!(to(&none, &[(100, (10, 10))], 86.0).map(|t| t.1.x), Some(78.0));
+        assert_eq!(to(&none, &[(100, (30, 10))], 120.0), None);
+        // Past the dock's end it stops at the last place; far past it, nowhere.
+        assert_eq!(to(&none, &[], -8.0).map(|t| t.1.x), Some(2.0));
+        assert_eq!(to(&none, &[], -30.0), None);
+        // Over a button, and no room at all, and between the frame's posts only.
+        assert_eq!(to(&buttons(&[(300.0, 200.0)]), &[], 390.0), None);
+        assert_eq!(to(&buttons(&[(0.0, 1000.0)]), &[], 100.0), None);
+        assert_eq!(shelf_target(&none, &[], (10, 10), 20.0, 1000.0, 48.0, 2, 24.0).map(|t| t.1.x), Some(26.0));
+        assert_eq!(shelf_target(&none, &[], (10, 10), 20.0, 1000.0, 48.0, 0, 0.0), None);
+    }
+
+    #[test]
+    fn what_is_dragged_leaves_the_others() {
+        let items: Vec<(String, u32)> = [("pot", 1), ("cat", 2), ("pot", 3)].map(|(n, a)| (n.to_owned(), a)).into();
+        let left = |from| shelf_without(&items, "pot", from).into_iter().map(|i| i.1).collect::<Vec<_>>();
+        assert_eq!(left(Some(3)), [1, 2]);
+        assert_eq!(left(None), [2, 3]);
+        assert_eq!(shelf_without(&items, "hen", None), items);
+    }
+
+    #[test]
+    fn every_default_item_stands_on_an_empty_wide_dock() {
+        let c = Case::new(1920.0, 1.0, 0);
+        let (l, bar) = (c.run(), c.frame().bar);
+        let items: Vec<(&str, u32)> = crate::config::Config::default().shelf_items.iter().map(|(n, at)| (sprites::SHELF.iter().find(|s| s.0 == n).unwrap().0, *at)).collect();
+        assert_eq!(shelf(&l, &sizes(&items), bar.w, bar.h, sprites::cell(bar.h), 0.0).len(), 4);
+        // And between the frame's posts.
+        let c = Case { metrics: Metrics { frame: true, ..Metrics::STANDARD }, ..c };
+        let ends = (sprites::cell(bar.h) * liquid_look::frame::POST) as f32;
+        assert_eq!(shelf(&c.run(), &sizes(&items), bar.w, bar.h, sprites::cell(bar.h), ends).len(), 4);
+    }
+
     #[test]
     fn the_default_theme_gives_the_constants() {
         let theme = Theme::default();
@@ -939,6 +1115,8 @@ mod tests {
     #[test]
     fn nothing_outside_nothing_lost_nothing_overlaps() {
         let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), extreme()];
+        let framed = |m: Metrics| Metrics { frame: true, ..m };
+        let metrics = metrics.into_iter().chain([framed(Metrics::STANDARD), framed(Metrics::TOUCH), framed(extreme())]);
         let mut seen = 0;
         for metrics in metrics {
             for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
@@ -982,6 +1160,30 @@ mod tests {
             }
         }
         assert!(seen > 10_000);
+    }
+
+    #[test]
+    fn a_full_bar_stays_clear_of_the_posts() {
+        for base in [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked()] {
+            for scale in [1.0, 1.25, 1.5, 2.0] {
+                for width in [640.0, 1024.0, 1366.0, 1920.0, 3840.0] {
+                    for n in [0, 3, 12, 60, 200] {
+                        for (tray, media) in [(0, false), (30, true)] {
+                            let c = Case { metrics: Metrics { frame: true, ..base }, tray, media, ..Case::new(width, scale, n) };
+                            let (l, bar) = (c.run(), c.frame().bar);
+                            let post = (sprites::cell(bar.h) * frame::POST) as f32;
+                            for p in &l.places {
+                                assert!(p.rect.x >= post && p.rect.right() <= bar.w - post, "{base:?} x{scale} {width}px {n} apps: {p:?}");
+                            }
+                            // The outermost buttons still reach the screen's corner.
+                            let margin = (base.margin * scale).round();
+                            let last = l.places.last().unwrap();
+                            assert_eq!(last.hit.right(), bar.w + margin);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fn arty(metrics: Metrics) -> Metrics {
@@ -1310,7 +1512,7 @@ mod tests {
 
     #[test]
     fn room_comes_from_the_width_and_is_exactly_what_fits() {
-        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), arty(Metrics::STANDARD), arty(Metrics::COMPACT), arty(Metrics::TOUCH)];
+        let metrics = [Metrics::STANDARD, Metrics::COMPACT, Metrics::TOUCH, Metrics::STANDARD.docked(), arty(Metrics::STANDARD), arty(Metrics::COMPACT), arty(Metrics::TOUCH), Metrics { frame: true, ..Metrics::STANDARD }, Metrics { frame: true, ..Metrics::TOUCH }];
         let tray = [TrayId::Window(1, 0), TrayId::Window(1, 1)];
         for metrics in metrics {
             for scale in [1.0f32, 1.25, 1.5, 2.0] {

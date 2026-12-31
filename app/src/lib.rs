@@ -23,6 +23,8 @@ pub mod apps;
 #[cfg(windows)]
 pub mod controls;
 #[cfg(windows)]
+pub mod garden;
+#[cfg(windows)]
 pub mod gfx;
 #[cfg(windows)]
 pub mod glass;

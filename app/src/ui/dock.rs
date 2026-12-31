@@ -112,6 +112,7 @@ pub struct Bar {
     /// The invisible window at the screen's edge: under the dock and its margin while it is up, so
     /// that clicks there are the dock's; a thin strip that brings it out while it is hidden.
     pub edge: Option<HWND>,
+    pub garden: crate::garden::Garden,
     pub dirty: bool,
     /// The blurred wallpaper behind the dock's strip, and where the glass picture made from
     /// it was last made for (x, y, w, h).
@@ -434,6 +435,9 @@ impl App {
         let over = self.store.flag("overFullScreen");
         let full = fg != 0 && !self.qa && (busy || (covers_screen(HWND(fg as *mut _)) && !(over && !game_window(HWND(fg as *mut _)))));
         let on = if full { glass::screen_of_window(HWND(fg as *mut _)).map(|s| s.handle) } else { None };
+        if !self.qa {
+            crate::garden::front_changed(self, fg);
+        }
         crate::watch_edge(self.main, self.hides());
         for i in 0..self.bars.len() {
             // A program that came forward may have put its topmost window over the edge strip.
@@ -448,6 +452,8 @@ impl App {
                 self.bars[i].covered = covered;
                 self.place_bar(i);
             }
+            // For what `front_changed` noted; `place_bar` has done it for a newly covered screen.
+            crate::garden::sync(self, i);
         }
     }
 
@@ -480,6 +486,9 @@ impl App {
         let moving = (b.shown - target).abs() > 0.001;
         if moving || (b.shown > 0.0) != show {
             crate::log(&format!("dock {i} {} (launcher {}, covered {}, out {})", if show { "up" } else { "down" }, self.launcher.open, b.covered, b.out));
+        }
+        if !show {
+            self.shelf_cancel();
         }
         let b = &self.bars[i];
         let r = crate::view::bar_frame(self, &b.screen).edge_window(show);
@@ -519,6 +528,8 @@ impl App {
             let flags = SWP_NOACTIVATE | if visible { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let _ = SetWindowPos(b.hwnd, Some(HWND_TOPMOST), b.x, b.y + drop - edge.inset(b.room as f32) as i32, b.w, b.h + b.room, flags);
         }
+        crate::garden::sync(self, i);
+        crate::garden::under_popups(self, i);
         // Not one about to slide out either.
         if (0..self.bars.len()).all(|n| self.bars[n].shown <= 0.0 && !self.bar_wanted(n)) {
             crate::watch_status(self.main, false);
@@ -627,7 +638,7 @@ impl App {
             let near = edge.keeps_out(bar, p.x as f32, p.y as f32, 8.0) || self.on_dock(i, p);
             let on_popup = self.popup.kind.is_some() && self.popup.bar == i && p.x >= self.popup.x && p.x < self.popup.x + self.popup.w && p.y >= self.popup.y && p.y < self.popup.y + self.popup.h;
             let panel = self.popup.bar == i && self.popup.kind.as_ref().is_some_and(PopupKind::sticky);
-            if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || (i == 0 && self.pad.is_some()) {
+            if near || on_popup || panel || self.menu_on.is_some() || self.press.is_some() || self.shelf_drag.is_some() || (i == 0 && self.pad.is_some()) {
                 any = true;
                 continue;
             }
@@ -1032,7 +1043,7 @@ fn game_window(h: HWND) -> bool {
     LIBRARIES.iter().any(|l| exe.contains(l)) || crate::platform::known_game(&exe)
 }
 
-fn covers_screen(h: HWND) -> bool {
+pub fn covers_screen(h: HWND) -> bool {
     if shell_overlay(h) {
         return false;
     }

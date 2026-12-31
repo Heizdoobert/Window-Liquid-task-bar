@@ -9,6 +9,7 @@ mod dock;
 mod launcher;
 mod popup;
 mod reach;
+mod shelfdrag;
 
 use crate::apps::{self, Entry, IconSource, Icons, Launch, Pin};
 use crate::draw::Rect;
@@ -82,6 +83,10 @@ pub struct App {
     pub press: Option<(usize, Spot, i32)>,
     /// The button being dragged, and on which dock.
     pub drag: Option<(usize, ButtonId)>,
+    /// A shelf item pressed or dragged, with the decor page open.
+    pub shelf_drag: Option<shelfdrag::ShelfDrag>,
+    /// A shelf drag was cancelled with the button down: the next release does nothing.
+    pub shelf_swallow: bool,
     /// The order running unpinned apps were dragged into, by `Item::key`. Kept until Glassbar quits.
     pub loose: Vec<String>,
     pub menu: Vec<MenuLine>,
@@ -232,6 +237,11 @@ impl App {
             s.volume = self.status.volume;
         }
         if s != self.status {
+            if s.moment != self.status.moment {
+                crate::log(&format!("decor {:?} {:?}", s.moment.phase, s.moment.season));
+                // Or every phase of every season stays in graphics memory.
+                self.gfx.drop_raws("shelf:");
+            }
             // The open panel shows the volume, which another program may have changed.
             self.popup.dirty = true;
             // The battery's and the input language's buttons come and go with it.
@@ -273,6 +283,12 @@ impl App {
             .map(|(i, it)| json!({ "name": it.name, "pinned": it.pin.is_some(), "windows": it.windows.len(), "active": self.active_window(i).is_some(), "flashing": self.flashing(i), "icon": self.icon_of(&it.icon_key).is_some() }))
             .collect();
         let tray: Vec<Value> = self.tray.iter().map(|t| json!({ "tip": t.tip, "shown": t.promoted })).collect();
+        let moment = self.status.moment;
+        let decor = json!({
+            "phase": format!("{:?}", moment.phase).to_lowercase(),
+            "season": format!("{:?}", moment.season).to_lowercase(),
+            "garden": self.bars.first().is_some_and(|b| b.garden.shown),
+        });
         let rows: Vec<Value> = self.launcher.rows.iter().take(12).map(|r| json!({ "name": r.name, "kind": r.kind.label() })).collect();
         let mut popup = match &self.popup.kind {
             None => Value::Null,
@@ -290,6 +306,10 @@ impl App {
             Some(PopupKind::Dock) => json!({ "dock": {
                 "switches": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Setting(_))).count(),
                 "engines": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Engine(_))).count(),
+            } }),
+            Some(PopupKind::Decor) => json!({ "decor": {
+                "switches": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Setting(_))).count(),
+                "items": self.popup.hits.iter().filter(|(s, _)| matches!(s, PopupSpot::Item(_))).count(),
             } }),
             Some(PopupKind::Network) => json!({ "network": {
                 "wifi": self.controls.wifi,
@@ -311,7 +331,14 @@ impl App {
         }
         let playing = self.playing.as_ref().map(|p| json!({ "title": p.title, "artist": p.artist, "playing": p.playing }));
         let menu: Vec<Value> = self.menu.iter().map(|m| json!({ "cmd": m.cmd, "text": m.text, "checked": m.checked })).collect();
+        // The shelf's items standing on the first dock: name and rect.
+        let shelf: Vec<Value> = if self.bars.is_empty() { Vec::new() } else {
+            let l = crate::view::bar_layout(self, 0);
+            crate::view::shelf_spots(self, 0, &l).into_iter().map(|(name, r)| json!([name, r.x, r.y, r.w, r.h])).collect()
+        };
         json!({
+            "shelf": shelf,
+            "shelfDrag": self.shelf_drag_state(),
             "spots": self.bars.first().map(|b| b.hits.iter().map(|(s, _)| s.code(&self.tray)).collect::<Vec<_>>()).unwrap_or_default(),
             "popupBack": self.popup.hits.iter().any(|(s, _)| *s == PopupSpot::Tile(tile::BACK)),
             "pageSpot": self.page_spot.filter(|_| self.popup.kind.as_ref().is_some_and(PopupKind::page)).map(|s| s.code(&self.tray)),
@@ -319,12 +346,14 @@ impl App {
             "items": items,
             "tray": tray,
             "launcher": { "open": self.launcher.open, "query": self.launcher.query, "sel": self.launcher.sel, "rows": rows, "sections": self.launcher.sections.iter().map(|(_, t)| *t).collect::<Vec<_>>() },
+            "decor": decor,
             "popup": popup,
             "playing": playing,
             "menu": menu,
             "bars": self.bars.len(),
             "sofa": { "shown": self.sofa.is_some(), "windows": self.sofa_windows.len() },
             "frames": self.frames,
+            "moment": [format!("{:?}", self.status.moment.phase).to_lowercase(), format!("{:?}", self.status.moment.season).to_lowercase()],
             "pad": self.pad.map(|s| s.code(&self.tray)),
             "settings": self.store.data.get("settings").cloned().unwrap_or(Value::Null),
         })

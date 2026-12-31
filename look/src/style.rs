@@ -1,8 +1,13 @@
 //! The look in force: theme, light or dark, glass mode, or the system's high-contrast colours.
 //! Drawing code takes every colour from here.
 
+use crate::frame::PARCHMENT;
 use crate::mode::GlassMode;
 use crate::theme::{Color, Paint, Palette, Theme};
+
+/// The inks on the wooden frame's parchment.
+const INK: u32 = 0x3b2018;
+const INK_SECOND: u32 = 0x5b3420;
 
 /// Core tint from which secondary text may use its own, weaker colour.
 const DIM_TINT: f32 = 0.78;
@@ -78,6 +83,30 @@ impl Style {
         }
     }
 
+    /// The bar's look on the wooden frame's parchment (`frame.rs`): both palettes replaced, by
+    /// ink on an opaque bar. Panels, menus and the launcher keep `self`. Not for high contrast,
+    /// whose system colours stay.
+    pub fn framed(&self) -> Style {
+        let rgb = |v: u32| {
+            let [_, r, g, b] = v.to_be_bytes();
+            Color { r, g, b }
+        };
+        let paint = |v: u32, opacity: f32| Paint { color: rgb(v), opacity };
+        let mut s = self.clone();
+        s.mode = GlassMode::Solid;
+        for p in [&mut s.theme.light, &mut s.theme.dark] {
+            p.tint = paint(PARCHMENT, 1.0);
+            p.text_primary = rgb(INK);
+            p.text_secondary = rgb(INK_SECOND);
+            p.hover = paint(INK, 0.10);
+            p.active = paint(INK, 0.20);
+            p.accent = rgb(INK);
+            p.paused = rgb(0x8a3d00);
+            p.error = rgb(0x962624);
+        }
+        s
+    }
+
     /// Windows' high contrast is on: nothing is drawn for decoration.
     pub fn high_contrast(&self) -> bool {
         self.contrast.is_some()
@@ -142,6 +171,7 @@ impl Style {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::frame::{PARCHMENT_SHADE, WOOD};
     use crate::theme::MIN_TINT;
 
     fn channels(c: Color) -> [f32; 3] {
@@ -182,6 +212,17 @@ mod tests {
             })
             .into_iter()
             .fold(f32::MAX, f32::min)
+    }
+
+    #[test]
+    fn white_and_near_black_tray_icons_show_on_the_frames_wood() {
+        let rgb = |v: u32| {
+            let [_, r, g, b] = v.to_be_bytes();
+            channels(Color { r, g, b })
+        };
+        for icon in [0xffffff, 0x1a1a1a] {
+            assert!(ratio(rgb(icon), rgb(WOOD)) >= 3.0, "{icon:06x}: {}", ratio(rgb(icon), rgb(WOOD)));
+        }
     }
 
     #[test]
@@ -241,6 +282,45 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn ink_is_readable_on_the_parchment() {
+        for dark in [false, true] {
+            let s = Style::new(Theme::default(), dark, GlassMode::Live, 30, None).framed();
+            for parchment in [PARCHMENT, PARCHMENT_SHADE] {
+                let [_, r, g, b] = parchment.to_be_bytes();
+                let back = channels(Color { r, g, b });
+                for fill in [Fill::None, Fill::Hover, Fill::Active] {
+                    let under = s.fill(fill).map_or(back, |f| over(f, back));
+                    // The secondary colour too, on a button, whatever `text_dim` picks there.
+                    for color in [s.text(fill), s.text_dim(fill), s.palette().text_secondary] {
+                        let r = ratio(channels(color), under);
+                        assert!(r >= 4.5, "dark {dark}, {fill:?}, {color:?}: {r:.2}");
+                    }
+                    for color in [s.accent(fill), s.paused(fill), s.error(fill)] {
+                        let r = ratio(channels(color), under);
+                        assert!(r >= 3.0, "dark {dark}, {fill:?}, {color:?}: {r:.2}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_frames_look_is_the_bars_alone() {
+        for dark in [false, true] {
+            let panels = Style::new(Theme::default(), dark, GlassMode::Wallpaper, 30, None);
+            let before = panels.clone();
+            let bar = panels.framed();
+            assert_eq!(panels, before);
+            assert_ne!(bar.palette(), panels.palette());
+            // Only the palettes and the mode differ: sizes, radii and motion are the theme's.
+            let mut back = bar.clone();
+            (back.theme.light, back.theme.dark, back.mode) = (before.theme.light.clone(), before.theme.dark.clone(), before.mode);
+            assert_eq!(back, before);
+            assert_eq!(bar.text_dim(Fill::None), bar.palette().text_secondary);
         }
     }
 

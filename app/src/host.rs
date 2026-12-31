@@ -4,7 +4,7 @@
 use std::cell::{Cell, RefCell};
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 use crate::{apps, gfx, glass, install, jumplist, keys, layout, liquid, media, pad, perf, platform, startmenu, startwatch, status, store, taskbar, tasks, tray, ui, uia, view, winkey};
 use crate::messages::*;
@@ -28,6 +28,8 @@ pub const MAIN_CLASS: PCWSTR = w!("Glassbar");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const WM_MOUSELEAVE: u32 = 0x02A3;
+/// The left button in a mouse message's wparam.
+const MK_LEFT: usize = 0x0001;
 
 const T_REFRESH: usize = 1;
 const T_STATUS: usize = 2;
@@ -52,6 +54,8 @@ const T_BEHIND: usize = 15;
 const T_BAND: usize = 16;
 /// Hides the pop-up once its closing motion is over.
 const T_POPUP_GONE: usize = 17;
+/// Under the wooden frame the bar needs no live glass: closes it once no panel does.
+const T_CAPTURE: usize = 18;
 
 /// Tries after the first to take the taskband.
 const BAND_RETRIES: u32 = 6;
@@ -315,6 +319,12 @@ pub fn start_leave_timer(main: HWND) {
 
 pub fn trim_soon(main: HWND) {
     set_timer(main, T_TRIM, 4000);
+    capture_soon(main);
+}
+
+/// Some seconds after a panel closed: live glass the wooden frame does not need is closed.
+pub fn capture_soon(main: HWND) {
+    set_timer(main, T_CAPTURE, 4000);
 }
 
 /// Reads the Start menu again (in the `--scan` child) when the last read is over ten
@@ -574,11 +584,19 @@ fn restyle(app: &mut App) {
     dirty_all(app);
 }
 
+static GARDEN_CAPTURED: AtomicBool = AtomicBool::new(false);
+
 /// Leaves every window with live glass out of screen captures, or lets them in again.
 fn glass_windows(app: &App, hide: bool) -> bool {
     let mut all: Vec<HWND> = app.bars.iter().map(|b| b.hwnd).collect();
     all.extend([app.launcher.hwnd, app.popup.hwnd]);
-    glass::hide_from_capture(&all, hide)
+    let done = glass::hide_from_capture(&all, hide);
+    // Apart from the rest: a refusal for a garden must not cost the live glass.
+    let gardens: Vec<HWND> = app.bars.iter().filter_map(|b| b.garden.window).collect();
+    if !glass::hide_from_capture(&gardens, hide) && !GARDEN_CAPTURED.swap(true, Ordering::Relaxed) {
+        log("the garden can't be left out of captures");
+    }
+    done
 }
 
 /// Lets our windows into screen captures again once no dock has live glass. For whoever
@@ -636,8 +654,14 @@ fn draw_all(app: &mut App) {
             app.place_bar(i);
             app.bars[i].dirty = false;
         }
+        crate::garden::sync(app, i);
         let (w, h) = (app.bars[i].w as u32, (app.bars[i].h + app.bars[i].room) as u32);
-        make_liquid(app, i);
+        if view::metrics(app).frame {
+            drop_bar_glass(app, i);
+        } else {
+            app.gfx.drop_raw(&format!("frame:{i}"));
+            make_liquid(app, i);
+        }
         if app.bars[i].surface.is_none() {
             app.bars[i].surface = drawn(app.gfx.surface(app.bars[i].hwnd, w, h));
         }
@@ -855,6 +879,26 @@ fn glass_behind(app: &mut App, x: i32, y: i32) {
     });
     if let Some(i) = on {
         open_behind(app, i);
+        // (And again when the panel closes, so that it fires no sooner than that after.)
+        if app.bars[i].behind.is_some() && view::metrics(app).frame {
+            capture_soon(app.main);
+        }
+    }
+}
+
+/// The wooden frame is the bar's whole picture: its glass goes, the pictures and the maps.
+/// The wallpaper band stays where panels would show it: without it two of them at opposite ends
+/// evict each other's (`layout::UNION_MAX`).
+fn drop_bar_glass(app: &mut App, i: usize) {
+    for key in ["liquid", "bend", "light"] {
+        app.gfx.drop_raw(&format!("{key}:{i}"));
+    }
+    app.bars[i].maps_for = None;
+    use liquid_look::mode::GlassMode;
+    let mode = liquid::style().mode;
+    // Under live glass, only once that has failed.
+    if mode == GlassMode::Wallpaper || (mode == GlassMode::Live && app.bars[i].behind_failures > 0) {
+        read_band(app, i);
     }
 }
 
@@ -862,6 +906,8 @@ fn glass_behind(app: &mut App, x: i32, y: i32) {
 /// drawing: a watcher waits until its picture was taken.
 fn poll_behind(app: &mut App) {
     let mut lost = false;
+    // The wooden frame shows nothing of what is behind it: only panels are drawn again.
+    let framed = view::metrics(app).frame;
     for i in 0..app.bars.len() {
         let b = &mut app.bars[i];
         if b.shown <= 0.0 {
@@ -888,7 +934,7 @@ fn poll_behind(app: &mut App) {
                 if !std::mem::replace(&mut b.glass_seen, true) {
                     log("live glass first picture");
                 }
-                b.dirty = true;
+                b.dirty |= !framed;
                 // The launcher and pop-ups show the same picture.
                 app.launcher.dirty |= app.launcher.open;
                 app.popup.dirty |= app.popup.kind.is_some();
@@ -902,6 +948,8 @@ fn poll_behind(app: &mut App) {
                 b.behind_tried = now();
                 // The draw this asks for sets the timer for the next try (`open_behind`).
                 b.dirty = true;
+                // (Under the wooden frame only a panel's drawing tries to open it again.)
+                app.launcher.dirty |= app.launcher.open;
                 app.popup.dirty |= app.popup.kind.is_some();
                 lost = true;
             }
@@ -939,11 +987,35 @@ fn make_liquid(app: &mut App, i: usize) {
 /// (or the wallpaper changed: its backdrop was dropped).
 fn make_wallpaper_glass(app: &mut App, i: usize) {
     let shape = view::dock_shape(app, i);
-    let edge = view::edge(app);
-    let inset = edge.inset(app.bars[i].room as f32) as i32;
+    let inset = view::edge(app).inset(app.bars[i].room as f32) as i32;
+    read_band(app, i);
     let b = &mut app.bars[i];
     let at = (b.x, b.y, b.w, b.h);
     let key = format!("liquid:{i}");
+    if b.glass_at == at && app.gfx.has_raw(&key) {
+        return;
+    }
+    let Some(bd) = &b.backdrop else { return };
+    let s = b.screen.scale;
+    // The whole window: the shadow falls into the room beside the dock.
+    let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
+    let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
+    b.glass_at = at;
+    app.gfx.put_raw(&key, w, h, &px);
+}
+
+/// Reads the wallpaper band along dock `i`, which its glass and the pop-ups by it are made of,
+/// when there is none or the dock moved out of it.
+fn read_band(app: &mut App, i: usize) {
+    let edge = view::edge(app);
+    let b = &mut app.bars[i];
+    // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
+    // (Clamped to the screen, which is as far as a band can reach.)
+    let margin = (36.0 * b.screen.scale) as i32;
+    let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
+    if b.backdrop.as_ref().is_some_and(|bd| a < bd.y || z > bd.y + bd.h as i32) {
+        b.backdrop = None;
+    }
     if b.backdrop.is_none() {
         // The band a little past the dock (the edges bend what lies just beyond them), and on its
         // inner side as far as the pop-ups along it reach (menus, previews, labels): they read
@@ -962,26 +1034,7 @@ fn make_wallpaper_glass(app: &mut App, i: usize) {
             log(&format!("wallpaper read in {:.0} ms on {}", now() - t, std::thread::current().name().unwrap_or("?")));
         }
         b.glass_at = (0, 0, 0, 0);
-    } else if b.glass_at == at && app.gfx.has_raw(&key) {
-        return;
     }
-    let b = &mut app.bars[i];
-    let Some(bd) = &b.backdrop else { return };
-    // A dock that moved above the band (QA places it mid-screen) needs a band from higher up.
-    let margin = (36.0 * b.screen.scale) as i32;
-    // (Clamped to the screen, which is as far as a band can reach.)
-    let (a, z) = ((b.y - margin).max(b.screen.area.top), (b.y + b.h + margin).min(b.screen.area.bottom));
-    if a < bd.y || z > bd.y + bd.h as i32 {
-        b.backdrop = None;
-        make_wallpaper_glass(app, i);
-        return;
-    }
-    let s = b.screen.scale;
-    // The whole window: the shadow falls into the room beside the dock.
-    let (w, h) = (b.w.max(0) as u32, (b.h + b.room).max(0) as u32);
-    let px = part("compose", || liquid::picture(bd, b.x, b.y - inset, w as usize, h as usize, &shape, s));
-    b.glass_at = at;
-    app.gfx.put_raw(&key, w, h, &px);
 }
 
 /// The pop-up's glass picture for when there is no live one: from the wallpaper, or opaque (tint
@@ -1166,14 +1219,20 @@ struct Classes {
     launcher: PCWSTR,
     popup: PCWSTR,
     edge: PCWSTR,
+    garden: PCWSTR,
     tray: PCWSTR,
+}
+
+/// The class of the layered windows the mouse passes through.
+pub fn garden_class(qa: bool) -> PCWSTR {
+    classes(qa).garden
 }
 
 fn classes(qa: bool) -> Classes {
     if qa {
-        Classes { main: w!("GlassbarQA"), bar: w!("GlassbarBarQA"), launcher: w!("GlassbarLauncherQA"), popup: w!("GlassbarPopupQA"), edge: w!("GlassbarEdgeQA"), tray: w!("GlassbarQATray") }
+        Classes { main: w!("GlassbarQA"), bar: w!("GlassbarBarQA"), launcher: w!("GlassbarLauncherQA"), popup: w!("GlassbarPopupQA"), edge: w!("GlassbarEdgeQA"), garden: w!("GlassbarGardenQA"), tray: w!("GlassbarQATray") }
     } else {
-        Classes { main: MAIN_CLASS, bar: w!("GlassbarBar"), launcher: w!("GlassbarLauncher"), popup: w!("GlassbarPopup"), edge: w!("GlassbarEdge"), tray: w!("Shell_TrayWnd") }
+        Classes { main: MAIN_CLASS, bar: w!("GlassbarBar"), launcher: w!("GlassbarLauncher"), popup: w!("GlassbarPopup"), edge: w!("GlassbarEdge"), garden: w!("GlassbarGarden"), tray: w!("Shell_TrayWnd") }
     }
 }
 
@@ -1222,6 +1281,7 @@ fn remake_bars(app: &mut App) {
     // control center stays: its own switches remake the docks.
     app.press = None;
     app.drag = None;
+    app.shelf_cancel();
     if !app.popup.kind.as_ref().is_some_and(PopupKind::page) {
         app.hide_popup_now();
     }
@@ -1240,6 +1300,9 @@ fn remake_bars(app: &mut App) {
         }
         // SAFETY: destroys our own windows.
         unsafe {
+            if let Some(g) = b.garden.window {
+                let _ = DestroyWindow(g);
+            }
             let _ = DestroyWindow(b.hwnd);
             if let Some(e) = b.edge {
                 let _ = DestroyWindow(e);
@@ -1268,9 +1331,10 @@ fn remake_bars(app: &mut App) {
             }
             Some(e)
         };
+        let garden = crate::garden::create(c.garden, hwnd);
         let appbar_on = !app.qa && !auto;
         let (backdrop, popup_backdrop) = handed_on(&mut kept, screen_key(&screen)).unwrap_or_default();
-        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, dirty: true, backdrop, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
+        app.bars.push(Bar { hwnd, surface: None, screen, x: 0, y: 0, w: 0, h: 0, hits: Vec::new(), appbar: appbar_on, covered: false, out: false, edge, garden, dirty: true, backdrop, glass_at: (0, 0, 0, 0), popup_backdrop, shown: if auto { 0.0 } else { 1.0 }, slide_y: 0, slid_at: 0.0, behind: None, behind_tried: -1e9, behind_failures: 0, maps_for: None, glass_seen: false, room, items: 0..0, fits: 0 });
         if appbar_on {
             reserve(app, app.bars.len() - 1);
         }
@@ -1613,7 +1677,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
         return Some(LRESULT(0));
     }
     // QA messages drive only a QA run: any program on the desktop can post to our window.
-    if !app.qa && (WM_QA_WIN..=WM_QA_POINT).contains(&msg) {
+    if !app.qa && (WM_QA_WIN..=WM_QA_SHELF).contains(&msg) {
         return Some(LRESULT(0));
     }
     match msg {
@@ -1683,6 +1747,21 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                             app.gfx.release_glass();
                         }
                         part("trim", platform::trim_working_set);
+                    }
+                }
+                T_CAPTURE => {
+                    // Not at once on closing: moving from label to label keeps it open.
+                    if app.popup.kind.is_none() && !app.launcher.open {
+                        kill_timer(app.main, T_CAPTURE);
+                        if view::metrics(app).frame && app.bars.iter().any(|b| b.behind.is_some()) {
+                            for b in &mut app.bars {
+                                b.behind = None;
+                                b.behind_tried = -1e9;
+                            }
+                            log("live glass off: the wooden frame needs none");
+                            show_in_captures(app);
+                            app.gfx.release_glass();
+                        }
                     }
                 }
                 T_RAISE => tray::raise(),
@@ -1908,7 +1987,10 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_ESCAPE => {
-            app.close_sticky();
+            // Esc in mid-drag ends the drag only; the next one closes the page.
+            if !app.shelf_escape() {
+                app.close_sticky();
+            }
             Some(LRESULT(0))
         }
         WM_PANELS => {
@@ -1979,6 +2061,29 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             app.dirty_bars();
             Some(LRESULT(0))
         }
+        WM_QA_SHELF => {
+            let (x, y) = xy(l);
+            match w.0 {
+                0 => {
+                    let at = app.popup.hits.iter().find(|(s, _)| *s == ui::PopupSpot::Item(l.0 as usize)).map(|(_, r)| (app.popup.x + (r.x + r.w / 2.0) as i32, app.popup.y + (r.y + r.h / 2.0) as i32));
+                    if let Some(at) = at {
+                        app.shelf_press_tile(l.0 as usize, at);
+                    }
+                }
+                1 => {
+                    let lay = view::bar_layout(app, 0);
+                    if let Some((_, r)) = view::shelf_spots(app, 0, &lay).get(l.0 as usize) {
+                        app.shelf_press_dock(0, (r.x + r.w / 2.0) as i32, (r.y + r.h / 2.0) as i32);
+                    }
+                }
+                2 => app.shelf_move(app.dock_point(0, x, y)),
+                3 => {
+                    app.shelf_release(app.dock_point(0, x, y));
+                }
+                _ => app.shelf_cancel(),
+            }
+            Some(LRESULT(0))
+        }
         WM_QA_HOVER => {
             if let Some(spot) = Spot::from_code(w.0, &app.tray) {
                 app.hover = Some((0, spot));
@@ -2023,6 +2128,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 11 => ui::PopupSpot::Wlan(w.0),
                 12 => ui::PopupSpot::Setting(w.0 as u8),
                 13 => ui::PopupSpot::Engine(w.0),
+                14 => ui::PopupSpot::Item(w.0),
                 _ => ui::PopupSpot::Window(window),
             };
             app.popup_click(spot, tray::Press::Left);
@@ -2065,12 +2171,26 @@ fn qa_state(app: &App, _msg: u32) {
     let _ = app;
 }
 
+/// How far the dock sits below its window's top (the room for its shadow).
+fn dock_inset(app: &App, i: usize) -> i32 {
+    view::edge(app).inset(app.bars[i].room as f32) as i32
+}
+
 fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT> {
     let (x, y) = xy(l);
     let s = app.scale(i);
     match msg {
         WM_MOUSEMOVE => {
             track_leave(hwnd);
+            if app.shelf_drag.is_some() {
+                if w.0 & MK_LEFT == 0 {
+                    // The release went elsewhere (a lost capture that came while we were busy).
+                    app.shelf_cancel();
+                } else {
+                    app.shelf_move(app.dock_point(i, x, y - dock_inset(app, i)));
+                }
+                return Some(LRESULT(0));
+            }
             let spot = app.spot_at(i, x as f32, y as f32);
             if let Some((pb, Spot::Item(n), px)) = app.press
                 && pb == i
@@ -2129,12 +2249,23 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             Some(LRESULT(0))
         }
         WM_LBUTTONDOWN => {
+            app.shelf_new_press();
             if let Some(spot) = app.spot_at(i, x as f32, y as f32) {
                 app.press = Some((i, spot, x));
                 // SAFETY: captures the pointer for our own window until the button is let go.
                 unsafe { SetCapture(hwnd) };
                 app.dirty_bars();
+            } else if app.shelf_press_dock(i, x, y - dock_inset(app, i)) {
+                // A fast drag off the page and dock must not look like a click beside them.
+                PANEL_DOWN.set(true);
+                // SAFETY: captures the pointer for our own window until the button is let go.
+                unsafe { SetCapture(hwnd) };
             }
+            Some(LRESULT(0))
+        }
+        // The pointer was taken from a dragged item: no button-up follows.
+        WM_CAPTURECHANGED => {
+            app.shelf_cancel();
             Some(LRESULT(0))
         }
         WM_LBUTTONUP => {
@@ -2142,7 +2273,15 @@ fn bar_message(app: &mut App, i: usize, hwnd: HWND, msg: u32, w: WPARAM, l: LPAR
             unsafe {
                 let _ = ReleaseCapture();
             }
+            if app.shelf_drag.is_some() {
+                app.shelf_release(app.dock_point(i, x, y - dock_inset(app, i)));
+                return Some(LRESULT(0));
+            }
             let pressed = app.press.take();
+            if std::mem::take(&mut app.shelf_swallow) {
+                app.dirty_bars();
+                return Some(LRESULT(0));
+            }
             if let Some((bar, id)) = app.drag.take() {
                 if app.item(bar, &id).and_then(|d| app.items.get(d)).is_some_and(|it| it.pin.is_some()) {
                     app.save_pins();
@@ -2307,6 +2446,7 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
     // Window coordinates to the panel's, which `hits` are in.
     let ((x, y), (dx, dy)) = (xy(l), app.popup.inset());
     let (x, y) = (x - dx, y - dy);
+    let on_screen = (app.popup.x + x, app.popup.y + y);
     let spot_at = |app: &App| app.popup.hits.iter().find(|(_, r)| (x as f32) >= r.x && (x as f32) < r.right() && (y as f32) >= r.y && (y as f32) < r.bottom()).map(|(s, _)| *s);
     // Where a slider's pointer is, as a fraction of the slider's track.
     let slide_to = |app: &mut App, n: u8| {
@@ -2322,6 +2462,14 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
                 slide_to(app, n);
                 return Some(LRESULT(0));
             }
+            if app.shelf_drag.is_some() {
+                if w.0 & MK_LEFT == 0 {
+                    app.shelf_cancel();
+                } else {
+                    app.shelf_move(on_screen);
+                }
+                return Some(LRESULT(0));
+            }
             let h = spot_at(app);
             if h != app.popup.hover {
                 app.popup.hover = h;
@@ -2329,8 +2477,16 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
             }
             Some(LRESULT(0))
         }
-        WM_LBUTTONDOWN => {
-            if let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => {
+            app.shelf_new_press();
+            if let Some(ui::PopupSpot::Item(n)) = spot_at(app)
+                && app.shelf_press_tile(n, on_screen)
+            {
+                PANEL_DOWN.set(true);
+                // SAFETY: captures the pointer for our own window while the item is dragged.
+                unsafe { SetCapture(hwnd) };
+            }
+            if msg == WM_LBUTTONDOWN && let Some(ui::PopupSpot::Slider(n)) = spot_at(app) {
                 app.popup.slide = Some(n);
                 // SAFETY: captures the pointer for our own window while the slider is dragged.
                 unsafe { SetCapture(hwnd) };
@@ -2348,6 +2504,20 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
                 app.popup.dirty = true;
                 return Some(LRESULT(0));
             }
+            if std::mem::take(&mut app.shelf_swallow) {
+                return Some(LRESULT(0));
+            }
+            if app.shelf_drag.is_some() {
+                let dragged = app.shelf_release(on_screen);
+                // SAFETY: lets go of the capture taken on the press.
+                unsafe {
+                    let _ = ReleaseCapture();
+                }
+                // A press that did not move is the click it always was, below.
+                if dragged {
+                    return Some(LRESULT(0));
+                }
+            }
             if let Some(s) = spot_at(app) {
                 app.popup_click(s, tray::Press::Left);
             }
@@ -2355,6 +2525,7 @@ fn popup_message(app: &mut App, hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> O
         }
         // The pointer was taken from a held slider: no button-up follows.
         WM_CAPTURECHANGED => {
+            app.shelf_cancel();
             if app.end_slide() {
                 perf_motion_end(Motion::Drag);
                 app.popup.dirty = true;
@@ -2501,6 +2672,12 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         if unsafe { GetForegroundWindow() } != hwnd {
             return;
         }
+        if WATCH_ZOOM.load(Ordering::Relaxed) {
+            let now = maximized_on(hwnd);
+            if FRONT_MAXIMIZED.swap(now, Ordering::Relaxed) != now {
+                post(main, WM_REFRESH, 0);
+            }
+        }
         if WATCH_SCREEN.load(Ordering::Relaxed) {
             let (was_on, on) = see_front_screen(hwnd);
             if was_on != on {
@@ -2509,9 +2686,15 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         }
         return;
     }
-    // Another window in front: its screen is the one a move is told from.
-    if event == EVENT_SYSTEM_FOREGROUND && WATCH_SCREEN.load(Ordering::Relaxed) {
-        see_front_screen(hwnd);
+    // Another window in front: what a move or a maximize is told from, and whose moves to watch.
+    if event == EVENT_SYSTEM_FOREGROUND {
+        if WATCH_SCREEN.load(Ordering::Relaxed) {
+            see_front_screen(hwnd);
+        }
+        FRONT_MAXIMIZED.store(maximized_on(hwnd), Ordering::Relaxed);
+        if MOVE_HOOK.load(Ordering::Relaxed) != 0 {
+            hook_front(hwnd);
+        }
     }
     if event == EVENT_OBJECT_SHOW {
         let class = tasks::class_of(hwnd);
@@ -2527,8 +2710,13 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
 static FRONT_SCREEN: AtomicIsize = AtomicIsize::new(0);
 /// Whether the hook on windows moving is wanted (`layout::move_watch`).
 static WATCH_SCREEN: AtomicBool = AtomicBool::new(false);
-/// The hook on windows moving.
+/// Whether the hook also looks for the window in front being maximized or restored, and the
+/// screen it was maximized on when last seen (0: it was not).
+static WATCH_ZOOM: AtomicBool = AtomicBool::new(false);
+static FRONT_MAXIMIZED: AtomicIsize = AtomicIsize::new(0);
+/// The hook on windows moving, and the process whose windows it watches.
 static MOVE_HOOK: AtomicIsize = AtomicIsize::new(0);
+static HOOKED_PID: AtomicU32 = AtomicU32::new(0);
 
 /// Stores the screen `hwnd` is on. Returns (the one stored before, this one).
 fn see_front_screen(hwnd: HWND) -> (isize, isize) {
@@ -2537,28 +2725,57 @@ fn see_front_screen(hwnd: HWND) -> (isize, isize) {
     (FRONT_SCREEN.swap(screen, Ordering::Relaxed), screen)
 }
 
-/// Watches for the window in front going to another screen (with `windows_on = "same-monitor"`,
-/// it moves to that screen's dock). Windows moving is a busy event: watched only while needed.
-fn watch_moves(app: &App) {
-    let on = layout::move_watch(app.store.config().windows_on, app.bars.len());
-    WATCH_SCREEN.store(on, Ordering::Relaxed);
-    if on {
-        // Again at every call: a new screen layout has new handles.
-        // SAFETY: reads which window is in front.
-        see_front_screen(unsafe { GetForegroundWindow() });
+fn maximized_on(hwnd: HWND) -> isize {
+    // SAFETY: plain lookups.
+    unsafe { if IsZoomed(hwnd).as_bool() { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize } else { 0 } }
+}
+
+/// Sets or drops the hook on windows moving, as wanted: for the process of `front` only (all for a
+/// console window), so that other programs' moves wake nothing. (Only the window in front is looked at.)
+fn hook_front(front: HWND) {
+    let on = WATCH_SCREEN.load(Ordering::Relaxed) || WATCH_ZOOM.load(Ordering::Relaxed);
+    let mut pid = 0;
+    // SAFETY: writes the window's process ID into a local.
+    unsafe { GetWindowThreadProcessId(front, Some(&mut pid)) };
+    // A classic console window names its client program's process, while the events come from
+    // conhost's: all processes then.
+    if tasks::class_of(front) == "ConsoleWindowClass" {
+        pid = 0;
     }
     let hook = MOVE_HOOK.load(Ordering::Relaxed);
     // SAFETY: an out-of-context hook calling a static function on this thread's message loop,
     // removed with the handle it gave.
     unsafe {
-        if on && hook == 0 {
-            let h = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), 0, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
-            MOVE_HOOK.store(h.0 as isize, Ordering::Relaxed);
-        } else if !on && hook != 0 {
+        if hook != 0 && (!on || HOOKED_PID.load(Ordering::Relaxed) != pid) {
             let _ = UnhookWinEvent(HWINEVENTHOOK(hook as *mut _));
             MOVE_HOOK.store(0, Ordering::Relaxed);
         }
+        if on && MOVE_HOOK.load(Ordering::Relaxed) == 0 {
+            // (`pid` 0, nothing or a console in front: all processes, until another window comes
+            // forward.)
+            let h = SetWinEventHook(EVENT_OBJECT_LOCATIONCHANGE, EVENT_OBJECT_LOCATIONCHANGE, None, Some(win_event), pid, 0, WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
+            MOVE_HOOK.store(h.0 as isize, Ordering::Relaxed);
+            HOOKED_PID.store(pid, Ordering::Relaxed);
+        }
     }
+}
+
+/// Watches for the window in front going to another screen (with `windows_on = "same-monitor"`,
+/// it moves to that screen's dock), and for it being maximized or restored (the garden hides).
+/// Windows moving is a busy event: watched only while needed.
+pub fn watch_moves(app: &App) {
+    let screens = layout::move_watch(app.store.config().windows_on, app.bars.len());
+    let zoom = !app.qa && app.store.config().garden && app.store.config().edge == crate::config::Edge::Bottom;
+    WATCH_SCREEN.store(screens, Ordering::Relaxed);
+    WATCH_ZOOM.store(zoom, Ordering::Relaxed);
+    // SAFETY: reads which window is in front.
+    let front = unsafe { GetForegroundWindow() };
+    if screens {
+        // Again at every call: a new screen layout has new handles.
+        see_front_screen(front);
+    }
+    FRONT_MAXIMIZED.store(maximized_on(front), Ordering::Relaxed);
+    hook_front(front);
 }
 
 fn hook_events(qa: bool) {
@@ -2881,6 +3098,7 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
     for (class, dbl) in [(c.main, false), (c.bar, true), (c.launcher, false), (c.popup, false), (c.edge, true)] {
         register(class, Some(wndproc), dbl);
     }
+    register(c.garden, Some(crate::garden::wndproc), false);
     register(c.tray, Some(tray::host_proc), false);
     if !qa {
         // A Glassbar that crashed left Explorer's taskbar pointing at its window.
@@ -2949,6 +3167,8 @@ fn run(qa: bool, log_on: bool, signin: bool) -> Result<()> {
         hover: None,
         press: None,
         drag: None,
+        shelf_drag: None,
+        shelf_swallow: false,
         loose: Vec::new(),
         menu: Vec::new(),
         menu_on: None,

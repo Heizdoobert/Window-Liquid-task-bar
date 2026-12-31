@@ -1286,6 +1286,11 @@ impl Gfx {
         self.raw.remove(key);
     }
 
+    /// Drops every raw picture whose key starts with `prefix`.
+    pub fn drop_raws(&mut self, prefix: &str) {
+        self.raw.retain(|key, _| !key.starts_with(prefix));
+    }
+
     /// Draws a picture given with `put_raw`, fitted inside `r`. False when there is none.
     pub fn raw(&self, key: &str, r: Rect, opacity: f32) -> bool {
         let Some(bmp) = self.raw.get(key) else { return false };

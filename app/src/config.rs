@@ -4,6 +4,7 @@
 
 use crate::pins::Pin;
 pub use liquid_look::mode::GlassMode;
+use liquid_look::sprites;
 use serde_json::Value as Json;
 use toml_edit::{Array, ArrayOfTables, DocumentMut, InlineTable, Item, Table, TableLike, Value, value};
 
@@ -61,6 +62,14 @@ pub struct Config {
     pub clock_format: String,
     pub size: Size,
     pub docked: bool,
+    /// Pixel art standing on the dock's top edge.
+    pub garden: bool,
+    /// Small things standing in the dock's free space: the switch, and each one's sprite and
+    /// place (0 to 1000 along the dock).
+    pub shelf: bool,
+    pub shelf_items: Vec<(String, u32)>,
+    /// A wooden frame instead of glass, for the bar only.
+    pub wood_frame: bool,
     /// A file name, never a path.
     pub theme: String,
     pub glass_mode: GlassMode,
@@ -88,6 +97,10 @@ impl Default for Config {
             clock_format: String::new(),
             size: Size::Standard,
             docked: false,
+            garden: true,
+            shelf: true,
+            shelf_items: [("chest", 26), ("crops", 138), ("can", 286), ("pumpkin", 684)].map(|(n, at)| (n.to_owned(), at)).into(),
+            wood_frame: true,
             theme: "default".into(),
             // Not `Live` until its known faults are fixed (HANDOVER.md, C5 to C8).
             glass_mode: GlassMode::Wallpaper,
@@ -116,6 +129,10 @@ web_search = "https://www.bing.com/search?q=%s" # "" turns web search off
 clock_format = ""           # such as "HH:mm" or "h:mm:ss tt"; "" follows Windows
 size = "standard"           # "standard", "compact" or "touch"
 docked = false              # true: attached to the screen edge, not floating
+garden = true               # pixel art on the dock's top edge, by season and time of day
+shelf = true                # small things standing in the bar's free space
+shelf_items = ["chest 26", "crops 138", "can 286", "pumpkin 684"] # a name and a place, 0 to 1000 along the bar
+wood_frame = true           # a wooden frame instead of glass, for the bar only
 theme = "default"           # a theme's file name, not a path
 
 [glass]
@@ -176,6 +193,10 @@ fn read(doc: &DocumentMut) -> Result<Config, String> {
             "clock_format" => c.clock_format = checked(key, item, clock_format)?,
             "size" => c.size = Size::read(key, item)?,
             "docked" => c.docked = flag(key, item)?,
+            "garden" => c.garden = flag(key, item)?,
+            "shelf" => c.shelf = flag(key, item)?,
+            "shelf_items" => c.shelf_items = shelf_items(key, item)?,
+            "wood_frame" => c.wood_frame = flag(key, item)?,
             "theme" => c.theme = checked(key, item, file_name)?,
             "glass" => {
                 for (k, item) in table(key, item)?.iter() {
@@ -232,6 +253,27 @@ fn flag(key: &str, item: &Item) -> Result<bool, String> {
 fn number(key: &str, item: &Item, min: u32, max: u32) -> Result<u32, String> {
     let n = item.as_integer().ok_or_else(|| wrong(key, item, "a whole number"))?;
     u32::try_from(n).ok().filter(|n| (min..=max).contains(n)).ok_or_else(|| format!("`{key}` is {n}, but must be from {min} to {max}"))
+}
+
+/// The most entries `shelf_items` may hold.
+pub const SHELF_MAX: usize = 24;
+
+fn shelf_items(key: &str, item: &Item) -> Result<Vec<(String, u32)>, String> {
+    let list = item.as_array().ok_or_else(|| wrong(key, item, "a list of texts"))?;
+    if list.len() > SHELF_MAX {
+        return Err(format!("`{key}` may hold at most {SHELF_MAX} entries"));
+    }
+    let entry = |v: &Value| {
+        let (name, at) = v.as_str()?.split_once(' ')?;
+        let at = at.parse().ok().filter(|n| *n <= 1000)?;
+        sprites::SHELF.iter().any(|s| s.0 == name).then(|| (name.to_owned(), at))
+    };
+    list.iter().map(|v| entry(v).ok_or_else(|| format!("`{key}` has {}, but an entry is a name of {} and a place from 0 to 1000, such as \"pot 20\"", v.to_string().trim(), sprites::SHELF.map(|s| s.0).join(", ")))).collect()
+}
+
+/// `shelf_items` as the file has them.
+pub fn shelf_entries(items: &[(String, u32)]) -> Vec<String> {
+    items.iter().map(|(name, at)| format!("{name} {at}")).collect()
 }
 
 fn table<'a>(key: &str, item: &'a Item) -> Result<&'a dyn TableLike, String> {
@@ -335,6 +377,7 @@ fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
         Json::Bool(b) => (*b).into(),
         Json::String(s) => s.as_str().into(),
         Json::Number(n) if n.is_i64() => n.as_i64().unwrap_or(0).into(),
+        Json::Array(a) if a.iter().all(Json::is_string) => Value::Array(a.iter().filter_map(Json::as_str).collect::<Array>()),
         _ => return Err(format!("`{key}` can't be set to {v}")),
     };
     let (table, leaf) = match key.split_once('.') {
@@ -344,6 +387,10 @@ fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
     match table.get_mut(leaf) {
         // The comment after a value belongs to the value.
         Some(Item::Value(old)) => {
+            if let (Value::Array(a), Value::Array(b)) = (&mut *old, &new) {
+                set_list(a, b);
+                return Ok(());
+            }
             *new.decor_mut() = old.decor().clone();
             *old = new;
         }
@@ -352,6 +399,97 @@ fn set(doc: &mut DocumentMut, key: &str, v: &Json) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Makes the list `a` hold `new`'s strings where it stands. An entry that stays (the same text,
+/// or the same first word: a shelf item moved) keeps its lines and comments; the comments of one
+/// that goes stay in the file.
+fn set_list(a: &mut Array, new: &Array) {
+    // Without a last comma, what closes the list is the last entry's own: it belongs to the list.
+    if let Some(v) = a.len().checked_sub(1).and_then(|i| a.get_mut(i)) {
+        let s = v.decor().suffix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+        if s.contains('\n') {
+            v.decor_mut().set_suffix("");
+            let end = s + a.trailing().as_str().unwrap_or("");
+            a.set_trailing(end);
+        }
+    }
+    let mut old: Vec<Option<Value>> = a.iter().cloned().map(Some).collect();
+    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+    let name = |v: &Value| text(v).split(' ').next().unwrap_or("").to_owned();
+    let found: Vec<Option<usize>> = {
+        let at = |same: &dyn Fn(&Value) -> bool| old.iter().position(|o| o.as_ref().is_some_and(same));
+        new.iter().map(|n| at(&|o| text(o) == text(n)).or_else(|| at(&|o| name(o) == name(n)))).collect()
+    };
+    let prefix = |v: &Value| v.decor().prefix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+    let suffix = |v: &Value| v.decor().suffix().and_then(|s| s.as_str()).unwrap_or("").to_owned();
+    // `after` behind `comment`, which must end its line.
+    let join = |comment: &str, after: &str| match comment {
+        "" => after.to_owned(),
+        c if after.starts_with(['\n', '\r']) => format!("{}{after}", c.trim_end()),
+        c => format!("{}\n{after}", c.trim_end()),
+    };
+    let first = a.iter().next().map(prefix);
+    // How a new entry is set off, as the last one is.
+    let gap = match a.iter().last().map(prefix) {
+        Some(p) => p.rfind('\n').map_or(" ".to_owned(), |i| p[i..].to_owned()),
+        None => String::new(),
+    };
+    let mut kept: Vec<Value> = new.iter().zip(&found).map(|(n, i)| match i.and_then(|i| old[i].take()) {
+        Some(v) if text(&v) == text(n) => v,
+        Some(v) => {
+            let mut to = Value::from(text(n));
+            *to.decor_mut() = v.decor().clone();
+            to
+        }
+        None => {
+            let mut v = Value::from(text(n));
+            v.decor_mut().set_prefix(gap.clone());
+            v
+        }
+    }).collect();
+    // The comments of the entries that go, in front of what stood after each.
+    let mut lost = String::new();
+    for (i, v) in a.iter().enumerate() {
+        if old[i].is_some() {
+            lost += &comments(std::iter::once(v.decor()));
+            if suffix(v).contains('#') {
+                lost += &suffix(v);
+            }
+        } else if !lost.is_empty()
+            && let Some(k) = found.iter().position(|f| *f == Some(i))
+        {
+            let p = join(&std::mem::take(&mut lost), &prefix(&kept[k]));
+            kept[k].decor_mut().set_prefix(p);
+        }
+    }
+    let mut end = a.trailing().as_str().unwrap_or("").to_owned();
+    // A comment after the last entry stays above the ones added behind it.
+    if found.last() == Some(&None) && end.contains('#') {
+        let at = found.iter().rposition(Option::is_some).map_or(0, |i| i + 1);
+        let p = format!("{}{}", end.trim_end(), if gap.contains('\n') { gap.as_str() } else { "\n  " });
+        kept[at].decor_mut().set_prefix(p);
+        end = "\n".to_owned();
+    }
+    // A comment after an entry without a comma would swallow the comma it now gets.
+    for k in 1..kept.len() {
+        let s = suffix(&kept[k - 1]);
+        if s.contains('#') {
+            let p = join(&s, &prefix(&kept[k]));
+            kept[k - 1].decor_mut().set_suffix("");
+            kept[k].decor_mut().set_prefix(p);
+        }
+    }
+    if let (Some(v), Some(first)) = (kept.first_mut(), first)
+        && !prefix(v).contains(['\n', '#'])
+    {
+        v.decor_mut().set_prefix(first);
+    }
+    a.clear();
+    for v in kept {
+        a.push_formatted(v);
+    }
+    a.set_trailing(join(&lost, &end));
 }
 
 /// Sets `glass_panels` with the template's comment, so it is not asked about again.
@@ -503,6 +641,13 @@ mod tests {
     const NEW_COMMENT: &str = "# network, sound, quick settings and clock open this app's panels, not Windows' own";
 
     #[test]
+    fn the_garden_is_on_until_switched_off_and_comments_stay() {
+        assert!(parse("edge = \"top\"").unwrap().garden);
+        let (text, c) = edit("garden = true # mine\n", &Edit::Set("garden".into(), json!(false))).unwrap();
+        assert_eq!((text.as_str(), c.garden), ("garden = false # mine\n", false));
+    }
+
+    #[test]
     fn panels_are_on_by_default() {
         assert!(Config::default().glass_panels);
         assert!(parse(TEMPLATE).unwrap().glass_panels && parse("edge = \"top\"").unwrap().glass_panels);
@@ -550,6 +695,51 @@ mod tests {
             let (text, c, _) = import(&format!("{{\"settings\":{{\"glassPanels\":{on}}}}}")).unwrap();
             assert_eq!((c.glass_panels, asks_for_panels(&text)), (on, false));
         }
+    }
+
+    #[test]
+    fn the_shelf_keeps_its_items_through_the_switch_and_takes_only_known_ones() {
+        let c = parse("edge = \"top\"").unwrap();
+        assert_eq!((c.shelf, shelf_entries(&c.shelf_items)), (true, ["chest 26", "crops 138", "can 286", "pumpkin 684"].map(String::from).to_vec()));
+        let (text, c) = edit("shelf = true # s\nshelf_items = [\"pot 0\"] # mine\n", &Edit::Set("shelf".into(), json!(false))).unwrap();
+        assert_eq!((c.shelf, c.shelf_items.len()), (false, 1));
+        let (text, c) = edit(&text, &Edit::Set("shelf_items".into(), json!(["cat 1000", "hen 5"]))).unwrap();
+        assert_eq!(text, "shelf = false # s\nshelf_items = [\"cat 1000\", \"hen 5\"] # mine\n");
+        assert_eq!(c.shelf_items, [("cat".to_owned(), 1000), ("hen".to_owned(), 5)]);
+        assert_eq!(parse("shelf_items = []").unwrap().shelf_items, []);
+        for bad in ["\"pot\"", "\"pot 1001\"", "\"pot -1\"", "\"dog 5\"", "\"pot  5\"", "5"] {
+            let e = parse(&format!("shelf_items = [{bad}]")).unwrap_err();
+            assert!(e.contains("`shelf_items`") && e.contains(bad), "{e}");
+        }
+        assert!(parse(&format!("shelf_items = [{}]", "\"pot 1\",".repeat(25))).is_err());
+        assert!(parse("shelf_items = \"pot 1\"").is_err() && parse("shelf = []").is_err());
+    }
+
+    #[test]
+    fn a_hand_written_shelf_keeps_its_lines_and_comments() {
+        let set = |text: &str, items: &[&str]| edit(text, &Edit::Set("shelf_items".into(), json!(items))).unwrap().0;
+        let hand = "shelf_items = [\n  # by the start button\n  \"chest 26\", # seeds\n  # the field\n  'crops 138',\n  \"can 286\" # water\n] # mine\n";
+        // One goes, one is added, one moves.
+        assert_eq!(set(hand, &["chest 26", "can 286"]), "shelf_items = [\n  # by the start button\n  \"chest 26\", # seeds\n  # the field\n  \"can 286\" # water\n] # mine\n");
+        assert_eq!(set(hand, &["chest 26", "crops 138", "can 286", "hen 5"]), "shelf_items = [\n  # by the start button\n  \"chest 26\", # seeds\n  # the field\n  'crops 138',\n  \"can 286\", # water\n  \"hen 5\"\n] # mine\n");
+        assert_eq!(set(hand, &["chest 900", "crops 138", "can 286"]), hand.replace("chest 26", "chest 900"));
+        // With a comma after the last one, and with everything gone.
+        let comma = "shelf_items = [\r\n  \"pot 1\", # a\r\n  \"hen 2\", # b\r\n]\r\n";
+        assert_eq!(set(comma, &["pot 1", "hen 2", "cat 3"]), "shelf_items = [\r\n  \"pot 1\", # a\r\n  \"hen 2\", # b\r\n  \"cat 3\",\r\n]\r\n");
+        for gone in [set(comma, &[]), set(hand, &[])] {
+            assert!(gone.contains("# a") || gone.contains("# water"), "{gone}");
+            assert_eq!(parse(&gone).unwrap().shelf_items, []);
+            assert!(parse(&set(&gone, &["cat 3"])).unwrap().shelf_items.len() == 1);
+        }
+        // One line stays one line.
+        assert_eq!(set("shelf_items = [\"pot 1\", \"hen 2\"]\n", &["hen 2", "cat 3"]), "shelf_items = [\"hen 2\", \"cat 3\"]\n");
+    }
+
+    #[test]
+    fn the_wooden_frame_is_on_unless_switched_off() {
+        assert!(parse("theme = \"default\"").unwrap().wood_frame);
+        let (text, c) = edit("wood_frame = true # mine\n", &Edit::Set("wood_frame".into(), json!(false))).unwrap();
+        assert_eq!((text.as_str(), c.wood_frame), ("wood_frame = false # mine\n", false));
     }
 
     #[test]
