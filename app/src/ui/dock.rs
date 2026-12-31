@@ -394,6 +394,23 @@ impl App {
         changed || rebuilt
     }
 
+    /// Another window is in front: one already listed is marked active and drawn at once. The
+    /// full read follows on its timer and asks Windows the same question, so the two agree.
+    pub fn mark_front(&mut self) {
+        // SAFETY: reads which window is in front.
+        let fg = unsafe { GetForegroundWindow() }.0 as isize;
+        if !logic::moves_mark(fg, self.tracker.foreground, self.tracker.tasks.iter().map(|t| t.hwnd)) {
+            return;
+        }
+        crate::log(&format!("front {fg}"));
+        self.tracker.foreground = fg;
+        self.tracker.flashing.retain(|w| *w != fg);
+        self.last_active.insert(fg, now());
+        self.dirty_bars();
+        // Open previews mark the window in front too.
+        self.popup.dirty = true;
+    }
+
     /// Windows changed (the shell hook, a foreground or minimize event).
     pub fn windows_changed(&mut self) {
         if self.read_windows() {

@@ -75,6 +75,12 @@ pub fn joins_input(qa: bool, in_front: bool, front_thread: u32, me: u32, button_
     !qa && !in_front && front_thread != 0 && front_thread != me && !button_down && !off
 }
 
+/// Whether the active mark can move to the window now in front before the windows are read
+/// again: only to another window, and only to one that is listed.
+pub fn moves_mark(front: isize, marked: isize, listed: impl IntoIterator<Item = isize>) -> bool {
+    front != marked && listed.into_iter().any(|w| w == front)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,5 +166,13 @@ mod tests {
         assert!(!joins_input(false, false, 8, 8, false, false), "our own thread");
         assert!(!joins_input(false, false, 7, 8, true, false), "mouse button down");
         assert!(!joins_input(false, false, 7, 8, false, true), "switched off");
+    }
+
+    #[test]
+    fn only_a_listed_window_takes_the_mark_at_once() {
+        assert!(moves_mark(2, 1, [1, 2]));
+        assert!(!moves_mark(3, 1, [1, 2]), "not listed: the full read decides");
+        assert!(!moves_mark(1, 1, [1, 2]), "marked already");
+        assert!(!moves_mark(0, 1, [1, 2]), "nothing in front");
     }
 }

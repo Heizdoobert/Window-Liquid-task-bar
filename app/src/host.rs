@@ -244,6 +244,15 @@ fn set_timer(hwnd: HWND, id: usize, ms: u32) {
     }
 }
 
+/// Reads the windows again in 30 ms. A timer already running is left alone: restarted on each
+/// event, a steady stream of them would put the read off without end.
+fn refresh_soon(main: HWND) {
+    if !REFRESH_DUE.get() {
+        // SAFETY: a timer on our own window.
+        REFRESH_DUE.set(unsafe { SetTimer(Some(main), T_REFRESH, 30, None) } != 0);
+    }
+}
+
 fn kill_timer(hwnd: HWND, id: usize) {
     // SAFETY: a timer on our own window.
     unsafe {
@@ -1643,7 +1652,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
                 app.dirty_bars();
             }
             // Created, destroyed, activated, title changed, ...: read the windows again soon.
-            _ => set_timer(app.main, T_REFRESH, 30),
+            _ => refresh_soon(app.main),
         }
         return Some(LRESULT(0));
     }
@@ -1685,6 +1694,7 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             match w.0 {
                 T_REFRESH => {
                     kill_timer(app.main, T_REFRESH);
+                    REFRESH_DUE.set(false);
                     app.windows_changed();
                 }
                 T_STATUS => clock_tick(app),
@@ -1814,7 +1824,11 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
             Some(LRESULT(0))
         }
         WM_REFRESH => {
-            set_timer(app.main, T_REFRESH, 30);
+            // 1: another window is in front (`win_event`).
+            if w.0 == 1 {
+                app.mark_front();
+            }
+            refresh_soon(app.main);
             Some(LRESULT(0))
         }
         WM_DRAW => {
@@ -2163,6 +2177,8 @@ fn main_message(app: &mut App, msg: u32, w: WPARAM, l: LPARAM, shellhook: u32, c
 
 thread_local! {
     static EXPLORER: Cell<isize> = const { Cell::new(0) };
+    /// The `T_REFRESH` timer is running.
+    static REFRESH_DUE: Cell<bool> = const { Cell::new(false) };
     /// A mouse button was down at the panel timer's last look (a press counts once).
     static PANEL_DOWN: Cell<bool> = const { Cell::new(true) };
 }
@@ -2703,7 +2719,7 @@ unsafe extern "system" fn win_event(_h: HWINEVENTHOOK, event: u32, hwnd: HWND, i
         }
         return;
     }
-    post(main, WM_REFRESH, 0);
+    post(main, WM_REFRESH, usize::from(event == EVENT_SYSTEM_FOREGROUND));
 }
 
 /// The screen (`HMONITOR`) of the window in front when last seen (`watch_moves`).
