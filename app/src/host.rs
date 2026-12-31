@@ -569,10 +569,9 @@ fn restyle(app: &mut App) {
         b.behind_failures = 0;
         b.backdrop_old = true;
         b.popup_backdrop = None;
-        // With no strip, the picture there is of an older look and nothing will replace it.
-        if b.backdrop.is_none() {
-            b.glass_at = (0, 0, 0, 0);
-        }
+        // The picture is composed again at once, from the old strip, with the new tint: the new
+        // look's ink goes on it.
+        b.glass_at = (0, 0, 0, 0);
         b.maps_for = None;
     }
     reads().clear();
@@ -973,6 +972,8 @@ fn make_liquid(app: &mut App, i: usize) {
     if app.bars[i].behind.as_ref().is_some_and(|x| x.has_frame) {
         let shape = view::dock_shape(app, i);
         let b = &mut app.bars[i];
+        // The strip is not kept beside the live picture.
+        b.backdrop = None;
         if b.maps_for != Some(shape) || !app.gfx.has_raw(&format!("light:{i}")) {
             b.maps_for = Some(shape);
             let s = b.screen.scale;
@@ -1027,8 +1028,9 @@ fn read_band(app: &mut App, i: usize) {
         return;
     }
     let mode = liquid::style().mode;
-    // As for a pop-up: live glass with no picture yet shows the tint and reads nothing.
-    if mode == GlassMode::Live && layout::waits_for_glass(b.behind.is_some(), b.behind_failures, b.shown > 0.0 || app.bar_wanted(i)) {
+    // Live glass not opened yet, but coming: the tint, and nothing read. Once it is open with no
+    // picture (a rotated screen, a still desktop) the wallpaper serves until one comes.
+    if mode == GlassMode::Live && b.behind.is_none() && layout::waits_for_glass(false, b.behind_failures, b.shown > 0.0 || app.bar_wanted(i)) {
         return;
     }
     // The band a little past the dock (the edges bend what lies just beyond them), and on its
@@ -1206,7 +1208,8 @@ fn wallpaper_arrived(app: &mut App) {
                 unread_band(&b.screen, need)
             });
             // (The pop-up is drawn again all the same: it may have waited for this strip.)
-            if layout::spans(need, read.y, read.y + read.h as i32) {
+            // A dock just made has no height until its first draw, where `read_band` checks it.
+            if b.h == 0 || layout::spans(need, read.y, read.y + read.h as i32) {
                 take_band(b, read);
             }
         } else if let Some(read) = read {
