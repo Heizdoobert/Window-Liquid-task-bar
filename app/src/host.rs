@@ -3055,16 +3055,19 @@ fn set_window_app_id(hwnd: HWND, id: &str) {
     }
 }
 
-fn message_box(title: &str, text: &str, question: bool) -> bool {
-    // A question is asked in front: a box with no owner and no dock button can open behind other windows.
-    let flags = if question { MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST } else { MB_OK | MB_ICONINFORMATION };
+/// Every box is put in front: one with no owner and no dock button can open behind other windows.
+fn front_box(title: &str, text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
     // SAFETY: a plain modal box.
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), flags) == IDYES }
+    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), style | MB_SETFOREGROUND | MB_TOPMOST) }
+}
+
+fn message_box(title: &str, text: &str, question: bool) -> bool {
+    let style = if question { MB_YESNO | MB_ICONQUESTION } else { MB_OK | MB_ICONINFORMATION };
+    front_box(title, text, style) == IDYES
 }
 
 fn retry_box(title: &str, text: &str) -> bool {
-    // SAFETY: a plain modal box.
-    unsafe { MessageBoxW(None, &HSTRING::from(text), &HSTRING::from(title), MB_RETRYCANCEL | MB_ICONWARNING) == IDRETRY }
+    front_box(title, text, MB_RETRYCANCEL | MB_ICONWARNING) == IDRETRY
 }
 
 /// One setup or uninstall at a time: two would stop each other's dock and write the same files.
@@ -3099,7 +3102,7 @@ fn run_setup(quiet: bool) -> std::process::ExitCode {
     let start = match setup::next(done.fresh, quiet) {
         setup::Next::Nothing => false,
         setup::Next::Start => true,
-        setup::Next::Ask => message_box(TITLE, "Glassbar is installed. It is experimental: it hides Windows' taskbar and shows its own dock.\n\nTo get the taskbar back at any time press Ctrl+Alt+Shift+R (left Alt), or right-click the dock and choose Quit Glassbar.\n\nIf you choose Yes, Glassbar also starts every time you sign in. Dock settings > Start with Windows turns that off. If you choose No, it is in the Start menu.\n\nStart it now?", true),
+        setup::Next::Ask => front_box(TITLE, "Glassbar is installed. It is experimental: it hides Windows' taskbar and shows its own dock.\n\nTo get the taskbar back at any time press Ctrl+Alt+Shift+R (left Alt), or right-click the dock and choose Quit Glassbar.\n\nIf you choose Yes, Glassbar also starts every time you sign in. Dock settings > Start with Windows turns that off. If you choose No, it is in the Start menu.\n\nStart it now?", MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) == IDYES,
     };
     if start {
         if !started_and_stayed(&done.target) {
