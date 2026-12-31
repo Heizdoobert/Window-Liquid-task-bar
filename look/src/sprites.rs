@@ -97,7 +97,7 @@ fn colour(c: u8) -> Option<u32> {
 
 /// A letter's colour at `moment`: the season changes the three leaf greens, then the time of day
 /// shades everything but the light sources. `bright` lifts the night for what would get lost in it.
-fn shade(c: u8, moment: Moment, bright: bool) -> Option<[u8; 3]> {
+pub(crate) fn shade(c: u8, moment: Moment, bright: bool) -> Option<[u8; 3]> {
     let leaf = match moment.season {
         Season::Spring => Some([0xc4ea60, 0x7cbc3c, 0x468a30]),
         Season::Summer => None,
@@ -110,18 +110,23 @@ fn shade(c: u8, moment: Moment, bright: bool) -> Option<[u8; 3]> {
         (Some(l), b'h') => l[2],
         _ => colour(c)?,
     };
+    let lit = (b'1'..=b'4').contains(&c);
+    Some(tinted(rgb, if lit { Phase::Day } else { moment.phase }, bright))
+}
+
+/// `rgb` as the time of day shades it.
+pub(crate) fn tinted(rgb: u32, phase: Phase, bright: bool) -> [u8; 3] {
     let [_, r, g, b] = u32::to_be_bytes(rgb);
-    let tint: Option<([u32; 3], [u32; 3])> = match moment.phase {
-        _ if (b'1'..=b'4').contains(&c) => None,
+    let tint: Option<([u32; 3], [u32; 3])> = match phase {
         Phase::Morning => Some(([100, 95, 95], [6, 2, 6])),
         Phase::Day => None,
         Phase::Dusk => Some(([104, 84, 68], [8, 0, 0])),
         Phase::Night if bright => Some(([78, 86, 100], [22, 26, 40])),
         Phase::Night => Some(([60, 72, 96], [8, 16, 34])),
     };
-    let Some((mul, add)) = tint else { return Some([r, g, b]) };
+    let Some((mul, add)) = tint else { return [r, g, b] };
     let of = |v: u8, i: usize| (u32::from(v) * mul[i] / 100 + add[i]).min(255) as u8;
-    Some([of(r, 0), of(g, 1), of(b, 2)])
+    [of(r, 0), of(g, 1), of(b, 2)]
 }
 
 /// The sprite called `name` at `moment`, outlined and cut to what shows.
@@ -162,11 +167,11 @@ pub fn picture(name: &str, moment: Moment) -> Option<Picture> {
     Some(Picture { w: (right - left + 1) as u32, h: (bottom - top + 1) as u32, px })
 }
 
-/// `picture`'s pixels with each cell a `k` by `k` square. Empty for `k` 0.
+/// `picture`'s pixels with each cell a `k` by `k` square. Empty for `k` 0 or no width.
 pub fn enlarge(picture: &Picture, k: u32) -> Vec<u8> {
     let k = k as usize;
     let mut out = Vec::with_capacity(picture.px.len() * k * k);
-    if k == 0 {
+    if k == 0 || picture.w == 0 {
         return out;
     }
     for row in picture.px.chunks(picture.w as usize * 4) {

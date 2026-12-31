@@ -2,6 +2,7 @@
 //! and maps are made in physical pixels.
 
 pub mod decor;
+pub mod garden;
 pub mod glass;
 pub mod mode;
 pub mod motion;
